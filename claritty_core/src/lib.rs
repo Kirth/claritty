@@ -100,6 +100,11 @@ pub enum BlockState {
 
     /// The command finished, see the block's exit code.
     Finished,
+
+    /// The prompt is gone without having run a command: an empty command line, `Ctrl+C`, or a
+    /// prompt that was drawn again further down. There is nothing to decorate, the block only
+    /// tells its rows from the output above.
+    Abandoned,
 }
 
 /// Output of a command as captured by the terminal core.
