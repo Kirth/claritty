@@ -503,11 +503,9 @@ fn clipboard_shortcut(key: &Key, modifiers: ModifiersState) -> Option<ClipboardS
 impl Overlay {
     /// egui runtime, created on first use.
     pub(super) fn runtime(&mut self, window: &winit::window::Window) -> &mut Runtime {
-        let runtime = self.runtime.get_or_insert_with(|| {
+        self.runtime.get_or_insert_with(|| {
             Runtime::new(window, &self.theme, &self.font, self.waker.clone())
-        });
-
-        runtime
+        })
     }
 
     /// Catch egui up on pointer, modifiers and focus, which it only sees change while a layer is

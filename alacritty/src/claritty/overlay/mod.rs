@@ -606,7 +606,13 @@ impl Overlay {
         let display_offset = terminal.grid().display_offset();
         let mut frame =
             FrameInfo::new(size, scale_factor as f32, display_offset, self.theme.clone());
-        frame.pointer = self.pointer_cell(size);
+        // A layer may have appeared under the pointer.
+        let covered = self.is_visible()
+            && self
+                .pointer
+                .zip(self.runtime.as_ref())
+                .is_some_and(|(position, runtime)| runtime.is_over(position, scale_factor));
+        frame.pointer = self.pointer_cell(size).filter(|_| !covered);
         for layer in &mut self.layers {
             layer.prepare(terminal, &frame);
         }
@@ -650,13 +656,9 @@ impl Overlay {
             viewport.native_pixels_per_point = Some(frame.pixels_per_point);
         }
 
-        // A layer that just opened needs one frame to lay itself out and focus its text field.
-        // Hold back what was typed in the meantime, or it would be lost.
-        let held_input: Vec<_> = if visible_layers & !self.drawn_layers != 0 {
-            raw_input.events.extract_if(.., |event| is_keyboard_event(event)).collect()
-        } else {
-            Vec::new()
-        };
+        // Hold back input that only works after another frame.
+        let layer_opened = visible_layers & !self.drawn_layers != 0;
+        let held_input = hold_input(&mut raw_input.events, layer_opened);
         self.drawn_layers = visible_layers;
 
         // Run the layers.
@@ -1065,6 +1067,26 @@ fn layer_mask(layers: &[Box<dyn OverlayLayer>]) -> u64 {
     layers.iter().enumerate().fold(0, |mask, (i, layer)| mask | u64::from(layer.visible()) << i)
 }
 
+/// Take out input that has to wait for the next frame.
+///
+/// - A layer that just opened needs one frame to lay itself out and focus its text field. What was
+///   typed in the meantime would be lost.
+/// - Pressing a mouse button takes focus from a text field for the whole frame, so what was typed
+///   just before would be lost as well.
+fn hold_input(events: &mut Vec<egui::Event>, layer_opened: bool) -> Vec<egui::Event> {
+    if layer_opened {
+        return events.extract_if(.., |event| is_keyboard_event(event)).collect();
+    }
+
+    let press =
+        |event: &egui::Event| matches!(event, egui::Event::PointerButton { pressed: true, .. });
+    let click_after_typing = events
+        .iter()
+        .position(is_keyboard_event)
+        .and_then(|typed| events[typed..].iter().position(press).map(|offset| typed + offset));
+    click_after_typing.map(|index| events.split_off(index)).unwrap_or_default()
+}
+
 /// Whether an egui event is typed input.
 fn is_keyboard_event(event: &egui::Event) -> bool {
     use egui::Event;
@@ -1297,6 +1319,35 @@ mod tests {
         get(&mut overlay, 0).consumes_press = false;
         assert!(!overlay.grid_press(&press));
         assert_eq!(*log.lock().unwrap(), ["b", "a", "b", "a", "c"]);
+    }
+
+    #[test]
+    fn typing_before_a_click_is_not_lost() {
+        let button = |pressed| EguiEvent::PointerButton {
+            pos: egui::pos2(500., 500.),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let typed = EguiEvent::Text("x".into());
+
+        let mut events = vec![button(true), button(false), typed.clone()];
+        assert!(hold_input(&mut events, false).is_empty());
+        assert_eq!(hold_input(&mut events, true), [typed.clone()]);
+
+        let mut events = vec![EguiEvent::PointerMoved(egui::pos2(500., 500.)), typed];
+        events.extend([button(true), button(false)]);
+        let held = hold_input(&mut events, false);
+        assert_eq!(held, [button(true), button(false)]);
+
+        let ctx = egui::Context::default();
+        let mut overlay = overlay(vec![layer("a")]);
+        get(&mut overlay, 0).request_focus = true;
+        run(&mut overlay, &ctx, vec![]);
+        run(&mut overlay, &ctx, events);
+        run(&mut overlay, &ctx, held);
+        assert_eq!(get(&mut overlay, 0).text, "x");
+        assert_eq!(overlay.keyboard_owner(), None);
     }
 
     #[test]
