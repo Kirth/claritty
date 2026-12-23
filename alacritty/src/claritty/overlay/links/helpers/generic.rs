@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use super::Item;
-use crate::claritty::overlay::links::entity::{Entity, Expect, Position};
+use crate::claritty::overlay::links::entity::{Anchor, Entity, Expect, Position};
 
 /// Most readings of one piece of text; each may cost a file system access.
 const MAX_CANDIDATES: usize = 24;
@@ -37,7 +37,8 @@ pub fn candidates(text: &[char], index: usize) -> Vec<Item> {
 }
 
 fn item(path: String, position: Option<Position>, range: Range<usize>) -> Item {
-    Item { range, entity: Entity::Path { path, position, expect: Expect::Existing } }
+    let anchor = Anchor::Directory;
+    Item::new(range, Entity::Path { path, position, expect: Expect::Existing, anchor })
 }
 
 /// The closing quote for an opening one.
@@ -291,7 +292,7 @@ mod tests {
     fn find(text: &str, pointer: &str, files: &[&str]) -> Option<(String, u32, u32, String)> {
         let text: Vec<char> = text.chars().collect();
         let index = pointer.chars().position(|c| c == '^').unwrap();
-        candidates(&text, index).into_iter().find_map(|Item { range, entity }| {
+        candidates(&text, index).into_iter().find_map(|Item { range, entity, .. }| {
             let Entity::Path { path, position, .. } = entity;
             let (line, column) = position.map_or((0, 0), |p| (p.line, p.column.unwrap_or(0)));
             let link = text[range].iter().collect();

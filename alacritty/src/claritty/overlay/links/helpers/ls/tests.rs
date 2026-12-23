@@ -3,7 +3,7 @@
 
 use super::*;
 
-use crate::claritty::overlay::links::helpers::Paragraph;
+use crate::claritty::overlay::links::helpers::testing::{self, Nothing, cells, show};
 
 const FIXTURES: &str = include_str!("fixtures.txt");
 
@@ -29,51 +29,13 @@ const ENTRIES: [&str; 16] = [
 
 /// Output of a command in the fixtures.
 fn fixture(command: &str) -> &'static str {
-    let start = format!("$ {command}\n");
-    let (_, output) = FIXTURES.split_once(&start).unwrap_or_else(|| panic!("no {command:?}"));
-    output.split("\n$ ").next().unwrap()
-}
-
-/// Text of a line as the terminal has it.
-fn cells(line: &str) -> Vec<char> {
-    let mut cells = Vec::new();
-    for c in line.chars() {
-        cells.push(c);
-        while c == '\t' && !cells.len().is_multiple_of(8) {
-            cells.push(' ');
-        }
-    }
-    cells.resize(cells.len().max(80), ' ');
-    cells
+    testing::fixture(FIXTURES, command)
 }
 
 /// Items on every line, as the text and the path. `!` marks paths that must not be directories.
 fn read_as(command: &str, alias: Option<&str>, output: &str) -> Vec<Vec<(String, String)>> {
-    let command = ParsedCommand::new(command, alias).expect("not a command");
-    assert!(Ls.matches(&command), "{command:?}");
-    let lines: Vec<_> = output.lines().collect();
-    let read = |index: usize| {
-        let paragraph = || {
-            let blank = lines[..index].iter().rposition(|line| line.is_empty());
-            let start = blank.map_or(0, |blank| blank + 1);
-            let end = (index + 1).min(start + 8);
-            Some(Paragraph {
-                lines: lines[start..end].iter().map(|line| line.to_string()).collect(),
-                current: (index < end).then(|| index - start),
-            })
-        };
-        let line = cells(lines[index]);
-        let items =
-            Ls.parse(&BlockContext { command: &command }, &RowsView::new(&line, &paragraph));
-        let show = |item: Item| {
-            let Entity::Path { path, position, expect } = item.entity;
-            assert_eq!(position, None);
-            let path = if expect == Expect::ListedFile { format!("!{path}") } else { path };
-            (line[item.range].iter().collect(), path)
-        };
-        items.into_iter().map(show).collect()
-    };
-    (0..lines.len()).map(read).collect()
+    let lines = testing::read(&Ls, command, alias, output).into_iter().flatten();
+    lines.map(|items| items.into_iter().map(|(text, item)| (text, show(&item))).collect()).collect()
 }
 
 fn read(command: &str, output: &str) -> Vec<Vec<(String, String)>> {
@@ -275,13 +237,30 @@ fn unknown_arguments() {
     assert_eq!(flat("ls */", "docs/:\nx\n\nsrc/:"), ["docs/=./docs/", "x=./docs/x", "src/=./src/"]);
 }
 
+/// Without a terminal there are no quotes, and filters can take away what is above a name.
+#[test]
+fn pipelines() {
+    assert_eq!(flat("ls -1 | cat", "'a'  b"), ["'a'  b=./'a'  b"]);
+    assert_eq!(flat("ls -1 -Q src | head -3", "\"a\""), ["\"a\"=./src/a"]);
+    assert_eq!(flat("cd src && ls -1 .. | grep a", "a b"), ["a b=./../a b"]);
+    assert_eq!(flat("ls -R1 | head", "./x:\na"), ["./x=././x", "a=././x/a"]);
+
+    let line = "-rw-r--r-- 1 me me 9 Jan  2  2026 it's x";
+    assert_eq!(flat("ls -l x | tee log", &format!("total 4\n{line}")), ["it's x=./x/it's x"]);
+    assert_eq!(flat("ls -l x | grep it", line), ["it's x=./x/it's x"]);
+    // Is this in `x` or `x` itself? The total was filtered out.
+    let line = "-rw-r--r-- 1 me me 9 Jan  2  2026 x";
+    assert_eq!(flat("ls -l x | grep x", line), [""; 0]);
+    assert_eq!(flat("ls -l x | cat", line), ["x=./x"]);
+}
+
 /// Without the start of a paragraph there is no telling where the names are.
 #[test]
 fn paragraph_out_of_reach() {
     let line = cells("main.rs");
     let parse = |command: &str| {
         let command = ParsedCommand::new(command, None).unwrap();
-        Ls.parse(&BlockContext { command: &command }, &RowsView::new(&line, &|| None)).len()
+        Ls.parse(&BlockContext { command: &command }, &RowsView::new(&line, &Nothing)).len()
     };
     assert_eq!(parse("ls -R"), 0);
     assert_eq!(parse("ls a b"), 0);
@@ -388,6 +367,10 @@ fn matching() {
         "sudo ls",
         "/bin/ls -l",
         "ls --color=auto --time-style=+%F",
+        "cd src && ls",
+        "ls -1 | cat",
+        "ls -lR | head",
+        "ls -ld a b | sort",
         "ls --sort time",
         "ls --classify=never",
         "ls -ltrh 2>/dev/null",
@@ -400,6 +383,10 @@ fn matching() {
         "exa",
         "lsd",
         "ls | head",
+        "ls -C | cat",
+        "ls -1 a b | tail",
+        "ls -lR | grep x",
+        "ls -1 *.d | less",
         "ls -m",
         "ls -Z",
         "ls -lf",

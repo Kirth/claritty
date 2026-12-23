@@ -14,13 +14,19 @@
 //! Names are relative to what is listed. That is an argument or the working directory, or with
 //! several arguments or `-R` what the header above says.
 //!
+//! In pipelines it is one name per line or the long format, and nothing is quoted by default.
+//!
 //! Commands with options that lead to anything else (`-m`, `-Z`, `--zero`, ...) are not matched.
 
 use std::ops::Range;
 
-use super::shell::Word;
+use super::shell::{Kept, Word};
+use super::text::{
+    escaped_end, is_blank, join, next_word, path_entity, push, read_c, relative, trimmed, unescape,
+    unescape_bytes,
+};
 use super::{BlockContext, Helper, Item, ParsedCommand, RowsView};
-use crate::claritty::overlay::links::entity::{Entity, Expect};
+use crate::claritty::overlay::links::entity::Expect;
 
 pub struct Ls;
 
@@ -60,6 +66,8 @@ struct Options<'a> {
     recursive: bool,
     /// Directories are listed themselves instead of their contents.
     directory: bool,
+    /// Lines may be missing above any other.
+    filtered: bool,
     operands: Vec<&'a Word>,
 }
 
@@ -98,8 +106,7 @@ impl Helper for Ls {
 
     fn parse(&self, context: &BlockContext<'_>, rows: &RowsView<'_>) -> Vec<Item> {
         let Some(options) = Options::new(context.command) else { return Vec::new() };
-        let length = rows.line.iter().rposition(|c| !is_blank(*c)).map_or(0, |last| last + 1);
-        let line = &rows.line[..length];
+        let line = trimmed(rows.line);
         if line.is_empty() || is_message(context.command, &line.iter().collect::<String>()) {
             return Vec::new();
         }
@@ -107,7 +114,7 @@ impl Helper for Ls {
         let Some(section) = options.section(context.command, rows) else { return Vec::new() };
         if let Section::Header(directory, range) = section {
             let entity = path_entity(directory, Expect::Existing);
-            return vec![Item { range, entity }];
+            return vec![Item::new(range, entity)];
         }
 
         let mut items = Vec::new();
@@ -123,10 +130,7 @@ impl Helper for Ls {
 
                 let paths = options.long_paths(&section, &name.text, is_link, context, rows);
                 let Some(path) = paths else { return items };
-                items.push(Item {
-                    range: name.range,
-                    entity: path_entity(path.clone(), Expect::Listed),
-                });
+                items.push(Item::new(name.range, path_entity(path.clone(), Expect::Listed)));
 
                 // Not a file name but relative to one.
                 if let Some(arrow) = arrow
@@ -135,7 +139,7 @@ impl Helper for Ls {
                     let parent = path.rsplit_once('/').map_or(".", |(parent, _)| parent);
                     let path = join(parent, &target.text);
                     let entity = path_entity(path, Expect::Existing);
-                    items.push(Item { range: target.range, entity });
+                    items.push(Item::new(target.range, entity));
                 }
             },
             Layout::Columns | Layout::Single => {
@@ -152,7 +156,7 @@ impl Helper for Ls {
                     position = name.end;
                     for (path, expect) in section.paths(&name.text) {
                         let entity = path_entity(path, expect);
-                        items.push(Item { range: name.range.clone(), entity });
+                        items.push(Item::new(name.range.clone(), entity));
                     }
                 }
             },
@@ -176,8 +180,13 @@ impl<'a> Options<'a> {
             date_words: None,
             recursive: false,
             directory: false,
+            filtered: command.pipe.is_some_and(|kept| kept > Kept::Start),
             operands: Vec::new(),
         };
+        if command.pipe.is_some() {
+            // Only names on a terminal are quoted.
+            options.style = Style::Literal;
+        }
         if let Some(style) = command.variable("QUOTING_STYLE") {
             options.style = Style::new(style)?;
         }
@@ -299,6 +308,21 @@ impl<'a> Options<'a> {
             }
         }
 
+        // The default in a pipeline is another one.
+        if command.pipe.is_some() && options.layout == Layout::Columns {
+            return None;
+        }
+        // The headers above the names may be missing.
+        let is_several = match options.operands[..] {
+            [] => false,
+            [only] => only.opaque,
+            _ => true,
+        };
+        let has_headers = options.recursive || is_several;
+        if options.filtered && has_headers && !options.directory {
+            return None;
+        }
+
         // Whether `-f` turns off the long format depends on the version.
         (!unsorted || options.layout != Layout::Long).then_some(options)
     }
@@ -367,6 +391,9 @@ impl<'a> Options<'a> {
             && !is_link
         {
             // Directories start with a total, files do not.
+            if self.filtered {
+                return None;
+            }
             let paragraph = rows.paragraph()?;
             let head = paragraph.lines.iter().find(|line| !is_message(context.command, line))?;
             let head: Vec<char> = head.chars().collect();
@@ -530,48 +557,10 @@ impl Section<'_> {
     }
 }
 
-impl Word {
-    /// The path this argument stands for.
-    fn path(&self) -> String {
-        match (self.home, self.text.as_str()) {
-            (true, "~") => "~/".into(),
-            (true, path) => path.into(),
-            (false, path) => relative(path),
-        }
-    }
-}
-
-fn path_entity(path: String, expect: Expect) -> Entity {
-    Entity::Path { path, position: None, expect }
-}
-
-/// A path that does not mean anything else, like `~` would.
-fn relative(path: &str) -> String {
-    if path.starts_with('/') { path.into() } else { format!("./{path}") }
-}
-
-fn join(directory: &str, name: &str) -> String {
-    if name.starts_with('/') {
-        return name.into();
-    }
-    format!("{}/{name}", directory.trim_end_matches('/'))
-}
-
 /// Whether a line is not part of the listing.
 fn is_message(command: &ParsedCommand, line: &str) -> bool {
     let is_error = line.strip_prefix(command.program.as_str()).is_some_and(|l| l.starts_with(": "));
     is_error || line.starts_with("ls: ") || line.starts_with("[sudo] ")
-}
-
-fn is_blank(c: char) -> bool {
-    matches!(c, ' ' | '\t')
-}
-
-/// The next characters without blanks.
-fn next_word(line: &[char], position: usize) -> Option<Range<usize>> {
-    let start = position + line.get(position..)?.iter().position(|c| !is_blank(*c))?;
-    let length = line[start..].iter().take_while(|c| !is_blank(**c)).count();
-    Some(start..start + length)
 }
 
 /// Whether this is a count or size, like `12`, `1,234`, `4.0K` or, if unknown, `?`.
@@ -697,62 +686,6 @@ fn read_quoted(line: &[char], start: usize) -> Option<(String, usize)> {
         }
     }
     Some((String::from_utf8(bytes).ok()?, position))
-}
-
-/// Read a string of the C language, returns it and where it ends.
-fn read_c(line: &[char], start: usize) -> Option<(String, usize)> {
-    line.get(start).filter(|c| **c == '"')?;
-    let end = escaped_end(line, start + 1, '"')?;
-    Some((unescape(&line[start + 1..end])?, end + 1))
-}
-
-/// Position of the closing quote.
-fn escaped_end(line: &[char], start: usize, quote: char) -> Option<usize> {
-    let mut position = start;
-    while *line.get(position)? != quote {
-        position += if line[position] == '\\' { 2 } else { 1 };
-    }
-    Some(position)
-}
-
-fn unescape(text: &[char]) -> Option<String> {
-    String::from_utf8(unescape_bytes(text)?).ok()
-}
-
-/// Replace the escape sequences of the C language.
-fn unescape_bytes(text: &[char]) -> Option<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(text.len());
-    let mut chars = text.iter().copied().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            push(&mut bytes, c);
-            continue;
-        }
-        match chars.next()? {
-            'a' => bytes.push(0x07),
-            'b' => bytes.push(0x08),
-            'e' => bytes.push(0x1b),
-            'f' => bytes.push(0x0c),
-            'n' => bytes.push(b'\n'),
-            'r' => bytes.push(b'\r'),
-            't' => bytes.push(b'\t'),
-            'v' => bytes.push(0x0b),
-            digit @ '0'..='7' => {
-                let mut value = digit.to_digit(8)?;
-                for _ in 0..2 {
-                    let Some(digit) = chars.next_if(|c| c.is_digit(8)) else { break };
-                    value = value * 8 + digit.to_digit(8)?;
-                }
-                bytes.push(u8::try_from(value).ok()?);
-            },
-            c => push(&mut bytes, c),
-        }
-    }
-    Some(bytes)
-}
-
-fn push(bytes: &mut Vec<u8>, c: char) {
-    bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
 }
 
 #[cfg(test)]

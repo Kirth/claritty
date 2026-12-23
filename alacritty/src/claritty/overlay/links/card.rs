@@ -10,7 +10,7 @@ use egui::{Color32, Id, LayerId, Order, Rect, Stroke, pos2, vec2};
 use crate::claritty::history_cli::local_time_parts;
 use crate::claritty::overlay::FrameInfo;
 use crate::claritty::overlay::links::details::{Details, FileKind};
-use crate::claritty::overlay::links::entity::is_deceptive;
+use crate::claritty::overlay::links::entity::{Position, is_deceptive};
 use crate::claritty::overlay::links::menu::{self, abbreviate_home, format_entries, format_size};
 
 /// Space between the border and the text.
@@ -73,6 +73,21 @@ impl Card {
         }
 
         Self { path: abbreviate_home(path, home), facts, rows }
+    }
+
+    /// Add what the output says besides the path.
+    pub fn with_context(
+        mut self,
+        position: Option<Position>,
+        status: Option<&'static str>,
+    ) -> Self {
+        if let Some(Position { line, .. }) = position {
+            self.facts += &format!(" · line {line}");
+        }
+        if let Some(status) = status {
+            self.rows.insert(0, ("status", status.into()));
+        }
+        self
     }
 
     /// Draw the card beside a link, `first` and `last` being the parts of it on its first and
@@ -228,6 +243,10 @@ mod tests {
         assert_eq!(labels, ["modified", "access"]);
         assert!(shown.rows[0].1.ends_with(" · 2 hours ago"));
         assert_eq!(shown.rows[1].1, "rw-r--r-- · me:users");
+
+        let shown = shown.with_context(Some(Position { line: 7, column: Some(2) }), Some("new"));
+        assert_eq!(shown.facts, "file · 1.5 KiB · line 7");
+        assert_eq!(shown.rows[0], ("status", "new".into()));
 
         let mut directory = details(FileKind::Directory);
         directory.entries = Some(EntryCount { count: 1000, more: true });

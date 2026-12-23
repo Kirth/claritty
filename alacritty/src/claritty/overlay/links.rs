@@ -17,7 +17,7 @@
 //! - **[Helpers](helpers)** read text: they propose what the text under the pointer may stand for.
 //!   The [`reader`] picks the one for the command, and gives it no more text than necessary.
 //! - **[Entities](entity)** are what they find. [`resolve`] checks them against the file system in
-//!   other threads, [`command`] writes the command lines put at the prompt. All safety rules are
+//!   other threads, relative to the [`root`] of a project if the output is, [`command`] writes the command lines put at the prompt. All safety rules are
 //!   here.
 //! - **Presentation** is this layer: the link under the pointer, its [`menu`], and the [`card`]
 //!   with its [`details`] which shows when the pointer rests on it.
@@ -61,6 +61,7 @@ mod helpers;
 mod menu;
 mod reader;
 mod resolve;
+mod root;
 mod row;
 
 pub use config::{Links, MenuButton};
@@ -68,7 +69,7 @@ pub use config::{Links, MenuButton};
 use card::Card;
 use command::Editor;
 use details::Details;
-use entity::{Entity, Expect, Position};
+use entity::{Anchor, Entity, Expect, Position};
 use helpers::{Item, generic};
 use menu::{Header, Item as MenuItem};
 use reader::Reader;
@@ -116,6 +117,8 @@ pub struct LinksLayer {
 struct Link {
     target: Target,
     position: Option<Position>,
+    /// What the command that printed it says about it.
+    status: Option<&'static str>,
 
     /// Where it is, and what it says there.
     cells: RangeInclusive<Point>,
@@ -205,6 +208,9 @@ impl LinksLayer {
                 }
                 base = directory.cloned();
                 let block = block.filter(|_| self.config.helpers && !is_alt_screen);
+                if let Some(block) = block {
+                    base = self.reader.directory(terminal, block, base, self.home.as_deref());
+                }
                 let items = block.and_then(|block| self.reader.items(terminal, block, &row, index));
                 items.unwrap_or_else(|| generic::candidates(&row.text, index))
             },
@@ -214,12 +220,13 @@ impl LinksLayer {
             return None;
         }
 
-        let paths = readings
-            .iter()
-            .map(|Item { entity: Entity::Path { path, expect, .. }, .. }| (path.clone(), *expect));
+        let paths = readings.iter().map(|item| {
+            let Entity::Path { path, expect, anchor, .. } = &item.entity;
+            (path.clone(), *expect, anchor.clone())
+        });
         let query = Query { base, paths: paths.collect() };
         let (found, target) = self.resolver.find(&query)??;
-        let Item { range, entity: Entity::Path { position, .. } } =
+        let Item { range, entity: Entity::Path { position, .. }, status } =
             readings.into_iter().nth(found)?;
         // A directory has no lines.
         let position = position.filter(|_| matches!(target.kind, Kind::File { .. }));
@@ -229,6 +236,7 @@ impl LinksLayer {
         Some(Link {
             target,
             position,
+            status,
             text: row.text_in(&cells),
             cells,
             visible,
@@ -409,6 +417,7 @@ impl OverlayLayer for LinksLayer {
             if let Some((link, details)) = self.hover.as_ref().zip(self.card.as_ref()) {
                 let path = &link.target.path;
                 let card = Card::new(path, details, self.home.as_deref(), SystemTime::now());
+                let card = card.with_context(link.position, link.status);
                 card.show(ctx, frame, link.rects(frame));
             }
             return;
@@ -560,7 +569,8 @@ fn hyperlink_item<T>(
 ) -> Option<Item> {
     let target = parse_working_directory(&[OSC_WORKING_DIRECTORY, hyperlink.uri().as_bytes()])?;
     let path = target.path.into_os_string().into_string().ok()?;
-    let entity = Entity::Path { path, position: None, expect: Expect::Existing };
+    let (expect, anchor) = (Expect::Existing, Anchor::Directory);
+    let entity = Entity::Path { path, position: None, expect, anchor };
     if !is_local(target.host.as_deref(), local_host) || !entity.is_plausible() {
         return None;
     }
@@ -571,7 +581,7 @@ fn hyperlink_item<T>(
     };
     let start = (0..index).rev().take_while(linked).last().unwrap_or(index);
     let end = (index..row.text.len()).take_while(linked).last().unwrap_or(index);
-    Some(Item { range: start..end + 1, entity })
+    Some(Item::new(start..end + 1, entity))
 }
 
 /// Whether a host reported by a shell is this machine. Shells differ in reporting the domain.

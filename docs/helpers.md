@@ -88,7 +88,7 @@ was printed makes no difference. The items of the last line are kept until its t
 its paragraph, or the number of columns changes. So `parse` may take some microseconds, but not more,
 and must not keep anything between calls. To measure it:
 
-    cargo test --release -p alacritty measure_large_listing -- --ignored --nocapture
+    cargo test --release -p alacritty measure_large_output -- --ignored --nocapture
 
 ### Tests
 

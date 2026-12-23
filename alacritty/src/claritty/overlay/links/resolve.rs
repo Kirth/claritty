@@ -18,7 +18,8 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::claritty::overlay::OverlayWaker;
 use crate::claritty::overlay::links::details::Details;
-use crate::claritty::overlay::links::entity::Expect;
+use crate::claritty::overlay::links::entity::{Anchor, Expect};
+use crate::claritty::overlay::links::root::Root;
 
 /// How long an answer is used before it is checked again.
 const LIFETIME: Duration = Duration::from_secs(3);
@@ -40,7 +41,7 @@ const MAX_ENTRIES: usize = 1000;
 pub struct Query {
     /// Directory relative paths start from, without one they are skipped.
     pub base: Option<PathBuf>,
-    pub paths: Vec<(String, Expect)>,
+    pub paths: Vec<(String, Expect, Anchor)>,
 }
 
 /// An existing path.
@@ -94,6 +95,9 @@ struct State {
     answers: HashMap<Query, (Instant, Answer)>,
     next_query: Option<Query>,
     running: Vec<Query>,
+
+    /// Directories found by walking up from others.
+    roots: HashMap<(Root, PathBuf), (Instant, Option<PathBuf>)>,
 
     /// Directory whose entries were counted last, or are about to be.
     counted: Option<(PathBuf, Option<EntryCount>)>,
@@ -204,7 +208,8 @@ impl Shared {
             // Without holding the lock.
             let changed = match job {
                 Job::Find(query) => {
-                    let answer = find(&query, home.as_deref());
+                    let answer =
+                        find(&query, home.as_deref(), &|root, start| self.root(root, start));
                     self.state.lock().store(query, answer)
                 },
                 Job::Count(directory) => {
@@ -229,6 +234,19 @@ impl Shared {
                 waker.wake();
             }
         }
+    }
+
+    /// Walk up from a directory, unless that was done a moment ago. Used by workers.
+    fn root(&self, root: Root, start: PathBuf) -> Option<PathBuf> {
+        let key = (root, start);
+        if let Some((since, found)) = self.state.lock().roots.get(&key)
+            && since.elapsed() < LIFETIME
+        {
+            return found.clone();
+        }
+        let found = root.find(&key.1);
+        remember(&mut self.state.lock().roots, key, found.clone());
+        found
     }
 
     /// Wait for something to do, `None` when the thread should end.
@@ -293,9 +311,20 @@ fn remember<K: Clone + Eq + Hash, V: Clone + PartialEq>(
 }
 
 /// Find the first path that exists.
-fn find(query: &Query, home: Option<&Path>) -> Answer {
-    query.paths.iter().enumerate().find_map(|(index, (path, expect))| {
-        let path = absolute(path, query.base.as_deref(), home)?;
+fn find(
+    query: &Query,
+    home: Option<&Path>,
+    find_root: &dyn Fn(Root, PathBuf) -> Option<PathBuf>,
+) -> Answer {
+    query.paths.iter().enumerate().find_map(|(index, (path, expect, anchor))| {
+        let base = query.base.as_deref();
+        let path = match anchor {
+            Anchor::Directory => absolute(path, base, home)?,
+            Anchor::Above(..) if Path::new(path).is_absolute() => path.into(),
+            Anchor::Above(root, start) => {
+                find_root(*root, absolute(start, base, home)?)?.join(path)
+            },
+        };
         let (path, kind) = match fs::metadata(&path) {
             Ok(metadata) if *expect == Expect::ListedFile && metadata.is_dir() => return None,
             Ok(metadata) => (simplify(path, &metadata), Kind::new(&metadata)),
@@ -343,13 +372,13 @@ fn simplify(path: PathBuf, metadata: &Metadata) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn same_file(a: &Metadata, b: &Metadata) -> bool {
+pub fn same_file(a: &Metadata, b: &Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
 #[cfg(not(unix))]
-fn same_file(_: &Metadata, _: &Metadata) -> bool {
+pub fn same_file(_: &Metadata, _: &Metadata) -> bool {
     // Windows resolves `..` like this itself.
     true
 }
@@ -390,7 +419,10 @@ mod tests {
     fn query(base: Option<&Path>, paths: &[&str]) -> Query {
         Query {
             base: base.map(Into::into),
-            paths: paths.iter().map(|p| (p.to_string(), Expect::Existing)).collect(),
+            paths: paths
+                .iter()
+                .map(|path| (path.to_string(), Expect::Existing, Anchor::Directory))
+                .collect(),
         }
     }
 
@@ -406,7 +438,7 @@ mod tests {
         let dir = tree();
         let base = Some(dir.path());
         let root = dir.path().to_str().unwrap();
-        let find = |base, paths: &[&str]| find(&query(base, paths), base);
+        let find = |base, paths: &[&str]| find(&query(base, paths), base, &|_, _| None);
 
         let (index, target) = find(base, &["gone", "./src//a b.rs", "src"]).unwrap();
         assert_eq!((index, target.path), (1, format!("{root}/src/a b.rs")));
@@ -432,8 +464,9 @@ mod tests {
         let dir = tree();
         std::os::unix::fs::symlink("gone", dir.path().join("broken")).unwrap();
         let find = |path: &str, expect| {
-            let paths = vec![(path.to_owned(), expect)];
-            let answer = find(&Query { base: Some(dir.path().into()), paths }, None);
+            let paths = vec![(path.to_owned(), expect, Anchor::Directory)];
+            let query = Query { base: Some(dir.path().into()), paths };
+            let answer = find(&query, None, &|_, _| None);
             answer.map(|(_, target)| target.kind)
         };
         assert_eq!(find("src", Expect::Listed), Some(Kind::Directory));
@@ -444,13 +477,37 @@ mod tests {
         assert_eq!(find("gone", Expect::Listed), None);
     }
 
+    #[test]
+    fn anchors() {
+        let dir = tree();
+        let start = dir.path().join("src/bin");
+        let find = |path: &str, anchor: &Anchor| {
+            let paths = vec![(path.to_owned(), Expect::Existing, anchor.clone())];
+            let answer = find(&Query { base: Some(start.clone()), paths }, None, &|_, start| {
+                start.ends_with("src").then(|| dir.path().to_owned())
+            });
+            answer.map(|(_, target)| target.path)
+        };
+        let anchor = |start: &str| Anchor::Above(Root::Repository, start.into());
+        let expected = dir.path().join("src/a b.rs").to_str().unwrap().to_owned();
+        assert_eq!(find("src/a b.rs", &anchor("/x/src")), Some(expected.clone()));
+        assert_eq!(find(&expected, &anchor("/x/src")), Some(expected.clone()));
+        // Relative to the directory of the command, and with no root to be found.
+        assert_eq!(find("src/a b.rs", &anchor("../../src")), Some(expected));
+        assert_eq!(find("src/a b.rs", &anchor(".")), None);
+        assert_eq!(find("src/a b.rs", &Anchor::Directory), None);
+        // These have no home directory.
+        assert_eq!(find("~/src/a b.rs", &anchor("/x/src")), None);
+    }
+
     #[cfg(unix)]
     #[test]
     fn parent_of_symlink_is_kept() {
         let dir = tree();
         std::os::unix::fs::symlink("src/bin", dir.path().join("link")).unwrap();
         // This is src/a b.rs, not a file next to the link.
-        let (_, target) = find(&query(Some(dir.path()), &["link/../a b.rs"]), None).unwrap();
+        let query = query(Some(dir.path()), &["link/../a b.rs"]);
+        let (_, target) = find(&query, None, &|_, _| None).unwrap();
         assert!(target.path.ends_with("link/../a b.rs"), "{}", target.path);
     }
 

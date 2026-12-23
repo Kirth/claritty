@@ -12,6 +12,8 @@
 //! 4. Output of shells on other machines has no local entities. The layer does not even ask
 //!    helpers about it.
 
+use crate::claritty::overlay::links::root::Root;
+
 /// Longest path considered, in bytes.
 const MAX_PATH_BYTES: usize = 4096;
 
@@ -20,13 +22,26 @@ const MAX_PATH_BYTES: usize = 4096;
 pub enum Entity {
     /// A file or directory.
     Path {
-        /// Absolute, starting with `~/`, or relative to the directory of the command.
+        /// Absolute, or relative to the anchor. With the directory of the command as anchor it can
+        /// also start with `~/`.
         path: String,
         /// Place in the file, if the output names one.
         position: Option<Position>,
         /// What has to be there for this to be the right reading.
         expect: Expect,
+        /// Where it starts if it is relative.
+        anchor: Anchor,
     },
+}
+
+/// Where relative paths start.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Anchor {
+    /// The directory the command ran in.
+    Directory,
+    /// A directory found by walking up from another one, which is given like a path in
+    /// [`Entity::Path`]. Paths without it lead nowhere.
+    Above(Root, String),
 }
 
 /// A place in a file, counted from 1.

@@ -731,7 +731,7 @@ fn listing_with_lost_header() {
 /// Prints how long looking at a line takes in a large listing. Run it with `--release`.
 #[test]
 #[ignore = "measurement"]
-fn measure_large_listing() {
+fn measure_large_output() {
     use std::time::Instant;
 
     let mut fixture = Fixture::new();
@@ -745,9 +745,23 @@ fn measure_large_listing() {
     let short = format!("./sub:\r\n{}\r\n", format!("{names}\r\n").repeat(18));
     let long = format!("./sub:\r\n{}\r\n", format!("{names}\r\n").repeat(6000));
 
-    for (name, directories, output) in [("short", 5000, short), ("over the limit", 16, long)] {
+    let hunks: String =
+        (1..4000).map(|n| format!("@@ -{n} +{n} @@ fn name() {{\r\n-a\r\n+b\r\n")).collect();
+    let patch = format!("diff --git a/x b/x\r\nindex 1..2\r\n--- a/x\r\n+++ b/x\r\n{hunks}");
+    let matches: String = (1..6000).map(|n| format!("{n}:let x = {n};\r\n")).collect();
+    let entries: String = (1..6000).map(|n| format!("│   ├── some-file-{n:04}.txt\r\n")).collect();
+    let commands = [
+        ("short", "ls -R", short.repeat(5000)),
+        ("over the limit", "ls -R", long.repeat(16)),
+        ("a patch over the limit", "git diff", patch.clone()),
+        ("a patch", "git diff", patch[..patch.len() / 4].to_owned()),
+        ("a heading over the limit", "rg let", format!("src/main.rs\r\n{matches}")),
+        ("a tree over the limit", "tree", format!(".\r\n├── sub\r\n{entries}")),
+        ("ambiguous matches", "grep -rn x", format!("{}\r\n", "a:1:".repeat(100)).repeat(1000)),
+    ];
+    for (name, command, output) in commands {
         let start = Instant::now();
-        fixture.run_command("ls -R", None, &output.repeat(directories));
+        fixture.run_command(command, None, &output);
         println!("{name}: printed in {:?}", start.elapsed());
 
         let frames = 1000;
