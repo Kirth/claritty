@@ -677,7 +677,7 @@ with the commands run in the current directory or below it.
 |  _Enter_
 :  Paste the command at the prompt without running it
 |  _Control|Enter_
-:  Paste the command and run it, if the shell is at its prompt
+:  Paste the command and run it, if nothing is typed at the prompt yet
 |  _Tab_
 :  Switch between the list and the full output
 |  _Up_, _Down_, _PageUp_, _PageDown_, _Home_, _End_

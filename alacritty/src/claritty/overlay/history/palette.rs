@@ -8,7 +8,6 @@ use std::time::{Instant, SystemTime};
 use log::debug;
 
 use alacritty_terminal::term::{Term, TermMode};
-use claritty_core::BlockState;
 use claritty_store::{CommandSummary, REDACTED, local_hostname, same_host};
 
 use crate::claritty::overlay::OverlayAction;
@@ -25,8 +24,8 @@ pub struct TerminalContext {
     directory: Option<PathBuf>,
     host: Option<String>,
 
-    /// The shell waits for a command.
-    at_prompt: bool,
+    /// The shell waits for a command, and none is being typed.
+    prompt_empty: bool,
 
     /// Line breaks can be pasted without running anything.
     bracketed_paste: bool,
@@ -35,15 +34,11 @@ pub struct TerminalContext {
 impl TerminalContext {
     pub fn new(terminal: &Term<EventProxy>) -> Self {
         let working_directory = terminal.working_directory();
-        let blocks = terminal.blocks();
         let mode = terminal.mode();
-        // Without shell integration there are no blocks, and no way to tell.
-        let at_prompt = !mode.contains(TermMode::ALT_SCREEN)
-            && blocks.active().map_or(blocks.is_empty(), |block| block.state == BlockState::Prompt);
         Self {
             directory: working_directory.map(|wd| wd.path.clone()),
             host: working_directory.and_then(|wd| wd.host.clone()).or_else(local_hostname),
-            at_prompt,
+            prompt_empty: terminal.prompt_input_is_empty() == Some(true),
             bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
         }
     }
@@ -433,14 +428,15 @@ impl Palette {
 
     /// Whether the selected command can be run right away.
     ///
-    /// A command that would not arrive at the shell as it was recorded can only be pasted.
+    /// A command that would not arrive at the shell as it was recorded, or end up behind something
+    /// already typed, can only be pasted. Without shell integration there is no way to tell.
     pub fn can_rerun(&self) -> bool {
         let (Some(terminal), Some(row)) = (&self.terminal, self.selected_row()) else {
             return false;
         };
         let command = row.command.trim_end_matches(['\n', '\r']);
         let intact = terminal.bracketed_paste || !command.contains(['\n', '\r', '\t']);
-        terminal.at_prompt && intact && !command.contains(REDACTED)
+        terminal.prompt_empty && intact && !command.contains(REDACTED)
     }
 
     /// Forget about deleting. Returns whether that was being asked.
@@ -609,7 +605,7 @@ mod tests {
         palette.update_terminal(TerminalContext {
             directory: Some("/work".into()),
             host: Some("host".into()),
-            at_prompt: true,
+            prompt_empty: true,
             bracketed_paste: true,
         });
         palette
@@ -713,7 +709,7 @@ mod tests {
     }
 
     #[test]
-    fn rerun_needs_a_prompt() {
+    fn rerun_needs_an_empty_prompt() {
         let mut palette = open();
         answer(&mut palette, vec![row(1, "ls\n"), row(2, "for x in a\ndo echo\ndone")]);
         assert!(palette.can_rerun());
@@ -726,7 +722,7 @@ mod tests {
         palette.select(0);
         assert!(palette.can_rerun());
 
-        palette.terminal.as_mut().unwrap().at_prompt = false;
+        palette.terminal.as_mut().unwrap().prompt_empty = false;
         assert!(!palette.can_rerun());
         assert_eq!(execute(&mut palette, Command::Rerun).len(), 2);
     }
