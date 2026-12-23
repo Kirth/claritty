@@ -1,11 +1,12 @@
 //! Claritty: command block marks attached to grid rows.
 
 use std::cmp::{max, min};
+use std::mem;
 use std::num::NonZeroU64;
 
 use claritty_core::{BlockId, RowKind};
 
-use crate::grid::{Dimensions, Grid};
+use crate::grid::{Dimensions, Grid, Row};
 use crate::index::{Column, Line};
 
 /// History rows after which a block's mark is repeated.
@@ -82,6 +83,13 @@ impl RowMarks {
         }
     }
 
+    /// Remove marks that only repeat another one.
+    pub fn remove_continued(&mut self) {
+        for mark in self.iter().filter(|mark| mark.continued) {
+            self.remove(mark.kind);
+        }
+    }
+
     /// Set a mark, replacing the one of the same kind.
     pub fn set(&mut self, mark: RowMark) {
         *self.slot(mark.kind) = Some(PackedMark::new(mark));
@@ -123,11 +131,6 @@ impl RowMarks {
         self.merge(other);
     }
 
-    /// Account for `count` cells inserted at the start of the row.
-    pub fn shift(&mut self, count: usize) {
-        self.map_columns(|column| column + count);
-    }
-
     /// Split off the marks at or behind column `at`.
     pub fn split_off(&mut self, at: usize) -> RowMarks {
         let mut split = RowMarks::default();
@@ -144,9 +147,20 @@ impl RowMarks {
     }
 }
 
-/// Marks that left the grid along with their rows.
-#[derive(Debug, Default, Clone)]
-pub(super) struct LostMarks {
+/// Index into [`GridMarks::rows`] plus one, 0 for a row without marks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MarksId(u32);
+
+/// Marks of the rows of a grid, and those that left it along with their rows.
+#[derive(Debug, Clone)]
+pub(super) struct GridMarks {
+    /// Marks of the rows that have any, in no particular order. Few rows do, so they are not part
+    /// of the row itself.
+    rows: Vec<RowMarks>,
+
+    /// Unused entries of `rows`.
+    unused: Vec<MarksId>,
+
     /// Last mark evicted at the top. The rows at the top of the grid continue it.
     evicted: Option<RowMark>,
 
@@ -156,11 +170,165 @@ pub(super) struct LostMarks {
     /// Whether any row was ever marked.
     has_marks: bool,
 
-    /// Rows moved into history since a mark was last repeated.
-    unmarked_rows: usize,
+    /// Rows that can move into history before marks need attention, because one is evicted or has
+    /// to be repeated. Without marks this never runs out.
+    quiet: usize,
+
+    /// Value `quiet` started at.
+    armed: usize,
+
+    /// Rows that can move into history before a mark is repeated, as of when `quiet` started.
+    repeat_in: usize,
+}
+
+impl Default for GridMarks {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            unused: Vec::new(),
+            evicted: None,
+            erased: RowMarks::default(),
+            has_marks: false,
+            quiet: usize::MAX,
+            armed: usize::MAX,
+            repeat_in: CONTINUATION_INTERVAL,
+        }
+    }
+}
+
+impl GridMarks {
+    /// Whether any row was ever marked.
+    #[inline]
+    pub fn has_marks(&self) -> bool {
+        self.has_marks
+    }
+
+    /// Account for `count` rows about to move into history, returning whether that affects no
+    /// marks. This is all it takes for almost every scrolled row.
+    #[inline]
+    pub fn scroll_quietly(&mut self, count: usize) -> bool {
+        let quiet = count <= self.quiet;
+        if quiet {
+            self.quiet -= count;
+        }
+        quiet
+    }
+
+    /// Have the next row that moves into history look at the marks.
+    pub fn disarm(&mut self) {
+        if self.has_marks {
+            self.repeat_in = self.repeat_in.saturating_sub(self.armed - self.quiet);
+            self.armed = 0;
+            self.quiet = 0;
+        }
+    }
+
+    /// Marks of a row.
+    #[inline]
+    pub fn get<T>(&self, row: &Row<T>) -> RowMarks {
+        if row.has_marks() { self.rows[row.marks.0 as usize - 1] } else { RowMarks::default() }
+    }
+
+    /// Replace the marks of a row.
+    pub fn set<T>(&mut self, row: &mut Row<T>, marks: RowMarks) {
+        match (row.has_marks(), marks.is_empty()) {
+            (true, false) => self.rows[row.marks.0 as usize - 1] = marks,
+            (true, true) => self.unused.push(mem::take(&mut row.marks)),
+            (false, false) => {
+                row.marks = self.unused.pop().unwrap_or_else(|| {
+                    self.rows.push(marks);
+                    MarksId(self.rows.len() as u32)
+                });
+                self.rows[row.marks.0 as usize - 1] = marks;
+            },
+            (false, true) => (),
+        }
+    }
+
+    /// Remove the marks of a row, which has to be done before dropping or resetting it.
+    #[inline]
+    pub fn take<T>(&mut self, row: &mut Row<T>) -> RowMarks {
+        let marks = self.get(row);
+        if !marks.is_empty() {
+            self.set(row, RowMarks::default());
+        }
+        marks
+    }
+
+    /// Change the marks of a row.
+    pub fn update<T, R>(&mut self, row: &mut Row<T>, f: impl FnOnce(&mut RowMarks) -> R) -> R {
+        let mut marks = self.get(row);
+        let result = f(&mut marks);
+        self.set(row, marks);
+        result
+    }
+
+    /// Add the marks of cells that were moved behind the first `offset` cells of `row`.
+    pub fn append<T>(&mut self, row: &mut Row<T>, marks: RowMarks, offset: usize) {
+        if !marks.is_empty() {
+            self.update(row, |row_marks| row_marks.append(marks, offset));
+        }
+    }
+
+    /// Move marks behind the end of a row of `columns` cells to its end.
+    pub fn clamp<T>(&mut self, row: &mut Row<T>, columns: usize) {
+        if row.has_marks() {
+            self.update(row, |marks| marks.clamp(columns));
+        }
+    }
+
+    /// Number of rows with marks.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.rows.len() - self.unused.len()
+    }
+
+    /// Take the marks of a row that was recycled by scrolling and is about to be reset.
+    ///
+    /// `evicted` tells whether it came from the top of the history rather than a scroll region.
+    /// The row is touched anyway, so this costs next to nothing.
+    #[inline]
+    pub fn take_recycled<T>(&mut self, row: &mut Row<T>, evicted: bool) {
+        if row.has_marks() {
+            self.recycle(row, evicted);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn recycle<T>(&mut self, row: &mut Row<T>, evicted: bool) {
+        let marks = self.take(row);
+        if evicted {
+            self.evicted = marks.iter().next_back();
+        } else {
+            self.erased.merge(marks);
+        }
+    }
 }
 
 impl<T> Grid<T> {
+    /// Where command blocks start on `line`.
+    #[inline]
+    pub(crate) fn marks(&self, line: Line) -> RowMarks {
+        self.marks.get(&self.raw[line])
+    }
+
+    /// Change where command blocks start on `line`.
+    pub(crate) fn update_marks<R>(&mut self, line: Line, f: impl FnOnce(&mut RowMarks) -> R) -> R {
+        self.marks.update(&mut self.raw[line], f)
+    }
+
+    #[inline]
+    pub(crate) fn take_marks(&mut self, line: Line) -> RowMarks {
+        self.marks.take(&mut self.raw[line])
+    }
+
+    /// Number of rows with marks, whether they are in use or not.
+    #[cfg(test)]
+    pub(crate) fn marked_rows(&self) -> usize {
+        self.marks.len()
+    }
+
     /// Marks at or above `line`, bottom to top, looking at `limit` rows.
     ///
     /// At the top of the grid the block that was cut off by eviction is reported as continued.
@@ -174,14 +342,14 @@ impl<T> Grid<T> {
         let limit = i32::try_from(limit).unwrap_or(i32::MAX);
         let last = max(top.0, line.0.saturating_sub(limit));
 
-        let evicted = self.lost_marks.evicted.filter(|_| last == top && line >= top);
+        let evicted = self.marks.evicted.filter(|_| last == top && line >= top);
         let evicted =
             evicted.map(|mark| (top, RowMark { column: Column(0), continued: true, ..mark }));
 
         (last..=line.0)
             .rev()
             .map(Line)
-            .flat_map(|line| self[line].marks().iter().rev().map(move |mark| (line, mark)))
+            .flat_map(|line| self.marks(line).iter().rev().map(move |mark| (line, mark)))
             .chain(evicted)
     }
 
@@ -189,7 +357,26 @@ impl<T> Grid<T> {
     ///
     /// The cost is bounded by the size of the screen, not that of the history.
     pub(crate) fn owner(&self, line: Line) -> Option<RowMark> {
-        self.marks_up(line, self.owner_scan_limit()).next().map(|(_, mark)| mark)
+        self.owner_at(line).map(|(_, mark)| mark)
+    }
+
+    /// Like [`Self::owner`], including the line the mark is on.
+    pub(crate) fn owner_at(&self, line: Line) -> Option<(Line, RowMark)> {
+        let line = min(line, self.bottommost_line());
+        let top = self.topmost_line();
+        if line < top {
+            return None;
+        }
+
+        let limit = self.owner_scan_limit();
+        if let Some(distance) = self.raw.marked_row_above(line, limit + 1) {
+            let line = line - distance;
+            return self.marks(line).iter().next_back().map(|mark| (line, mark));
+        }
+
+        // Otherwise this may be the block that was cut off by eviction.
+        let evicted = self.marks.evicted.filter(|_| (line - top).0 as usize <= limit)?;
+        Some((top, RowMark { column: Column(0), continued: true, ..evicted }))
     }
 
     /// Rows above a row that have to be searched to find its block.
@@ -199,26 +386,42 @@ impl<T> Grid<T> {
 
     /// Mark a line, replacing its mark of the same kind.
     pub(crate) fn set_mark(&mut self, line: Line, mark: RowMark) {
-        self.lost_marks.has_marks = true;
-        self.raw[line].marks_mut().set(mark);
+        if !self.marks.has_marks {
+            self.marks.has_marks = true;
+            self.marks.armed = 0;
+            self.marks.quiet = 0;
+        }
+        self.update_marks(line, |marks| marks.set(mark));
     }
 
     /// Whether marks were lost since the last [`Self::take_erased`].
     #[inline]
     pub(crate) fn has_erased(&self) -> bool {
-        !self.lost_marks.erased.is_empty()
+        !self.marks.erased.is_empty()
     }
 
     /// Newest marks whose rows were cleared or removed, other than by eviction.
     pub(crate) fn take_erased(&mut self) -> RowMarks {
-        std::mem::take(&mut self.lost_marks.erased)
+        std::mem::take(&mut self.marks.erased)
     }
 
     /// Record that marks were removed along with their rows.
     #[inline]
     pub(super) fn erase_marks(&mut self, marks: RowMarks) {
         if !marks.is_empty() {
-            self.lost_marks.erased.merge(marks);
+            self.marks.erased.merge(marks);
+        }
+    }
+
+    /// Remove repeated marks from the screen.
+    ///
+    /// Rows on the screen can be erased, which must not affect the rows further down that depend
+    /// on a repeated mark, nor look like the start of the block was erased.
+    fn clear_repeated_screen_marks(&mut self) {
+        for line in (0..self.screen_lines() as i32).map(Line) {
+            if self.raw[line].has_marks() {
+                self.update_marks(line, RowMarks::remove_continued);
+            }
         }
     }
 
@@ -226,7 +429,7 @@ impl<T> Grid<T> {
     #[inline]
     pub(super) fn evict_marks(&mut self, marks: RowMarks) {
         if !marks.is_empty() {
-            self.lost_marks.evicted = marks.iter().next_back();
+            self.marks.evicted = marks.iter().next_back();
         }
     }
 
@@ -234,64 +437,70 @@ impl<T> Grid<T> {
     ///
     /// Storage keeps such rows around for reuse, so this also keeps them from coming back with
     /// stale marks.
-    #[inline]
     pub(super) fn evict_top(&mut self, count: usize) {
         // Without shell integration there is nothing to look for.
-        if self.lost_marks.has_marks {
-            self.evict_top_marks(count);
+        if !self.marks.has_marks {
+            return;
         }
-    }
 
-    #[inline(never)]
-    fn evict_top_marks(&mut self, count: usize) {
         let top = self.topmost_line();
         for i in 0..min(count, self.total_lines()) {
-            if !self.raw[top + i].marks().is_empty() {
-                let marks = self.raw[top + i].take_marks();
-                self.evict_marks(marks);
-            }
+            let marks = self.take_marks(top + i);
+            self.evict_marks(marks);
         }
+
+        // This changes how far the remaining marks are from being evicted.
+        self.marks.disarm();
     }
 
     /// Forget which block the topmost rows continue.
     pub(super) fn forget_evicted(&mut self) {
-        self.lost_marks.evicted = None;
+        self.marks.evicted = None;
     }
 
-    /// Record that `count` rows moved into history, repeating the mark of their block if it has
-    /// become distant.
-    #[inline]
+    /// Account for `count` rows that moved into history without [`GridMarks::scroll_quietly`],
+    /// repeating the mark of their block if it has become distant.
     pub(super) fn moved_into_history(&mut self, count: usize) {
-        if !self.lost_marks.has_marks {
-            return;
+        self.marks.disarm();
+        self.marks.repeat_in = self.marks.repeat_in.saturating_sub(count);
+        if self.marks.repeat_in == 0 {
+            if self.history_size() > 0 {
+                self.repeat_mark(Line(-1));
+            }
+            self.marks.repeat_in = CONTINUATION_INTERVAL;
         }
 
-        self.lost_marks.unmarked_rows += count;
-        if self.lost_marks.unmarked_rows >= CONTINUATION_INTERVAL && self.history_size() > 0 {
-            self.lost_marks.unmarked_rows = 0;
-            self.repeat_mark(Line(-1));
-        }
+        // Rows are evicted once the history is full. Marks on the screen are at least a full
+        // history away from that.
+        let limit = min(self.marks.repeat_in - 1, self.max_scroll_limit);
+        let free = self.max_scroll_limit.saturating_sub(self.history_size());
+        let marked = self.raw.first_marked_row(limit.saturating_sub(free));
+        self.marks.armed = marked.map_or(limit, |row| free + row);
+        self.marks.quiet = self.marks.armed;
     }
 
-    #[inline(never)]
     fn repeat_mark(&mut self, line: Line) {
-        if self.raw[line].marks().is_empty() {
-            if let Some(mark) = self.owner(line) {
-                let mark = RowMark { column: Column(0), continued: true, ..mark };
-                self.raw[line].marks_mut().set(mark);
-            }
+        if !self.raw[line].has_marks()
+            && let Some(mark) = self.owner(line)
+        {
+            let mark = RowMark { column: Column(0), continued: true, ..mark };
+            self.update_marks(line, |marks| marks.set(mark));
         }
     }
 
     /// Repeat marks at regular distances after the rows were rearranged.
     pub(super) fn rebuild_repeated_marks(&mut self) {
-        let mut owner = self.lost_marks.evicted;
+        if !self.marks.has_marks {
+            return;
+        }
+
+        self.clear_repeated_screen_marks();
+
+        let mut owner = self.marks.evicted;
         let mut distance = 0;
-        for line in (self.topmost_line().0..=self.bottommost_line().0).map(Line) {
-            let marks = self.raw[line].marks_mut();
-            for mark in marks.iter().filter(|mark| mark.continued) {
-                marks.remove(mark.kind);
-            }
+        for line in (self.topmost_line().0..0).map(Line) {
+            let mut marks = self.take_marks(line);
+            marks.remove_continued();
 
             distance += 1;
             if let Some(mark) = marks.iter().next_back() {
@@ -303,8 +512,11 @@ impl<T> Grid<T> {
                 }
                 distance = 0;
             }
+            self.marks.set(&mut self.raw[line], marks);
         }
-        self.lost_marks.unmarked_rows = distance;
+
+        self.marks.disarm();
+        self.marks.repeat_in = CONTINUATION_INTERVAL - distance;
     }
 }
 

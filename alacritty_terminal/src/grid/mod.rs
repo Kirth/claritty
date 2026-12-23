@@ -17,7 +17,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
-use self::marks::LostMarks;
+use self::marks::GridMarks;
 pub use self::marks::RowMark;
 pub(crate) use self::marks::RowMarks;
 pub use self::row::Row;
@@ -142,7 +142,7 @@ pub struct Grid<T> {
 
     /// Claritty: command block marks that are no longer on a row.
     #[cfg_attr(feature = "serde", serde(skip))]
-    lost_marks: LostMarks,
+    marks: GridMarks,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -153,7 +153,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             display_offset: 0,
             saved_cursor: Cursor::default(),
             cursor: Cursor::default(),
-            lost_marks: LostMarks::default(),
+            marks: GridMarks::default(),
             lines,
             columns,
         }
@@ -207,7 +207,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Claritty: the rows at the bottom of the region are lost.
         let lost = min(positions, (region.end - region.start).0 as usize);
         for line in (region.end.0 - lost as i32..region.end.0).map(Line::from) {
-            let marks = self.raw[line].take_marks();
+            let marks = self.take_marks(line);
             self.erase_marks(marks);
         }
 
@@ -272,19 +272,40 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
-        // Claritty: the rows at the top of the region are lost unless they move into history.
-        if region.start != 0 {
-            let lost = min(positions, (region.end - region.start).0 as usize);
-            for line in (region.start.0..region.start.0 + lost as i32).map(Line::from) {
-                let marks = self.raw[line].take_marks();
-                self.erase_marks(marks);
-            }
+        // Claritty: most of the time there are no block marks to look after.
+        let quiet = if region.start == 0 {
+            self.marks.scroll_quietly(positions)
+        } else {
+            !self.marks.has_marks()
+        };
+        if quiet {
+            self.scroll_up_rows::<D, false>(region, positions);
+        } else {
+            self.scroll_up_marked(region, positions);
         }
+    }
 
+    #[inline(never)]
+    fn scroll_up_marked<D>(&mut self, region: &Range<Line>, positions: usize)
+    where
+        T: ResetDiscriminant<D>,
+        D: PartialEq,
+    {
+        self.scroll_up_rows::<D, true>(region, positions);
+    }
+
+    #[inline(always)]
+    fn scroll_up_rows<D, const MARKS: bool>(&mut self, region: &Range<Line>, positions: usize)
+    where
+        T: ResetDiscriminant<D>,
+        D: PartialEq,
+    {
         // When rotating the entire region with fixed lines at the top, just reset everything.
         if region.end - region.start <= positions && region.start != 0 {
             for i in (region.start.0..region.end.0).map(Line::from) {
-                self.raw[i].reset(&self.cursor.template);
+                let row = &mut self.raw[i];
+                self.marks.take_recycled(row, false);
+                row.reset(&self.cursor.template);
             }
 
             return;
@@ -295,8 +316,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             // Create scrollback for the new lines.
             self.increase_scroll_limit(positions);
 
-            // Claritty: whatever the history has no room for is evicted.
-            self.evict_top(positions);
+            // Claritty: usually the rows recycled below are the ones leaving the history, but
+            // with spare rows those come back later.
+            if MARKS && self.raw.has_spare_rows() {
+                self.evict_top(positions);
+            }
 
             // Swap the lines fixed at the top to their target positions after rotation.
             //
@@ -332,10 +356,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         // Ensure all new lines are fully cleared.
         for i in (region.end.0 - positions as i32..region.end.0).map(Line::from) {
-            self.raw[i].reset(&self.cursor.template);
+            // Claritty: these are the rows that were scrolled out at the top.
+            let row = &mut self.raw[i];
+            if MARKS {
+                self.marks.take_recycled(row, region.start == 0);
+            }
+            row.reset(&self.cursor.template);
         }
 
-        if region.start == 0 {
+        if MARKS && region.start == 0 {
             self.moved_into_history(positions);
         }
     }
@@ -362,7 +391,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         // Reset rotated lines.
         for line in (0..(self.lines - positions)).map(Line::from) {
-            let marks = self.raw[line].take_marks();
+            let marks = self.take_marks(line);
             self.erase_marks(marks);
             self.raw[line].reset(&self.cursor.template);
         }
@@ -383,7 +412,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Reset all visible lines.
         let range = self.topmost_line().0..(self.screen_lines() as i32);
         for line in range.map(Line::from) {
-            let marks = self.raw[line].take_marks();
+            let marks = self.take_marks(line);
             self.erase_marks(marks);
             self.raw[line].reset(&self.cursor.template);
         }
@@ -414,7 +443,7 @@ impl<T> Grid<T> {
         debug_assert!(end <= self.screen_lines() as i32);
 
         for line in (start.0..end.0).map(Line::from) {
-            let marks = self.raw[line].take_marks();
+            let marks = self.take_marks(line);
             self.erase_marks(marks);
             self.raw[line].reset(&self.cursor.template);
         }

@@ -96,7 +96,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         // Claritty: the lines below the new viewport are dropped.
         for line in (target as i32..self.lines as i32).map(Line) {
-            let marks = self.raw[line].take_marks();
+            let marks = self.take_marks(line);
             self.erase_marks(marks);
         }
 
@@ -177,9 +177,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             last_row.append(&mut cells);
 
             // Claritty: block marks move along with their cells.
-            let remaining = row.marks_mut().split_off(moved);
-            last_row.marks_mut().append(row.take_marks(), last_len);
-            *row.marks_mut() = remaining;
+            let mut marks = self.marks.take(&mut row);
+            self.marks.set(&mut row, marks.split_off(moved));
+            self.marks.append(last_row, marks, last_len);
 
             let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
 
@@ -199,7 +199,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 let line_delta = self.cursor.point.line - target.line;
 
                 if line_delta != 0 && row.is_clear() {
-                    last_row.marks_mut().append(row.take_marks(), last_len + moved);
+                    let marks = self.marks.take(&mut row);
+                    self.marks.append(last_row, marks, last_len + moved);
                     continue;
                 }
 
@@ -215,7 +216,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     self.cursor.point.line += 1;
                 }
 
-                last_row.marks_mut().append(row.take_marks(), last_len + moved);
+                let marks = self.marks.take(&mut row);
+                self.marks.append(last_row, marks, last_len + moved);
 
                 // Don't push line into the new buffer.
                 continue;
@@ -244,7 +246,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let overflow = cursor_line_delta.saturating_sub(available);
             let new_len = reversed.len() + overflow - cursor_line_delta;
             for row in &mut reversed[new_len..] {
-                let marks = row.take_marks();
+                let marks = self.marks.take(row);
                 self.erase_marks(marks);
             }
             reversed.truncate(new_len);
@@ -257,7 +259,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             if row.len() < columns {
                 row.grow(columns);
             }
-            row.marks_mut().clamp(columns);
+            self.marks.clamp(&mut row, columns);
             new_raw.push(row);
         }
 
@@ -293,8 +295,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 }
 
                 // Claritty: block marks move along with their cells.
-                row.marks_mut().shift(buffered.len());
-                row.marks_mut().append(mem::take(&mut buffered_marks), 0);
+                let marks = self.marks.take(&mut row);
+                self.marks.append(&mut row, marks, buffered.len());
+                self.marks.append(&mut row, mem::take(&mut buffered_marks), 0);
 
                 row.append_front(buffered);
             }
@@ -311,7 +314,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                             Vec::new()
                         } else {
                             // Since it fits, just push the existing line without any reflow.
-                            row.marks_mut().clamp(columns);
+                            self.marks.clamp(&mut row, columns);
                             new_raw.push(row);
                             break;
                         }
@@ -336,7 +339,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 if len > 0 && wrapped[len - 1].flags().contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                     if len == 1 {
                         row[Column(columns - 1)].flags_mut().insert(Flags::WRAPLINE);
-                        row.marks_mut().clamp(columns);
+                        self.marks.clamp(&mut row, columns);
                         new_raw.push(row);
                         break;
                     } else {
@@ -346,7 +349,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     }
                 }
 
-                let wrapped_marks = row.marks_mut().split_off(split);
+                let wrapped_marks = self.marks.update(&mut row, |marks| marks.split_off(split));
                 new_raw.push(row);
 
                 // Set line as wrapped if cells got removed.
@@ -391,7 +394,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                         wrapped.resize_with(columns, T::default);
                     }
                     row = Row::from_vec(wrapped, occ);
-                    *row.marks_mut() = wrapped_marks;
+                    self.marks.set(&mut row, wrapped_marks);
 
                     if i < self.display_offset {
                         // Since we added a new line, rotate up the viewport.
@@ -405,7 +408,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let mut reversed: Vec<Row<T>> = new_raw.drain(..).rev().collect();
         let max_len = min(self.max_scroll_limit + self.lines, reversed.len());
         for row in reversed[max_len..].iter_mut().rev() {
-            let marks = row.take_marks();
+            let marks = self.marks.take(row);
             self.evict_marks(marks);
         }
         reversed.truncate(max_len);

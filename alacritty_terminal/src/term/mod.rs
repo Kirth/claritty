@@ -706,7 +706,7 @@ impl<T> Term<T> {
         self.vi_mode_cursor.point.line += delta;
 
         // Claritty: reflow moves the cursor and the start of the user's input to other columns.
-        let has_input = self.begin_input_reflow();
+        let input = self.begin_input_reflow();
         let captured_column = |term: &Self| {
             let cursor = &term.primary_grid().cursor;
             cursor.point.column.0 + usize::from(cursor.input_needs_wrap)
@@ -722,9 +722,7 @@ impl<T> Term<T> {
             capture.reflow(capture.position(old_column), new_column);
         }
         self.restore_erased_marks(self.primary_grid().cursor.point.line);
-        if has_input {
-            self.finish_input_reflow();
-        }
+        self.finish_input_reflow(input);
 
         // Invalidate selection and tabs only when necessary.
         if old_cols != num_cols {
@@ -828,7 +826,11 @@ impl<T> Term<T> {
         self.selection = self.selection.take().and_then(|s| s.rotate(self, &region, lines as i32));
 
         self.grid.scroll_up(&region, lines);
-        self.restore_erased_marks(origin);
+
+        // Claritty: rows scrolled off the top are not erased, they move into history.
+        if region.start != 0 {
+            self.restore_erased_marks(region.start);
+        }
 
         // Scroll vi mode cursor.
         let viewport_top = Line(-(self.grid.display_offset() as i32));
@@ -851,6 +853,7 @@ impl<T> Term<T> {
         // Clear grid.
         self.grid.reset_region(..);
         self.restore_erased_marks(Line(0));
+        self.forget_output_end();
         capture!(self, |capture| capture.clear());
         self.mark_fully_damaged();
     }
@@ -1023,9 +1026,9 @@ impl<T> Term<T> {
         // Claritty: a block starting behind the last cell starts on the next row instead.
         let line = self.grid.cursor.point.line;
         let columns = self.grid.columns();
-        let marks = self.grid[line].marks_mut();
-        let wrapped_marks =
-            if marks.is_empty() { Default::default() } else { marks.split_off(columns) };
+        let wrapped_marks = self.grid[line]
+            .has_marks()
+            .then(|| self.grid.update_marks(line, |marks| marks.split_off(columns)));
 
         self.grid.cursor_cell().flags.insert(Flags::WRAPLINE);
 
@@ -1036,9 +1039,9 @@ impl<T> Term<T> {
             self.grid.cursor.point.line += 1;
         }
 
-        if !wrapped_marks.is_empty() {
+        if let Some(wrapped_marks) = wrapped_marks {
             let line = self.grid.cursor.point.line;
-            self.grid[line].marks_mut().append(wrapped_marks, 0);
+            self.grid.update_marks(line, |marks| marks.append(wrapped_marks, 0));
         }
 
         self.grid.cursor.point.column = Column(0);
@@ -1098,6 +1101,101 @@ impl<T> Term<T> {
         cursor_cell.bg = bg;
         cursor_cell.flags = flags;
         cursor_cell.extra = extra;
+    }
+
+    /// Capture a character of `width` cells that was just written in front of the cursor.
+    #[inline(always)]
+    fn capture_char(&mut self, c: char, width: usize) {
+        capture!(self, |capture| {
+            let cursor = &self.grid.cursor;
+            let end = cursor.point.column.0 + usize::from(cursor.input_needs_wrap);
+            if !capture.write_plain(end - width, c) {
+                self.capture_any_char(c, width);
+            }
+        });
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn capture_any_char(&mut self, c: char, width: usize) {
+        capture!(self, |capture| {
+            let cursor = &self.grid.cursor;
+            let end = cursor.point.column.0 + usize::from(cursor.input_needs_wrap);
+            if matches!(c, '%' | '#') && cursor.template.flags.contains(Flags::INVERSE) {
+                capture.eol_mark(end - width, self.grid.columns());
+            }
+            capture.write(end - width, c, width);
+        });
+    }
+
+    #[inline(never)]
+    fn capture_zero_width(&mut self, column: usize, c: char) {
+        capture!(self, |capture| capture.zero_width(column, c));
+    }
+
+    #[inline(never)]
+    fn capture_insert(&mut self, column: usize, count: usize) {
+        capture!(self, |capture| capture.insert(column, count, self.grid.columns()));
+    }
+
+    /// Insert tab at cursor position, passing it to the output capture if `CAPTURE` is set.
+    #[inline(always)]
+    fn insert_tab<const CAPTURE: bool>(&mut self, mut count: u16)
+    where
+        T: EventListener,
+    {
+        // A tab after the last column is the same as a linebreak.
+        if self.grid.cursor.input_needs_wrap {
+            self.wrapline();
+            return;
+        }
+
+        let start_column = self.grid.cursor.point.column.0;
+
+        while self.grid.cursor.point.column < self.columns() && count != 0 {
+            count -= 1;
+
+            let c = self.grid.cursor.charsets[self.active_charset].map('\t');
+            let cell = self.grid.cursor_cell();
+            if cell.c == ' ' {
+                cell.c = c;
+            }
+
+            loop {
+                if (self.grid.cursor.point.column + 1) == self.columns() {
+                    break;
+                }
+
+                self.grid.cursor.point.column += 1;
+
+                if self.tabs[self.grid.cursor.point.column] {
+                    break;
+                }
+            }
+        }
+
+        if CAPTURE {
+            capture!(self, |capture| {
+                capture.tab(start_column, self.grid.cursor.point.column.0)
+            });
+        }
+    }
+
+    #[inline(never)]
+    fn put_tab_captured(&mut self, count: u16)
+    where
+        T: EventListener,
+    {
+        self.insert_tab::<true>(count);
+    }
+
+    #[inline(never)]
+    fn linefeed_captured(&mut self)
+    where
+        T: EventListener,
+    {
+        capture!(self, |capture| capture.linefeed());
+        self.move_to_next_line();
     }
 
     #[inline]
@@ -1163,7 +1261,9 @@ impl<T: EventListener> Handler for Term<T> {
                 column.0 = column.saturating_sub(1);
             }
 
-            capture!(self, |capture| capture.zero_width(column.0, c));
+            if self.blocks.capture.is_some() {
+                self.capture_zero_width(column.0, c);
+            }
 
             self.grid[line][column].push_zerowidth(c);
             return;
@@ -1185,18 +1285,12 @@ impl<T: EventListener> Handler for Term<T> {
                 row.swap(col + width, col);
             }
 
-            capture!(self, |capture| capture.insert(col.0, width, columns));
+            if self.blocks.capture.is_some() {
+                self.capture_insert(col.0, width);
+            }
         }
 
         if width == 1 {
-            capture!(self, |capture| {
-                let cursor = &self.grid.cursor;
-                let c = cursor.charsets[self.active_charset].map(c);
-                if matches!(c, '%' | '#') && cursor.template.flags.contains(Flags::INVERSE) {
-                    capture.eol_mark(cursor.point.column.0, columns);
-                }
-                capture.write(cursor.point.column.0, c, 1)
-            });
             self.write_at_cursor(c);
         } else {
             if self.grid.cursor.point.column + 1 >= columns {
@@ -1214,7 +1308,6 @@ impl<T: EventListener> Handler for Term<T> {
             }
 
             // Write full width glyph to current cursor cell.
-            capture!(self, |capture| capture.write(self.grid.cursor.point.column.0, c, 2));
             self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR);
             self.write_at_cursor(c);
             self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR);
@@ -1230,6 +1323,12 @@ impl<T: EventListener> Handler for Term<T> {
             self.grid.cursor.point.column += 1;
         } else {
             self.grid.cursor.input_needs_wrap = true;
+        }
+
+        // Claritty: this comes last to not get in the way while no command is running.
+        if self.blocks.capture.is_some() {
+            let c = self.grid.cursor.charsets[self.active_charset].map(c);
+            self.capture_char(c, width);
         }
     }
 
@@ -1261,6 +1360,7 @@ impl<T: EventListener> Handler for Term<T> {
         };
 
         self.damage_cursor();
+        self.keep_output_end();
         self.grid.cursor.point.line = cmp::max(cmp::min(line + y_offset, max_y), Line(0));
         self.grid.cursor.point.column = cmp::min(col, self.last_column());
         self.damage_cursor();
@@ -1306,7 +1406,7 @@ impl<T: EventListener> Handler for Term<T> {
             *cell = bg.into();
         }
 
-        capture!(self, |capture| capture.insert(source.0, count, self.grid.columns()));
+        self.capture_insert(source.0, count);
     }
 
     #[inline]
@@ -1460,39 +1560,13 @@ impl<T: EventListener> Handler for Term<T> {
     }
 
     /// Insert tab at cursor position.
-    #[inline]
-    fn put_tab(&mut self, mut count: u16) {
-        // A tab after the last column is the same as a linebreak.
-        if self.grid.cursor.input_needs_wrap {
-            self.wrapline();
-            return;
+    #[inline(never)]
+    fn put_tab(&mut self, count: u16) {
+        if self.blocks.capture.is_some() {
+            self.put_tab_captured(count);
+        } else {
+            self.insert_tab::<false>(count);
         }
-
-        let start_column = self.grid.cursor.point.column.0;
-
-        while self.grid.cursor.point.column < self.columns() && count != 0 {
-            count -= 1;
-
-            let c = self.grid.cursor.charsets[self.active_charset].map('\t');
-            let cell = self.grid.cursor_cell();
-            if cell.c == ' ' {
-                cell.c = c;
-            }
-
-            loop {
-                if (self.grid.cursor.point.column + 1) == self.columns() {
-                    break;
-                }
-
-                self.grid.cursor.point.column += 1;
-
-                if self.tabs[self.grid.cursor.point.column] {
-                    break;
-                }
-            }
-        }
-
-        capture!(self, |capture| capture.tab(start_column, self.grid.cursor.point.column.0));
     }
 
     /// Backspace.
@@ -1524,8 +1598,11 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn linefeed(&mut self) {
         trace!("Linefeed");
-        capture!(self, |capture| capture.linefeed());
-        self.move_to_next_line();
+        if self.blocks.capture.is_some() {
+            self.linefeed_captured();
+        } else {
+            self.move_to_next_line();
+        }
     }
 
     /// Set current position as a tabstop.
@@ -1728,6 +1805,7 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Restoring cursor position");
 
         self.damage_cursor();
+        self.keep_output_end();
         self.grid.cursor = self.grid.saved_cursor.clone();
         self.damage_cursor();
     }
@@ -1889,6 +1967,9 @@ impl<T: EventListener> Handler for Term<T> {
                 }
 
                 self.restore_erased_marks(cursor.line);
+                if cursor.line == 0 {
+                    self.forget_output_end();
+                }
                 capture!(self, |capture| {
                     let columns = self.grid.columns();
                     capture.erase(cursor.column.0, columns, columns)
@@ -1909,6 +1990,7 @@ impl<T: EventListener> Handler for Term<T> {
                     let lines = self.grid.display_offset().saturating_sub(old_offset);
 
                     self.restore_erased_marks(Line(0));
+                    self.forget_output_end();
                     capture!(self, |capture| capture.clear());
 
                     self.vi_mode_cursor.point.line =
@@ -1970,6 +2052,7 @@ impl<T: EventListener> Handler for Term<T> {
         self.mode.insert(TermMode::default());
 
         self.restore_erased_marks(Line(0));
+        self.forget_output_end();
         self.sweep_blocks();
         capture!(self, |capture| capture.clear());
 
@@ -1985,6 +2068,7 @@ impl<T: EventListener> Handler for Term<T> {
             self.scroll_down(1);
         } else {
             self.damage_cursor();
+            self.keep_output_end();
             self.grid.cursor.point.line = cmp::max(self.grid.cursor.point.line - 1, Line(0));
             self.damage_cursor();
         }

@@ -92,6 +92,9 @@ pub struct Block {
 
     /// How long the command ran, once finished.
     pub duration: Option<Duration>,
+
+    /// Whether zsh put its mark for output without a trailing line feed behind the output.
+    eol_mark: bool,
 }
 
 impl Block {
@@ -105,6 +108,7 @@ impl Block {
             exit_code: None,
             started_at: None,
             duration: None,
+            eol_mark: false,
         }
     }
 
@@ -183,6 +187,19 @@ struct Active {
 
     /// When the command started (`C`).
     started: Option<Instant>,
+
+    /// Lowest line the cursor was moved up from while the command is running. A progress display
+    /// drawing over itself does not make the block any shorter.
+    output_end: Option<Line>,
+}
+
+/// Start of the user's input relative to the prompt, in terms that reflow does not change.
+pub(super) struct InputOffset {
+    /// Lines between them that did not soft wrap.
+    lines: usize,
+
+    /// Cells from the prompt, or from the start of the line if it is another one.
+    cells: usize,
 }
 
 /// Command blocks of a terminal.
@@ -283,7 +300,13 @@ impl Blocks {
         let block = Block::new(id, self.working_directory.as_ref());
         self.text_bytes += block.text_bytes();
         self.blocks.push_back(block);
-        self.active = Some(Active { id, input_start: None, prompt_erased: false, started: None });
+        self.active = Some(Active {
+            id,
+            input_start: None,
+            prompt_erased: false,
+            started: None,
+            output_end: None,
+        });
 
         id
     }
@@ -342,7 +365,7 @@ impl<T> Term<T> {
         let end = min(end, grid.bottommost_line());
         (start.0..=end.0)
             .map(Line)
-            .flat_map(|line| grid[line].marks().iter().map(move |mark| (line, mark)))
+            .flat_map(|line| grid.marks(line).iter().map(move |mark| (line, mark)))
             .filter(|(_, mark)| !mark.continued)
     }
 
@@ -350,7 +373,8 @@ impl<T> Term<T> {
     ///
     /// When the output of a block ends on the line the next prompt starts on, this is the block
     /// of the prompt. Lines printed after a finished block without a new prompt following (the
-    /// shell stopped reporting) count as part of that block.
+    /// shell stopped reporting) count as part of that block, blank lines below the cursor do not
+    /// belong to any.
     ///
     /// The cost is bounded by the size of the screen.
     pub fn block_at(&self, line: Line) -> Option<BlockId> {
@@ -359,7 +383,24 @@ impl<T> Term<T> {
             return None;
         }
 
-        self.blocks.get(grid.owner(line)?.block).map(|block| block.id)
+        let (mark_line, mark) = grid.owner_at(line)?;
+
+        // Nothing was printed below the end of the last block.
+        if line >= grid.cursor.point.line && !self.marked_below(line) {
+            let end = self.content_end(mark.block, Point::new(mark_line, mark.column));
+            if Point::new(line, Column(0)) >= end {
+                return None;
+            }
+        }
+
+        self.blocks.get(mark.block).map(|block| block.id)
+    }
+
+    /// Whether a block starts below `line`, looking at the rows on the screen only.
+    fn marked_below(&self, line: Line) -> bool {
+        let grid = self.primary_grid();
+        let first = max(line.0 + 1, 0);
+        (first..=grid.bottommost_line().0).any(|line| !grid.marks(Line(line)).is_empty())
     }
 
     /// Blocks within `start..=end` of the primary grid, top to bottom, for drawing them.
@@ -377,52 +418,55 @@ impl<T> Term<T> {
         }
 
         // The block at the top continues from above, unless one starts on the very first cell.
-        let above = grid.owner(start - 1).or_else(|| {
+        let above = grid.owner_at(start - 1).or_else(|| {
             // At the top of the grid this is the block cut off by eviction.
-            grid.marks_up(start, 0).last().map(|(_, mark)| mark).filter(|mark| mark.continued)
+            grid.marks_up(start, 0).last().filter(|(_, mark)| mark.continued)
         });
-        if let Some(mark) = above {
+        let new_block = |id, first| {
             let (prompt, output) = (None, None);
-            visible.push(VisibleBlock { id: mark.block, first: start, last: end, prompt, output });
-        }
+            VisibleBlock { id, first, last: end, prompt, output }
+        };
 
         let mut last_mark = Point::new(start, Column(0));
+        if let Some((line, mark)) = above {
+            last_mark = Point::new(line, mark.column);
+            visible.push(new_block(mark.block, start));
+        }
+
+        // Where the output of the last block in the list starts.
+        let mut output = None;
+
+        // End the last block in front of `end`, removing it without anything in front of that.
+        let close = |visible: &mut Vec<VisibleBlock>, output: Option<Point>, end: Point| {
+            let Some(block) = visible.last_mut() else { return };
+            let last = if end.column > 0 { end.line } else { end.line - 1 };
+            block.last = min(block.last, last);
+            block.prompt = block.prompt.filter(|prompt| *prompt <= block.last);
+            block.output = output.filter(|output| *output < end).map(|output| output.line);
+            if block.last < block.first {
+                visible.pop();
+            }
+        };
+
         for (line, mark) in self.row_marks(start, end) {
             last_mark = Point::new(line, mark.column);
             if visible.last().is_none_or(|block| block.id != mark.block) {
-                // The previous block ends in front of this mark.
-                if let Some(previous) = visible.last_mut() {
-                    previous.last = if mark.column > 0 { line } else { line - 1 };
-                    if previous.last < previous.first {
-                        visible.pop();
-                    }
-                }
-                let (prompt, output) = (None, None);
-                visible.push(VisibleBlock {
-                    id: mark.block,
-                    first: line,
-                    last: end,
-                    prompt,
-                    output,
-                });
+                close(&mut visible, output.take(), last_mark);
+                visible.push(new_block(mark.block, line));
             }
 
-            if let Some(block) = visible.last_mut() {
-                match mark.kind {
-                    RowKind::Prompt => block.prompt = Some(line),
-                    RowKind::Output => block.output = Some(line),
-                }
+            match (mark.kind, visible.last_mut()) {
+                (RowKind::Prompt, Some(block)) => block.prompt = Some(line),
+                (RowKind::Output, _) => output = Some(last_mark),
+                (_, None) => (),
             }
         }
 
-        // The last one ends at the cursor, if that is in the range.
-        if let Some(block) = visible.last_mut() {
-            let cursor_end = self.content_end(block.id, last_mark);
-            let last = if cursor_end.column > 0 { cursor_end.line } else { cursor_end.line - 1 };
-            block.last = max(min(block.last, last), last_mark.line);
-            if last < block.first && block.prompt.is_none() {
-                visible.pop();
-            }
+        // The last one ends at the cursor, unless there are others below the range.
+        if let Some(id) = visible.last().map(|block| block.id) {
+            let bottom = Point::new(grid.bottommost_line() + 1, Column(0));
+            let end = if self.marked_below(end) { bottom } else { self.content_end(id, last_mark) };
+            close(&mut visible, output, end);
         }
 
         visible.retain(|block| self.blocks.get(block.id).is_some());
@@ -446,7 +490,7 @@ impl<T> Term<T> {
 
         Some(BlockLines {
             start: extent.start.line,
-            prompt: extent.prompt,
+            prompt: extent.prompt.filter(|prompt| *prompt <= end),
             output: extent.output.filter(|output| *output < extent.end).map(|output| output.line),
             end,
             end_column: next_starts.then_some(extent.end.column),
@@ -496,13 +540,14 @@ impl<T> Term<T> {
         let grid = self.primary_grid();
         let mut cursor = grid.cursor.point;
         cursor.column += usize::from(grid.cursor.input_needs_wrap);
-        let in_progress = self.blocks.active.as_ref().is_some_and(|active| active.id == id);
+        let active = self.blocks.active.as_ref().filter(|active| active.id == id);
 
         if cursor < last_mark {
             // The cursor was moved up, so it says nothing about the end.
             Point::new(grid.bottommost_line() + 1, Column(0))
-        } else if in_progress {
-            Point::new(cursor.line + 1, Column(0))
+        } else if let Some(active) = active {
+            let last = active.output_end.map_or(cursor.line, |line| max(line, cursor.line));
+            Point::new(min(last, grid.bottommost_line()) + 1, Column(0))
         } else {
             // The cursor sits where the next prompt will be drawn.
             cursor
@@ -521,7 +566,7 @@ impl<T> Term<T> {
         }
 
         // Skip earlier drawings of the prompt when starting from one.
-        let current = grid[line].marks().get(RowKind::Prompt).map(|mark| mark.block);
+        let current = grid.marks(line).get(RowKind::Prompt).map(|mark| mark.block);
 
         let mut marks = grid
             .marks_up(line - 1, usize::MAX)
@@ -575,27 +620,20 @@ impl<T> Term<T> {
         }
 
         let extent = self.block_extent(id)?;
-        let (start, mut end) = (extent.output?, extent.end);
-
-        // Leave out zsh's mark for output without a trailing line feed: an inverse `%` or `#`
-        // whose padding wraps onto the row of the next prompt.
-        let grid = self.primary_grid();
-        if end.column == 0 && end.line > start.line {
-            let row: &crate::grid::Row<Cell> = &grid[end.line - 1];
-            let last = (0..grid.columns()).rev().map(Column).find(|&column| row[column].c != ' ');
-            let is_mark = |column: Column| {
-                matches!(row[column].c, '%' | '#') && row[column].flags.contains(Flags::INVERSE)
-            };
-            if row[grid.last_column()].flags.contains(Flags::WRAPLINE) {
-                if let Some(column) = last.filter(|&column| is_mark(column)) {
-                    end = Point::new(end.line - 1, column);
-                }
-            }
+        if extent.end <= extent.start {
+            return None;
         }
 
-        let mut text = self.grid_text(grid, start, end);
-        let trimmed = text.trim_end_matches(['\n', ' ']).len();
-        text.truncate(trimmed);
+        let mut text = self.grid_text(self.primary_grid(), extent.output?, extent.end);
+        let trim = |text: &mut String| text.truncate(text.trim_end_matches(['\n', ' ']).len());
+        trim(&mut text);
+
+        // Reflow moves the padding behind zsh's mark around, but nothing visible follows it.
+        if self.blocks.get(id)?.eol_mark && text.ends_with(['%', '#']) {
+            text.pop();
+            trim(&mut text);
+        }
+
         Some(text)
     }
 
@@ -646,6 +684,44 @@ impl<T> Term<T> {
             }
         }
         Some(true)
+    }
+
+    /// Whether zsh's mark for output without a trailing line feed is in front of the cursor: an
+    /// inverse `%` or `#` whose padding wrapped onto the cursor's row.
+    ///
+    /// The output capture finds it too, this is for when that is disabled.
+    fn eol_mark_at_cursor(&self) -> bool {
+        let grid = self.primary_grid();
+        let cursor = &grid.cursor;
+        let line = cursor.point.line - 1;
+        if cursor.point.column != 0 || cursor.input_needs_wrap || line < grid.topmost_line() {
+            return false;
+        }
+
+        let row: &crate::grid::Row<Cell> = &grid[line];
+        let mark = row.into_iter().rev().find(|cell| cell.c != ' ');
+        row[grid.last_column()].flags.contains(Flags::WRAPLINE)
+            && mark.is_some_and(|cell| {
+                matches!(cell.c, '%' | '#') && cell.flags.contains(Flags::INVERSE)
+            })
+    }
+
+    /// Keep track of how far down the running command printed before its cursor is moved up.
+    #[inline(never)]
+    pub(super) fn keep_output_end(&mut self) {
+        if !self.mode.contains(TermMode::ALT_SCREEN)
+            && let Some(active) = &mut self.blocks.active
+        {
+            // This starts over with the command.
+            active.output_end = active.output_end.max(Some(self.grid.cursor.point.line));
+        }
+    }
+
+    /// The screen was cleared, so the running command starts over at the top.
+    pub(super) fn forget_output_end(&mut self) {
+        if let Some(active) = &mut self.blocks.active {
+            active.output_end = None;
+        }
     }
 
     /// The primary grid, which is where blocks live.
@@ -737,7 +813,7 @@ impl<T> Term<T> {
     ///
     /// What a running command prints from here on still belongs to it, so its output continues at
     /// `line`.
-    #[inline]
+    #[inline(never)]
     pub(super) fn restore_erased_marks(&mut self, line: Line) {
         if self.primary_grid().has_erased() {
             self.restore_active_mark(line);
@@ -758,52 +834,81 @@ impl<T> Term<T> {
         } else if state == Some(BlockState::Running) && is_active(RowKind::Output) {
             let grid = self.primary_grid_mut();
             let cursor = grid.cursor.point;
-            let shared = line == cursor.line && !grid[line].marks().is_empty();
+            let shared = line == cursor.line && !grid.marks(line).is_empty();
             let column = if shared { cursor.column } else { Column(0) };
             let kind = RowKind::Output;
             grid.set_mark(line, RowMark { block, kind, column, continued: false });
         }
     }
 
-    /// Replace the start of the input by a mark that reflow will move along with its cell.
-    ///
-    /// Returns whether there is one, for [`Self::finish_input_reflow`].
-    pub(super) fn begin_input_reflow(&mut self) -> bool {
-        let Some(active) = &mut self.blocks.active else { return false };
-        let (id, Some((rows, column))) = (active.id, active.input_start.take()) else {
-            return false;
-        };
+    /// Express the start of the input in a way that survives reflow, for
+    /// [`Self::finish_input_reflow`].
+    pub(super) fn begin_input_reflow(&mut self) -> Option<InputOffset> {
+        let active = self.blocks.active.as_mut()?;
+        active.output_end = None;
+        let (id, (rows, column)) = (active.id, active.input_start.take()?);
 
-        let grid = self.primary_grid_mut();
-        let Some(prompt) = prompt_line(grid, id, MAX_COMMAND_ROWS) else { return false };
-        let line = prompt + rows;
-
-        // The output of the previous block may start on this very row. That mark is more
-        // important than reading back the command.
-        if line > grid.bottommost_line() || grid[line].marks().get(RowKind::Output).is_some() {
-            return false;
+        let grid = self.primary_grid();
+        let prompt = prompt_point(grid, id, MAX_COMMAND_ROWS)?;
+        let input = Point::new(prompt.line + rows, column);
+        if input.line > grid.bottommost_line() || input < prompt {
+            return None;
         }
 
-        let kind = RowKind::Output;
-        grid.set_mark(line, RowMark { block: id, kind, column, continued: false });
-        true
+        let mut offset = InputOffset { lines: 0, cells: 0 };
+        let mut start = prompt.column;
+        for line in (prompt.line.0..input.line.0).map(Line) {
+            let (cells, wrapped) = row_cells(grid, line);
+            if wrapped {
+                offset.cells += cells.saturating_sub(start.0);
+            } else {
+                offset = InputOffset { lines: offset.lines + 1, cells: 0 };
+            }
+            start = Column(0);
+        }
+        offset.cells += input.column.0.saturating_sub(start.0);
+        Some(offset)
     }
 
     /// Restore the start of the input after reflow.
-    pub(super) fn finish_input_reflow(&mut self) {
-        let Some(id) = self.blocks.active.as_ref().map(|active| active.id) else { return };
+    pub(super) fn finish_input_reflow(&mut self, offset: Option<InputOffset>) {
+        let (Some(InputOffset { mut lines, mut cells }), Some(active)) =
+            (offset, &self.blocks.active)
+        else {
+            return;
+        };
 
-        let grid = self.primary_grid_mut();
-        let input = grid
-            .marks_up(grid.bottommost_line(), usize::MAX)
-            .take_while(|(_, mark)| mark.block == id)
-            .find(|(_, mark)| mark.kind == RowKind::Output && !mark.continued);
-        let Some((line, mark)) = input else { return };
-        grid[line].marks_mut().remove(RowKind::Output);
+        let grid = self.primary_grid();
+        let Some(prompt) = prompt_point(grid, active.id, usize::MAX) else { return };
+        let mut point = prompt;
 
-        let prompt = prompt_line(grid, id, usize::MAX);
-        if let (Some(active), Some(prompt)) = (&mut self.blocks.active, prompt) {
-            active.input_start = Some(((line - prompt).0 as usize, mark.column));
+        // The input is not below the cursor.
+        while point.line < grid.cursor.point.line {
+            let (row, wrapped) = row_cells(grid, point.line);
+            let available = row.saturating_sub(point.column.0);
+            if lines == 0 {
+                if cells < available {
+                    break;
+                }
+                cells -= available;
+            } else if !wrapped {
+                lines -= 1;
+            }
+            point = Point::new(point.line + 1, Column(0));
+        }
+        if lines != 0 {
+            return;
+        }
+
+        // Behind the last cell is the start of the next row, like for a cursor about to wrap.
+        let mut column = point.column + cells;
+        if column >= grid.columns() {
+            point = Point::new(point.line + 1, Column(0));
+            column = Column(0);
+        }
+        let input_start = Some(((point.line - prompt.line).0 as usize, column));
+        if let Some(active) = &mut self.blocks.active {
+            active.input_start = input_start;
         }
     }
 }
@@ -888,9 +993,9 @@ impl<T: EventListener> Term<T> {
 
             // The prompt is what is in front of the cursor, unless that is the previous output.
             let line = self.grid.cursor.point.line;
-            let marks = self.grid[line].marks_mut();
+            let marks = self.grid.marks(line);
             if let (None, Some(mark)) = (marks.get(RowKind::Output), marks.get(RowKind::Prompt)) {
-                marks.set(RowMark { column: Column(0), ..mark });
+                self.grid.set_mark(line, RowMark { column: Column(0), ..mark });
             }
         }
 
@@ -951,6 +1056,7 @@ impl<T: EventListener> Term<T> {
         if let Some(active) = &mut self.blocks.active {
             active.started = Some(Instant::now());
             active.input_start = None;
+            active.output_end = None;
         }
 
         let capture_limit = self.blocks.capture_limit;
@@ -988,13 +1094,19 @@ impl<T: EventListener> Term<T> {
     /// Finish the running command and report it.
     fn finish_active(&mut self, exit_code: Option<i32>) {
         let Some(active) = self.blocks.active.take() else { return };
-        let output = self.blocks.capture.take().map(Capture::finish).unwrap_or_default();
+        let mut capture = self.blocks.capture.take();
+        let eol_mark = match &mut capture {
+            Some(capture) => capture.remove_eol_mark(),
+            None => self.eol_mark_at_cursor(),
+        };
+        let output = capture.map(Capture::finish).unwrap_or_default();
         let duration = active.started.map(|started| started.elapsed()).unwrap_or_default();
 
         let Some(block) = self.blocks.get_mut(active.id) else { return };
         block.state = BlockState::Finished;
         block.exit_code = exit_code;
         block.duration = Some(duration);
+        block.eol_mark = eol_mark;
 
         let record = CommandRecord {
             block: block.id,
@@ -1028,6 +1140,22 @@ impl<T: EventListener> Term<T> {
         let column =
             if cursor.input_needs_wrap { cursor.point.column + 1 } else { cursor.point.column };
 
+        // Whatever is still shown behind the cursor will be drawn over, so blocks do not start
+        // there anymore. Without this the new block would end at the first stale mark.
+        self.grid.update_marks(line, |marks| {
+            for mark in marks.iter().filter(|mark| mark.column > column) {
+                if mark.block == block {
+                    // The output may start left of the prompt, but not in front of the block.
+                    marks.set(RowMark { column, ..mark });
+                } else {
+                    marks.remove(mark.kind);
+                }
+            }
+        });
+        for line in (line.0 + 1..self.screen_lines() as i32).map(Line) {
+            self.grid.take_marks(line);
+        }
+
         self.grid.set_mark(line, RowMark { block, kind, column, continued: false });
         let columns = self.columns();
         self.damage.damage_line(line.0 as usize, 0, columns - 1);
@@ -1049,12 +1177,23 @@ impl<T: EventListener> Term<T> {
     }
 }
 
-/// Line the prompt of the newest block starts on, looking at `limit` rows above the cursor.
-fn prompt_line(grid: &Grid<Cell>, id: BlockId, limit: usize) -> Option<Line> {
+/// Where the prompt of the newest block starts, looking at `limit` rows above the cursor.
+fn prompt_point(grid: &Grid<Cell>, id: BlockId, limit: usize) -> Option<Point> {
     grid.marks_up(grid.cursor.point.line, limit)
         .take_while(|(_, mark)| mark.block == id)
         .find(|(_, mark)| mark.kind == RowKind::Prompt && !mark.continued)
-        .map(|(line, _)| line)
+        .map(|(line, mark)| Point::new(line, mark.column))
+}
+
+fn prompt_line(grid: &Grid<Cell>, id: BlockId, limit: usize) -> Option<Line> {
+    prompt_point(grid, id, limit).map(|point| point.line)
+}
+
+/// Number of cells of a row that reflow keeps, and whether the row soft wrapped.
+fn row_cells(grid: &Grid<Cell>, line: Line) -> (usize, bool) {
+    let flags = grid[line][grid.last_column()].flags;
+    let spacer = flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+    (grid.columns() - usize::from(spacer), flags.contains(Flags::WRAPLINE))
 }
 
 /// Shorten `text` to at most `max` bytes at a char boundary.
@@ -1152,11 +1291,15 @@ mod tests {
             let grid = self.term.primary_grid();
             let (top, bottom) = (grid.topmost_line(), grid.bottommost_line());
             assert!(!grid.has_erased());
+
+            // None are left behind on rows that are no longer in use.
+            let marked = (top.0..=bottom.0).filter(|line| grid[Line(*line)].has_marks());
+            assert_eq!(marked.count(), grid.marked_rows());
             for line in (top.0..=bottom.0).map(Line) {
                 let full = grid.marks_up(line, usize::MAX).next().map(|(_, mark)| mark.block);
                 let bounded = grid.owner(line).map(|mark| mark.block);
                 assert_eq!(bounded, full, "owner of {line:?}");
-                for mark in grid[line].marks().iter() {
+                for mark in grid.marks(line).iter() {
                     assert!(mark.column <= grid.columns());
                 }
             }
@@ -1175,6 +1318,18 @@ mod tests {
                 if let Some(lines) = self.term.block_lines(block.id) {
                     assert!(top <= lines.start && lines.start <= lines.end && lines.end <= bottom);
                 }
+            }
+            for line in (top.0..=bottom.0).map(Line) {
+                let shown = visible.iter().rev().find(|b| b.first <= line && line <= b.last);
+                assert_eq!(self.term.block_at(line), shown.map(|b| b.id), "{line:?} {visible:?}");
+                if line >= 0 {
+                    assert!(!grid.marks(line).iter().any(|mark| mark.continued));
+                }
+            }
+            for block in &visible {
+                let range = block.first..=block.last;
+                assert!(block.prompt.is_none_or(|line| range.contains(&line)), "{visible:?}");
+                assert!(block.output.is_none_or(|line| range.contains(&line)), "{visible:?}");
             }
             for line in (top.0..=bottom.0).step_by(7).map(Line) {
                 assert!(self.term.prev_prompt(line).is_none_or(|prompt| prompt < line));
@@ -1388,6 +1543,18 @@ mod tests {
     }
 
     #[test]
+    fn prompt_input_empty_after_resize_to_prompt_width() {
+        for columns in [18, 17, 9, 6, 30] {
+            let mut h = Harness::new(20, 5);
+            h.feed(&format!("{A}user@host:~/src $ {B}"));
+            h.term.resize(TermSize::new(columns, 5));
+            assert_eq!(h.term.prompt_input_is_empty(), Some(true), "{columns}");
+            h.feed("l");
+            assert_eq!(h.term.prompt_input_is_empty(), Some(false), "{columns}");
+        }
+    }
+
+    #[test]
     fn prompt_input_empty_with_right_prompt() {
         let mut h = Harness::new(20, 5);
         h.prompt();
@@ -1518,7 +1685,7 @@ mod tests {
         h.feed(&format!("vim\r\n{C}before\r\n\x1b[?1049h"));
         h.feed(&format!("vim screen{A}{B}\r\n{C}more\r\n"));
         assert_eq!(h.term.blocks().len(), 1);
-        assert!((0..10).all(|line| h.term.grid()[Line(line)].marks().is_empty()));
+        assert!((0..10).all(|line| h.term.grid().marks(Line(line)).is_empty()));
 
         // Queries still answer for the primary screen.
         assert_eq!(h.term.block_at(Line(1)), Some(BlockId(0)));
@@ -1557,8 +1724,7 @@ mod tests {
         assert_eq!(h.marks(), vec![(0, output_mark(3)), (0, prompt_mark(4))]);
         for id in 0..4 {
             assert_eq!(h.term.block_lines(BlockId(id)), None);
-            let text = h.term.block_output_text(BlockId(id));
-            assert!(text.is_none_or(|text| text.is_empty()));
+            assert_eq!(h.term.block_output_text(BlockId(id)), None);
         }
 
         // Blocks cleared away are pruned, except the one `clear` itself ran in.
@@ -1979,6 +2145,130 @@ mod tests {
         // Without the padding it is ordinary output.
         assert_eq!(capture(20, "50\x1b[7m%\x1b[0m"), "50%");
         assert_eq!(capture(20, "50\x1b[7m%\x1b[0m\r\n"), "50%\n");
+    }
+
+    #[test]
+    fn zsh_end_of_line_mark_after_resize() {
+        for limit in [0, 1000] {
+            for columns in [120, 81, 79, 50, 40, 20, 3] {
+                let config = Config { output_capture_limit: limit, ..Config::default() };
+                let mut h = Harness::with_config(80, 10, config);
+                h.run("x", &format!("a\r\nfoo\x1b[7m%\x1b[0m{}\r \r", " ".repeat(79)), 0);
+                h.prompt();
+                assert_eq!(h.term.block_output_text(BlockId(0)).as_deref(), Some("a\nfoo"));
+                for columns in [columns, 80] {
+                    h.term.resize(TermSize::new(columns, 10));
+                    let text = h.term.block_output_text(BlockId(0));
+                    assert_eq!(text.as_deref(), Some("a\nfoo"), "{columns}");
+                }
+            }
+        }
+
+        // The same character without zsh's padding is output, even on a full row.
+        let mut h = Harness::new(4, 10);
+        h.run("x", "foo\x1b[7m%\x1b[0m", 0);
+        h.prompt();
+        assert_eq!(h.term.block_output_text(BlockId(0)).as_deref(), Some("foo%"));
+    }
+
+    #[test]
+    fn resize_with_input_on_wrapped_row() {
+        // A partial line in front of a prompt so long that the input starts on the next row.
+        let prompt = "p".repeat(76);
+        for columns in [120, 60, 81, 30] {
+            let mut h = Harness::new(80, 10);
+            h.run("printf foo", "foo", 0);
+            h.feed(&format!("{A}{prompt}$ {B}make"));
+            h.term.resize(TermSize::new(columns, 10));
+            assert_eq!(h.term.block_output_text(BlockId(0)).as_deref(), Some("foo"));
+            h.check_invariants();
+            h.feed(&format!(" all\r\n{C}\x1b]133;D;0\x07"));
+            assert_eq!(h.last_record().command, "make all", "{columns}");
+        }
+
+        // The same with zsh, which moves to a new row by wrapping, and a prompt of two lines.
+        for columns in [120, 60, 81, 30] {
+            let mut h = Harness::new(80, 10);
+            h.run("printf foo", &format!("foo\x1b[7m%\x1b[0m{}\r \r", " ".repeat(79)), 0);
+            h.feed(&format!("{A}~/src\r\n日本 $ {B}make"));
+            h.term.resize(TermSize::new(columns, 10));
+            assert_eq!(h.term.block_output_text(BlockId(0)).as_deref(), Some("foo"));
+            h.feed(&format!(" all\r\n{C}\x1b]133;D;0\x07"));
+            assert_eq!(h.last_record().command, "make all", "{columns}");
+        }
+    }
+
+    #[test]
+    fn silent_commands_have_no_visible_output() {
+        let mut h = Harness::new(20, 10);
+        h.run("cd /", "", 0);
+        let expected = VisibleBlock {
+            id: BlockId(0),
+            first: Line(0),
+            last: Line(0),
+            prompt: Some(Line(0)),
+            output: None,
+        };
+        assert_eq!(h.term.visible_blocks(Line(0), Line(9)), [expected]);
+        assert_eq!(h.term.block_at(Line(1)), None);
+
+        h.prompt();
+        assert_eq!(h.term.visible_blocks(Line(0), Line(9))[0], expected);
+        assert_eq!(h.term.block_at(Line(1)), Some(BlockId(1)));
+        assert_eq!(h.term.block_at(Line(2)), None);
+        h.check_invariants();
+    }
+
+    #[test]
+    fn erasing_the_end_of_long_output() {
+        for erase in ["\x1b[8A\x1b[J", "\x1b[8A\x1b[3M", "\x1b[8A\x1b[9L"] {
+            for resize in [(20, 11), (19, 10), (21, 30)] {
+                let mut h = Harness::new(20, 10);
+                h.prompt();
+                h.feed(&format!("x\r\n{C}{}", numbers(600)));
+                h.term.resize(TermSize::new(resize.0, resize.1));
+                h.feed(&format!("{erase}end\r\n{}", numbers(700)));
+                h.check_invariants();
+
+                // There still is a single start, far up.
+                assert_eq!(h.marks().len(), 2, "{erase:?} {resize:?}");
+                let text = h.term.block_output_text(BlockId(0)).unwrap();
+                assert!(text.starts_with("1\n2\n3\n"), "{erase:?} {resize:?}");
+                assert_eq!(h.term.block_at(h.term.bottommost_line()), Some(BlockId(0)));
+            }
+        }
+    }
+
+    #[test]
+    fn drawing_over_older_blocks() {
+        let mut h = Harness::new(20, 12);
+        for i in 0..4 {
+            h.run("x", &format!("{i}\r\n"), 0);
+        }
+        h.feed("\x1b[H");
+        h.run("new", "a\x1b[K\r\nb\x1b[K\r\nc\x1b[K\r\n", 0);
+        h.run("new", "d\x1b[K\r\n", 0);
+        h.prompt();
+        assert_eq!(h.term.block_output_text(BlockId(4)).as_deref(), Some("a\nb\nc"));
+        assert_eq!(h.term.block_output_text(BlockId(5)).as_deref(), Some("d"));
+        for line in 0..4 {
+            assert_eq!(h.term.block_at(Line(line)), Some(BlockId(4)));
+        }
+        h.check_invariants();
+    }
+
+    #[test]
+    fn redrawing_progress_keeps_the_block_size() {
+        let mut h = Harness::new(20, 10);
+        h.prompt();
+        h.feed(&format!("x\r\n{C}1\r\n2\r\n3\r\n"));
+        for redraw in ["\x1b[3A", "\x1b[K1\r\n", "\x1b[J2\r\n3\r\n", "\x1bM\x1bM"] {
+            h.feed(redraw);
+            assert_eq!(h.term.block_lines(BlockId(0)).unwrap().end, Line(4), "{redraw:?}");
+            h.check_invariants();
+        }
+        h.feed("\x1b[H\x1b[2Jx\r\n");
+        assert_eq!(h.term.block_lines(BlockId(0)).unwrap().end, Line(1));
     }
 
     #[test]

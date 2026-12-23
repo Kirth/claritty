@@ -1,4 +1,4 @@
-use std::cmp::max;
+use std::cmp::{max, min};
 use std::mem;
 use std::mem::MaybeUninit;
 use std::ops::{Index, IndexMut};
@@ -121,6 +121,41 @@ impl<T> Storage<T> {
         self.inner.truncate(self.len);
     }
 
+    /// Claritty: position of the first row with block marks among the topmost `count` rows.
+    pub fn first_marked_row(&self, count: usize) -> Option<usize> {
+        // Rows are stored bottom to top.
+        let count = min(count, self.len);
+        let (lower, upper) = self.stored_rows(self.len - count, count);
+        let position = |rows: &[Row<T>]| rows.iter().rev().position(Row::has_marks);
+        position(upper).or_else(|| position(lower).map(|row| upper.len() + row))
+    }
+
+    /// Claritty: distance to the closest row with block marks at or above `line`, looking at up to
+    /// `count` rows.
+    pub fn marked_row_above(&self, line: Line, count: usize) -> Option<usize> {
+        let start = (self.visible_lines as i32 - 1 - line.0) as usize;
+        let (lower, upper) = self.stored_rows(start, min(count, self.len - start));
+        let position = |rows: &[Row<T>]| rows.iter().position(Row::has_marks);
+        position(lower).or_else(|| position(upper).map(|row| lower.len() + row))
+    }
+
+    /// The `count` rows from `start` rows above the bottommost one, which may wrap around.
+    fn stored_rows(&self, start: usize, count: usize) -> (&[Row<T>], &[Row<T>]) {
+        let mut start = self.zero + start;
+        if start >= self.inner.len() {
+            start -= self.inner.len();
+        }
+
+        let lower = min(count, self.inner.len() - start);
+        (&self.inner[start..start + lower], &self.inner[..count - lower])
+    }
+
+    /// Claritty: whether there are more rows allocated than in use.
+    #[inline]
+    pub fn has_spare_rows(&self) -> bool {
+        self.inner.len() != self.len
+    }
+
     /// Dynamically grow the storage buffer at runtime.
     #[inline]
     pub fn initialize(&mut self, additional_rows: usize, columns: usize)
@@ -151,8 +186,8 @@ impl<T> Storage<T> {
     /// instructions. This implementation achieves the swap in only 8 movups
     /// instructions.
     pub fn swap(&mut self, a: Line, b: Line) {
-        // Claritty: rows carry a block mark, so they are larger than upstream's four words.
-        const { assert!(mem::size_of::<Row<T>>() % mem::size_of::<usize>() == 0) };
+        // Claritty: swapping whole words only works if rows consist of them.
+        const { assert!(mem::size_of::<Row<T>>().is_multiple_of(mem::size_of::<usize>())) };
         let words = mem::size_of::<Row<T>>() / mem::size_of::<usize>();
 
         let a = self.compute_index(a);
