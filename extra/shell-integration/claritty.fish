@@ -45,10 +45,42 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         end
     end
 
+    # Print what the first word of $argv[1] is an alias for, if it is one. Aliases at the start
+    # of the result are replaced as well. fish turns aliases into functions and only keeps their
+    # definition in the description.
+    function __claritty_alias
+        set -l text (string split \n -- $argv[1])[1]
+        set -l seen
+        set -l result
+        for i in 1 2 3 4 5 6 7 8
+            set -l parts (string match -r '^\s*([A-Za-z0-9_.+:%,][A-Za-z0-9_.+:%,-]*)((?:[\s;|&<>()].*)?)$' -- $text)
+            or break
+            set -l name $parts[2]
+            contains -- $name $seen; and break
+            functions -q $name; or break
+            set -l description (functions --details --verbose $name)[5]
+            set -l pattern '^alias '(string escape --style=regex -- $name)'[= ](.+)$'
+            set -l definition (string match -r -- $pattern $description)
+            or break
+            if set -q result[1]
+                set text "$definition[2]$parts[3]"
+            else
+                set text $definition[2]
+            end
+            test (string length -- $text) -le 1024; or break
+            set -a seen $name
+            set result $text
+        end
+        set -q result[1]; and printf '%s\n' $result
+    end
+
     function __claritty_preexec --on-event fish_preexec
         set -g __claritty_state 2
         if test $__claritty_mode = full
-            printf '\e]133;C;cmdline_url=%s\a' (string escape --style=url -- $argv[1])
+            printf '\e]133;C;cmdline_url=%s' (string escape --style=url -- $argv[1])
+            set -l expansion (__claritty_alias $argv[1])
+            and printf ';alias_url=%s' (string escape --style=url -- $expansion)
+            printf '\a'
         end
     end
 

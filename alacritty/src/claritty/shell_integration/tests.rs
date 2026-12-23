@@ -265,7 +265,7 @@ fn check(mut session: Session, first_prompt: &[ShellMark], steps: &[Step<'_>]) -
         }
 
         if let Some((command, status)) = step.command {
-            expected.push(ShellMark::OutputStart { command: Some(command.into()) });
+            expected.push(ShellMark::OutputStart { command: Some(command.into()), alias: None });
             expected.push(ShellMark::CommandEnd { exit_code: Some(status) });
         } else if step.prompt {
             expected.push(ShellMark::CommandEnd { exit_code: None });
@@ -282,7 +282,7 @@ fn check(mut session: Session, first_prompt: &[ShellMark], steps: &[Step<'_>]) -
     // fish and bash differ on whether a D follows `exit`.
     let exit = actual.iter().rposition(|mark| matches!(mark, ShellMark::OutputStart { .. }));
     actual.truncate(exit.unwrap() + 1);
-    expected.push(ShellMark::OutputStart { command: Some("exit".into()) });
+    expected.push(ShellMark::OutputStart { command: Some("exit".into()), alias: None });
     assert_eq!(actual, expected, "\n{}", dump(&output));
     output
 }
@@ -452,11 +452,91 @@ fn bash_command_missing_from_history() {
     let commands: Vec<_> = marks(&output)
         .into_iter()
         .filter_map(|mark| match mark {
-            ShellMark::OutputStart { command } => Some(command),
+            ShellMark::OutputStart { command, .. } => Some(command),
             _ => None,
         })
         .collect();
     assert_eq!(commands, [Some("true".into()), None, Some("exit".into())]);
+}
+
+/// Aliases are reported with the command, without running anything in them.
+#[test]
+fn aliases() {
+    // Name and value. The function tells whether something was run.
+    let aliases = [
+        ("ll", "ls -l"),
+        ("l", "ll -a"),
+        ("ls", "ls --color=auto"),
+        ("loop1", "loop2 x"),
+        ("loop2", "loop1 y"),
+        ("hostile", "echo \"$(echo x >> hostile)\" \\; ä%"),
+        ("huge", &"x".repeat(5000)),
+    ];
+    // Command line and what is reported for it.
+    let commands = [
+        ("l .", Some("ls --color=auto -l -a")),
+        ("  ls", Some("ls --color=auto")),
+        ("ll>x", Some("ls --color=auto -l")),
+        ("\\ls", None),
+        ("command ls", None),
+        ("true ls", None),
+        ("lx", None),
+        ("hostile", Some("echo \"$(echo x >> hostile)\" \\; ä%")),
+        ("loop1", Some("loop1 y x")),
+        ("huge", None),
+        ("noalias", None),
+    ];
+
+    for (name, rc, last) in [
+        ("bash", ".bashrc", "shopt -u expand_aliases"),
+        ("zsh", ".zshrc", "unsetopt aliases"),
+        ("fish", ".config/fish/config.fish", "functions --erase ll"),
+    ] {
+        let Some(shell) = find_shell(name) else { continue };
+        let is_fish = name == "fish";
+        let mut startup = String::from("lx() { :; }\nnoalias() { :; }\n");
+        if is_fish {
+            startup = "function lx; end\nfunction noalias; end\n".into();
+        }
+        for (alias, value) in aliases {
+            // fish evaluates what it is given and refuses loops, so it gets no mean ones.
+            if !is_fish || !(alias.starts_with("loop") || alias == "hostile") {
+                startup += &format!("alias {alias}='{value}'\n");
+            }
+        }
+
+        let home = Home::new(&[(rc, &startup)]);
+        // fish 4 sends the marks itself otherwise, without aliases.
+        let env = home.env(&[("fish_features", "no-mark-prompt")]);
+        let mut session = Session::start(&shell, &[], &home, env, true);
+        session.wait("the first prompt", |marks| marks.len() >= 2);
+        let commands: Vec<_> = commands
+            .into_iter()
+            .filter(|(command, _)| !is_fish || !matches!(*command, "loop1" | "hostile" | "\\ls"))
+            .chain([(last, None), ("ll", None)])
+            .collect();
+        for (command, _) in &commands {
+            let count = marks(&session.output).len();
+            session.send(&format!("{command}\r"));
+            // The start, the end, and the prompt.
+            session.wait(command, |marks| marks.len() >= count + 4);
+        }
+        let output = session.finish();
+
+        let mut reported = marks(&output).into_iter().filter_map(|mark| match mark {
+            ShellMark::OutputStart { command, alias } => Some((command, alias)),
+            _ => None,
+        });
+        for (command, alias) in &commands {
+            let (reported, reported_alias) = reported.next().unwrap();
+            assert_eq!(reported.as_deref(), Some(*command), "{name}\n{}", dump(&output));
+            assert_eq!(reported_alias.as_deref(), *alias, "{name}: {command}\n{}", dump(&output));
+        }
+        if !is_fish {
+            // Run by typing it, but not by reporting it.
+            assert_eq!(fs::read_to_string(home.path().join("hostile")).unwrap(), "x\n", "{name}");
+        }
+    }
 }
 
 /// The hooks must not change what the user's next command sees in `$?` and `PIPESTATUS`.

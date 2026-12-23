@@ -23,6 +23,30 @@ function _claritty_encode {
     REPLY=${1//(#m)[^A-Za-z0-9\/._~-]/%${(l:2::0:)$(( [##16] #MATCH ))}}
 }
 
+# Set REPLY to what the first word of $1 is an alias for, or to nothing if it is none. Aliases at
+# the start of the result are replaced as well, like zsh does.
+function _claritty_alias {
+    builtin emulate -L zsh -o extended_glob
+    builtin local text=$1 word seen=' ' separator='(|[[:space:];|&<>()])'
+    builtin local -i i
+    REPLY=
+    for (( i = 0; i < 8; i++ )); do
+        text=${text##[[:space:]]#}
+        # Names with other characters are not worth the trouble with quoting.
+        word=${text%%[^A-Za-z0-9_.+:%,-]*}
+        [[ -n $word && ${text:${#word}:1} == ${~separator} && $seen != *" $word "* ]] || break
+        (( ${+aliases[$word]} )) || break
+        if (( i )); then
+            text=${aliases[$word]}${text:${#word}}
+        else
+            text=${aliases[$word]}
+        fi
+        (( ${#text} <= 1024 )) || break
+        seen+="$word "
+        REPLY=$text
+    done
+}
+
 function _claritty_report_cwd {
     builtin emulate -L zsh
     builtin local REPLY
@@ -65,11 +89,21 @@ function _claritty_precmd {
 }
 
 function _claritty_preexec {
+    builtin local aliases_on=0
+    [[ -o aliases ]] && aliases_on=1
     builtin emulate -L zsh
-    builtin local REPLY
     # $1 is the line as typed; it is empty when the history mechanism is off, $3 is not.
-    _claritty_encode "${1:-$3}"
-    builtin print -rn -- $'\e]133;C;cmdline_url='"$REPLY"$'\a'
+    builtin local REPLY line=${1:-$3} mark
+    _claritty_encode "$line"
+    mark="133;C;cmdline_url=$REPLY"
+    if (( aliases_on )); then
+        _claritty_alias "$line"
+        if [[ -n $REPLY ]]; then
+            _claritty_encode "$REPLY"
+            mark+=";alias_url=$REPLY"
+        fi
+    fi
+    builtin print -rn -- $'\e]'"$mark"$'\a'
     _claritty_state=2
 
     # Stay the last preexec hook, so the output mark is sent right before the command runs.

@@ -19,6 +19,10 @@
 //! |                                            | `COMMAND` is the percent-encoded command line.  |
 //! | `OSC 133 ; D [; EXIT] ST`                  | The command finished with status `EXIT`.        |
 //!
+//! `C` also has the option `alias_url=EXPANSION`, sent when the first word of the command line is
+//! an alias. `EXPANSION` is what the shell replaces that word with, percent-encoded. If it starts
+//! with an alias itself, that is expanded as well.
+//!
 //! Unknown `key=value` options after the mark letter must be ignored, so the format can grow.
 //!
 //! The OSC parser hands over parameters already split on `;`, which is what the `parse_*`
@@ -59,6 +63,9 @@ pub enum ShellMark {
     OutputStart {
         /// Command line as reported by the shell, when it sent one.
         command: Option<String>,
+
+        /// What the first word of the command line stands for, if it is an alias.
+        alias: Option<String>,
     },
 
     /// `D`: the command finished.
@@ -174,11 +181,12 @@ pub fn parse_shell_mark(params: &[&[u8]]) -> Option<ShellMark> {
         b"A" => Some(ShellMark::PromptStart),
         b"B" => Some(ShellMark::InputStart),
         b"C" => {
-            let command = options
-                .iter()
-                .find_map(|option| option.strip_prefix(b"cmdline_url="))
-                .map(|encoded| String::from_utf8_lossy(&percent_decode(encoded)).into_owned());
-            Some(ShellMark::OutputStart { command })
+            let decode = |key: &[u8]| {
+                let encoded = options.iter().find_map(|option| option.strip_prefix(key))?;
+                Some(String::from_utf8_lossy(&percent_decode(encoded)).into_owned())
+            };
+            let command = decode(b"cmdline_url=");
+            Some(ShellMark::OutputStart { command, alias: decode(b"alias_url=") })
         },
         b"D" => {
             // The status is the first option that is not a `key=value` pair.
@@ -270,12 +278,26 @@ mod tests {
     fn output_start_with_and_without_command() {
         assert_eq!(
             parse_shell_mark(&[b"133", b"C"]),
-            Some(ShellMark::OutputStart { command: None })
+            Some(ShellMark::OutputStart { command: None, alias: None })
         );
         assert_eq!(
             parse_shell_mark(&[b"133", b"C", b"cmdline_url=echo%20%22a%3Bb%22"]),
-            Some(ShellMark::OutputStart { command: Some("echo \"a;b\"".into()) })
+            Some(ShellMark::OutputStart { command: Some("echo \"a;b\"".into()), alias: None })
         );
+    }
+
+    #[test]
+    fn output_start_with_alias() {
+        let expected =
+            ShellMark::OutputStart { command: Some("ll x".into()), alias: Some("ls -l".into()) };
+        // In any order, among options from the future.
+        for options in [
+            [&b"cmdline_url=ll%20x"[..], b"alias_url=ls%20-l", b"x=1"],
+            [b"x=1", b"alias_url=ls%20-l", b"cmdline_url=ll%20x"],
+        ] {
+            let params = [&[&b"133"[..], b"C"], &options[..]].concat();
+            assert_eq!(parse_shell_mark(&params), Some(expected.clone()));
+        }
     }
 
     #[test]

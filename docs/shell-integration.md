@@ -13,6 +13,12 @@ every prompt and command:
 | `OSC 133 ; D ; STATUS`                  | The command finished                             |
 | `OSC 133 ; D`                           | New prompt without a command (empty line, Ctrl+C)|
 
+If the first word of the command is an alias, `C` also has the option `alias_url=EXPANSION`: what
+the shell replaces that word with, percent-encoded. With `alias ll='ls -l'` the command `ll src` is
+reported as `cmdline_url=ll%20src;alias_url=ls%20-l`. An expansion that starts with an alias itself
+is expanded further. This is how Claritty knows that the output of `ll` is that of `ls`, see
+[helpers](helpers.md).
+
 `A` and `B` are part of the prompt, so a shell that redraws its prompt sends them again.
 
 ## Automatic loading
@@ -82,6 +88,11 @@ them on to Claritty.
 - bash reports the command as it is in its history: compound commands typed on several lines are
   joined. Lines that do not enter the history (`HISTCONTROL`, `HISTIGNORE`) are reported without
   their text; with `ignoredups` or `ignoreboth` that includes repeated commands.
+- Aliases are only reported for names made of letters, digits and `_.+:%,-`, and up to 1024
+  characters. Functions are not aliases: for a function `ll` nothing is reported. fish makes its
+  aliases into functions but remembers what they are, so those work; the ones it comes with (`ll`,
+  `la`) do not.
+- fish 4 reports commands by itself, and without aliases.
 - zsh themes that rebuild `PS1` before every prompt hide the end of the very first prompt.
 - The integration is not loaded when `$SHELL` is unset and no shell is configured, nor into the
   default login bash on macOS.

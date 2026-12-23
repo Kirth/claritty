@@ -78,6 +78,9 @@ pub struct Block {
     /// Command line, once the command was started.
     pub command: Option<String>,
 
+    /// What the first word of the command line stands for, if the shell reported it as an alias.
+    pub alias: Option<String>,
+
     /// Working directory, as last reported when the prompt or the command started.
     pub cwd: Option<PathBuf>,
 
@@ -103,6 +106,7 @@ impl Block {
             id,
             state: BlockState::Prompt,
             command: None,
+            alias: None,
             cwd: working_directory.map(|wd| wd.path.clone()),
             host: working_directory.and_then(|wd| wd.host.clone()),
             exit_code: None,
@@ -115,6 +119,7 @@ impl Block {
     /// Bytes of text held by this block, for the memory budget.
     fn text_bytes(&self) -> usize {
         self.command.as_ref().map_or(0, String::len)
+            + self.alias.as_ref().map_or(0, String::len)
             + self.cwd.as_ref().map_or(0, |cwd| cwd.as_os_str().len())
             + self.host.as_ref().map_or(0, String::len)
     }
@@ -959,7 +964,7 @@ impl<T: EventListener> Term<T> {
             _ if alt_screen => debug!("Ignoring semantic prompt mark on the alternate screen"),
             ShellMark::PromptStart => self.prompt_start(),
             ShellMark::InputStart => self.input_start(),
-            ShellMark::OutputStart { command } => self.output_start(command),
+            ShellMark::OutputStart { command, alias } => self.output_start(command, alias),
         }
     }
 
@@ -1016,7 +1021,7 @@ impl<T: EventListener> Term<T> {
     }
 
     /// `OSC 133 ; C`: the command was accepted and its output starts at the cursor.
-    fn output_start(&mut self, command: Option<String>) {
+    fn output_start(&mut self, command: Option<String>, alias: Option<String>) {
         match self.blocks.active_state() {
             Some(BlockState::Prompt) => (),
             Some(BlockState::Running) => {
@@ -1037,6 +1042,8 @@ impl<T: EventListener> Term<T> {
             truncate(command, MAX_COMMAND_BYTES)
         });
         let command = command.filter(|command| !command.is_empty());
+        let alias = alias.map(|alias| truncate(&alias, MAX_COMMAND_BYTES));
+        let alias = alias.filter(|alias| !alias.is_empty() && command.is_some());
 
         self.mark_cursor(id, RowKind::Output);
 
@@ -1045,6 +1052,7 @@ impl<T: EventListener> Term<T> {
         let old_bytes = block.text_bytes();
         block.state = BlockState::Running;
         block.command = command;
+        block.alias = alias;
         if let Some(working_directory) = working_directory {
             block.cwd = Some(working_directory.path);
             block.host = working_directory.host;
@@ -2104,6 +2112,32 @@ mod tests {
         h.feed(&format!("{A}% ls\r\n{C}a\r\n\x1b]133;D;0\x07"));
         assert_eq!(h.last_record().command, "");
         assert_eq!(h.last_record().output.text, "a\n");
+    }
+
+    #[test]
+    fn alias_of_command() {
+        let mut h = Harness::new(20, 6);
+        h.prompt();
+        h.feed("ll\r\n\x1b]133;C;cmdline_url=ll;alias_url=ls%20-l\x07a\r\n\x1b]133;D;0\x07");
+        let block = h.term.block(BlockId(0)).unwrap();
+        assert_eq!(block.command.as_deref(), Some("ll"));
+        assert_eq!(block.alias.as_deref(), Some("ls -l"));
+        // The record has the command as it was typed.
+        assert_eq!(h.last_record().command, "ll");
+
+        h.run("ls", "a\r\n", 0);
+        assert_eq!(h.term.block(BlockId(1)).unwrap().alias, None);
+
+        // Overlong ones are cut, and count towards the memory limit.
+        let alias = "x".repeat(MAX_COMMAND_BYTES * 2);
+        h.prompt();
+        h.feed(&format!("ll\r\n\x1b]133;C;cmdline_url=ll;alias_url={alias}\x07"));
+        let block = h.term.block(BlockId(2)).unwrap();
+        assert_eq!(block.alias.as_ref().unwrap().len(), MAX_COMMAND_BYTES);
+        assert_eq!(
+            h.term.blocks.text_bytes,
+            h.term.blocks().iter().map(Block::text_bytes).sum::<usize>()
+        );
     }
 
     #[test]

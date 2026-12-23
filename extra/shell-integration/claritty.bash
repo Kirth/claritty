@@ -87,6 +87,31 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
         done
     }
 
+    # Set _claritty_reply to what the first word of $1 is an alias for, or to nothing if it is
+    # none. Aliases at the start of the result are replaced as well, like bash does.
+    _claritty_alias() {
+        local LC_ALL=C text=$1 word next seen=' ' i
+        _claritty_reply=
+        builtin shopt -q expand_aliases || return 0
+        for (( i = 0; i < 8; i++ )); do
+            text=${text#"${text%%[![:space:]]*}"}
+            # Names with other characters are not worth the trouble with quoting.
+            word=${text%%[!a-zA-Z0-9_.+:%,-]*}
+            next=${text:${#word}:1}
+            [[ -z $next || $next == [$' \t\n;|&<>()'] ]] || break
+            [[ -n $word && $seen != *" $word "* ]] || break
+            [[ -n ${BASH_ALIASES[$word]+set} ]] || break
+            if (( i )); then
+                text=${BASH_ALIASES[$word]}${text:${#word}}
+            else
+                text=${BASH_ALIASES[$word]}
+            fi
+            (( ${#text} <= 1024 )) || break
+            seen+="$word "
+            _claritty_reply=$text
+        done
+    }
+
     _claritty_report_cwd() {
         local _claritty_reply
         _claritty_encode "$PWD"
@@ -126,7 +151,7 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
     # Send the output mark with the command line, $1 being the output of `history 1`. Runs
     # from PS0, after bash read the command and before it runs it.
     _claritty_output_start() {
-        local entry=$1 _claritty_reply
+        local entry=$1 mark _claritty_reply
         # When the line did not go into the history (HISTCONTROL, HISTIGNORE, history off)
         # this is still the entry from before: send no command line, the terminal reads it
         # from the screen.
@@ -138,7 +163,13 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
         entry=${entry#"${entry%%[! ]*}"}
         entry=${entry#"${entry%%[!0-9]*}"}
         _claritty_encode "${entry:2}"
-        builtin printf '\e]133;C;cmdline_url=%s\a' "$_claritty_reply"
+        mark="cmdline_url=$_claritty_reply"
+        _claritty_alias "${entry:2}"
+        if [[ -n $_claritty_reply ]]; then
+            _claritty_encode "$_claritty_reply"
+            mark+=";alias_url=$_claritty_reply"
+        fi
+        builtin printf '\e]133;C;%s\a' "$mark"
     }
 
     if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3) )); then
