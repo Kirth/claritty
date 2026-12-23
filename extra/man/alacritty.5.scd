@@ -806,7 +806,8 @@ _Control_ held, does the first thing in that menu: _cd_ to a directory, open a
 file, or edit it at the line given in the output. On any other text the buttons
 do what they always do, and so does a single click. Programs are never opened
 that way, their default is to be edited. Commands are only put at the prompt,
-press _Enter_ to run them.
+press _Enter_ to run them. The exceptions are _cd_ and _ls -l_ for a directory,
+see _execute_.
 
 URLs and other _hints_ take precedence. If an application captures the mouse,
 hold _Shift_ to use links.
@@ -831,6 +832,15 @@ hold _Shift_ to use links.
 	_mods_ includes _Control_, clicking always opens the menu.
 
 	Default: _"Right"_
+
+*execute* = _true_ | _false_
+
+	Run _cd_ and _ls -l_ for a directory right away if nothing was typed at the
+	prompt yet. That needs the shell integration. In all other cases, and always
+	if this is _false_, they are only put at the prompt, like everything else.
+	The menu says so.
+
+	Default: _true_
 
 *editor* = _"<string>"_
 

@@ -1,5 +1,5 @@
 # Links leave text selection and mouse reporting alone.
-#@option debug.log_level="Debug"
+#@option links.execute=false
 . "$HERE/links.sh"
 links_setup
 

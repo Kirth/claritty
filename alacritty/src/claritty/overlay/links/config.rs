@@ -31,6 +31,9 @@ pub struct Links {
     /// Mouse button that opens the menu.
     pub menu_button: MenuButton,
 
+    /// Run `cd` and `ls` for directories instead of only putting them at the prompt.
+    pub execute: bool,
+
     /// Editor command, or a template with `{path}`, `{line}` and `{column}`.
     pub editor: Option<String>,
 
@@ -57,6 +60,7 @@ impl Default for Links {
             enabled: true,
             mods: Default::default(),
             menu_button: Default::default(),
+            execute: true,
             editor: None,
             helpers: true,
             hover_card: true,

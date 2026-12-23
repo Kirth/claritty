@@ -38,6 +38,9 @@ helper matches, and for everything if `links.helpers` is `false`.
 | *Control* and click | does what is first in the menu | the same |
 | Triple click | selects the line | the same |
 
+For a directory that is `cd`, which runs right away at an empty prompt (`links.execute`). Commands
+for files are only put at the prompt.
+
 If what is first in the menu needs a prompt and there is none, the menu opens instead. On text that
 is no link the terminal handles every click. That includes text which is not known to be a link
 *yet*, because the file system did not answer before the click: nothing waits for it. While text is
@@ -102,10 +105,13 @@ A helper must not make its output more trusted than any other. These rules are e
 helpers, and have to stay that way:
 
 1. **Nothing is offered until it was found to exist.** A helper only makes proposals.
-2. **Nothing is executed.** Actions put text at the prompt, where it can be read before pressing
-   Return, with paths in single quotes. The one exception hands a file to the desktop's default
-   application. For executables and launchers that is never what a double click or a click with
-   *Control* does, it has to be picked from the menu.
+2. **Nothing from the output is executed.** Actions put text at the prompt, where it can be read
+   before pressing Return, with paths in single quotes. There are exactly two commands that also run,
+   `cd '<path>'` and `ls -l '<path>'`, for a directory on this machine that was found to exist. They
+   do so only if the shell integration says that nothing was typed at the prompt: a click never runs
+   what the user typed. `links.execute = false` turns this off. One more action hands a file to the
+   desktop's default application. For executables and launchers that is never what a double click or
+   a click with *Control* does, it has to be picked from the menu.
 3. **Paths that could mislead are dropped**, like those with control characters or characters that
    change the direction of text.
 4. **Output of other machines has no local paths.** That is output of blocks from another host, and of

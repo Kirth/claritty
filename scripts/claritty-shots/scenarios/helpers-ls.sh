@@ -35,11 +35,9 @@ same 01-none 06-closed
 
 find_screen "'my files'" "$LS"
 hold ctrl click_link $((COL + 3)) "$ROW"
-pasted "cd '$demo/my files'"
-shot cd-at-prompt                      # 07
-nothing_ran
-key ctrl+c
-wait_for_prompt
+ran "cd '$demo/my files'"
+shot cd                                # 07
+run_in_term 'cd ..'
 
 # README.md is in both directories. This has to be the one that was listed.
 run_in_term 'clear'

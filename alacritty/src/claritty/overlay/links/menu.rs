@@ -79,10 +79,21 @@ impl Item {
         matches!(self, Self::ChangeDirectory | Self::ListContents | Self::Edit | Self::InsertPath)
     }
 
-    pub fn label(self, target: &Target, position: Option<Position>) -> String {
+    /// Whether the command line may run right away.
+    ///
+    /// These are fixed commands that only look at a directory. Everything else needs a program
+    /// the user chose, or is only a part of a command.
+    pub fn is_runnable(self) -> bool {
+        matches!(self, Self::ChangeDirectory | Self::ListContents)
+    }
+
+    /// Text in the menu. `runs` tells whether [runnable](Self::is_runnable) items do run now.
+    pub fn label(self, target: &Target, position: Option<Position>, runs: bool) -> String {
         match self {
-            Self::ChangeDirectory => "cd here".into(),
-            Self::ListContents => "List contents".into(),
+            Self::ChangeDirectory if runs => "cd here".into(),
+            Self::ChangeDirectory => "cd here (at prompt)".into(),
+            Self::ListContents if runs => "List contents".into(),
+            Self::ListContents => "List contents (at prompt)".into(),
             Self::Edit => match position {
                 Some(position) => format!("Edit at line {}", position.line),
                 None => "Edit at prompt".into(),
@@ -105,7 +116,8 @@ impl Item {
         }
     }
 
-    /// Carry the item out. Everything for the shell is left at the prompt, for the user to run.
+    /// Carry the item out. Everything for the shell is put at the prompt. Whether it runs is up to
+    /// the layer.
     pub fn action(
         self,
         target: &Target,

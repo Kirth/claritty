@@ -61,3 +61,18 @@ _pasted() {
   local text; text=$(tr -d ' ' <<< "$1")
   [ "$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$STATE/alacritty.recording" | tr -d ' \r\n' | grep -aoF -- "$text" | wc -l)" -ge "$2" ]
 }
+
+# ran COMMAND: wait for the prompt after a command that nobody pressed Return for, and check that it
+# is in the history.
+ran() {
+  wait_for_prompt
+  wait_for_input
+  sleep_ms 300   # the recorder commits in batches
+  history_expect 'any(.[]; .command == $command)' --arg command "$1"
+}
+
+# cwd_is DIRECTORY: ask the shell.
+cwd_is() {
+  run_in_term 'pwd > "$HOME/cwd"'
+  [ "$(cat "$HOME_DIR/cwd")" = "$1" ] || fail "the shell is in $(cat "$HOME_DIR/cwd"), not in $1"
+}

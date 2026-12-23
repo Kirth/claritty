@@ -2,7 +2,7 @@
 //!
 //! Terminal output is untrusted, and so are the names of files. All text that goes to the shell
 //! from here is a fixed template, or one from the user's configuration, with a single path
-//! quoted by [`quote`] and numbers.
+//! quoted by [`quote`] and numbers. The layer lets two of the fixed templates run, `cd` and `ls -l`.
 
 use std::path::Path;
 

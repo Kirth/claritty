@@ -7,7 +7,8 @@
 //!    path, is [rejected](Entity::is_plausible).
 //! 2. Nothing is underlined or offered before [`resolve`](super::resolve) found that it exists.
 //! 3. Actions only put text at the prompt, as a fixed template with the path
-//!    [quoted](super::command::quote). They never run anything.
+//!    [quoted](super::command::quote). Two of them also run, `cd` and `ls -l` for a directory, and
+//!    only at a prompt where nothing was typed.
 //! 4. Output of shells on other machines has no local entities. The layer does not even ask
 //!    helpers about it.
 

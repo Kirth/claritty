@@ -6,6 +6,9 @@
 //! click is left to the terminal, unless the [configuration](config::MenuButton) says that it is
 //! the one to open the menu.
 //!
+//! What the menu does with a shell is put at the prompt. Only `cd` to a directory and `ls -l` of it
+//! also run, and only if nothing else is at the prompt.
+//!
 //! Only a link that is already shown reacts. If the file system did not answer before the click,
 //! the terminal does with it what it does with any other text. The event loop never waits.
 //!
@@ -90,6 +93,8 @@ pub struct LinksLayer {
     selecting: bool,
     /// The shell on this machine is waiting for a command, as of the last frame.
     at_prompt: bool,
+    /// And nothing was typed yet, as far as can be told.
+    prompt_empty: bool,
 
     /// Link under the pointer.
     hover: Option<Link>,
@@ -139,6 +144,7 @@ impl LinksLayer {
             pointer: PointerState::default(),
             selecting: false,
             at_prompt: false,
+            prompt_empty: false,
             hover: None,
             menu: None,
             arrived: None,
@@ -249,6 +255,7 @@ impl LinksLayer {
                 block.state == BlockState::Prompt
                     && is_local(block.host.as_deref(), self.local_host.as_deref())
             });
+        self.prompt_empty = self.at_prompt && terminal.prompt_input_is_empty() == Some(true);
 
         if self.menu.as_ref().is_some_and(|menu| !menu.link.is_current(terminal, frame)) {
             self.menu = None;
@@ -334,9 +341,26 @@ impl LinksLayer {
         let possible = MenuItem::for_target(&link.target, link.position, self.at_prompt);
         if possible.contains(&default) {
             self.dismiss_card();
-            actions.push(default.action(&link.target, link.position, &self.editor));
+            self.carry_out(default, &link, actions);
         } else {
             self.open_menu(link);
+        }
+    }
+
+    /// Whether commands for directories run right away.
+    ///
+    /// Behind something that was typed they would become a part of another command.
+    fn runs_commands(&self) -> bool {
+        self.config.execute && self.prompt_empty
+    }
+
+    /// Do what an item of the menu says.
+    fn carry_out(&mut self, item: MenuItem, link: &Link, actions: &mut Vec<OverlayAction>) {
+        actions.push(item.action(&link.target, link.position, &self.editor));
+        if item.is_runnable() && self.runs_commands() {
+            actions.push(OverlayAction::WriteToPty(b"\r".to_vec()));
+            // Another click could come before the shell reacts.
+            self.prompt_empty = false;
         }
     }
 
@@ -380,6 +404,7 @@ impl OverlayLayer for LinksLayer {
     }
 
     fn ui(&mut self, ctx: &egui::Context, frame: &FrameInfo, actions: &mut Vec<OverlayAction>) {
+        let runs = self.runs_commands();
         let Some(Menu { link, selected }) = &mut self.menu else {
             if let Some((link, details)) = self.hover.as_ref().zip(self.card.as_ref()) {
                 let path = &link.target.path;
@@ -394,11 +419,12 @@ impl OverlayLayer for LinksLayer {
         let header = Header::new(target, *position, entries, self.home.as_deref());
         let items: Vec<_> = MenuItem::for_target(target, *position, self.at_prompt)
             .into_iter()
-            .map(|item| (item, item.label(target, *position)))
+            .map(|item| (item, item.label(target, *position, runs)))
             .collect();
 
         if let Some(item) = menu::show(ctx, frame, link.rects(frame), header, &items, selected) {
-            actions.push(item.action(target, *position, &self.editor));
+            let link = link.clone();
+            self.carry_out(item, &link, actions);
             actions.push(OverlayAction::Close);
         }
     }
@@ -454,7 +480,9 @@ impl OverlayLayer for LinksLayer {
     }
 
     fn on_terminal_input(&mut self) -> bool {
-        self.dismiss_card()
+        // The next frame knows whether something was typed.
+        let was_empty = std::mem::take(&mut self.prompt_empty);
+        self.dismiss_card() || was_empty
     }
 
     fn on_grid_click(&mut self, click: &GridPress, actions: &mut Vec<OverlayAction>) -> bool {

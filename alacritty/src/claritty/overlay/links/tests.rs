@@ -208,6 +208,17 @@ fn hyperlinks() {
     assert_eq!(fixture.hover(1, 13), None);
 }
 
+/// Whether actions are a command line for the prompt, which runs or not.
+fn is_command(actions: &[OverlayAction], command: &str, runs: bool) -> bool {
+    match actions {
+        [OverlayAction::Paste(text)] => text == command && !runs,
+        [OverlayAction::Paste(text), OverlayAction::WriteToPty(bytes)] => {
+            text == command && bytes == b"\r" && runs
+        },
+        _ => false,
+    }
+}
+
 #[test]
 fn clicks() {
     let mut fixture = Fixture::new();
@@ -219,9 +230,7 @@ fn clicks() {
     assert!(fixture.hover(1, 1).is_some());
     let path = top.join("sub").display().to_string();
     let actions = fixture.click(1, 1, control);
-    assert!(
-        matches!(&actions[..], [OverlayAction::Paste(text)] if *text == format!("cd '{path}'"))
-    );
+    assert!(is_command(&actions, &format!("cd '{path}'"), true), "{actions:?}");
     assert!(!fixture.layer.visible());
 
     assert!(fixture.right_click(1, 1));
@@ -249,6 +258,42 @@ fn clicks() {
 }
 
 #[test]
+fn commands_run_only_at_an_empty_prompt() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, "sub a.txt:3\r\n");
+    let control = ModifiersState::CONTROL;
+    let cd = format!("cd '{}'", top.join("sub").display());
+
+    // No shell integration at the prompt that is showing.
+    assert!(fixture.hover(1, 1).is_some());
+    assert!(is_command(&fixture.click(1, 1, control), &cd, false));
+
+    fixture.print(PROMPT);
+    assert!(fixture.hover(1, 1).is_some());
+    assert!(is_command(&fixture.click(1, 1, control), &cd, true));
+    // An editor never starts by itself.
+    assert!(fixture.hover(1, 5).is_some());
+    let edit = format!("vi +3 '{}'", top.join("a.txt").display());
+    assert!(is_command(&fixture.click(1, 5, control), &edit, false));
+
+    // A key that did not show up yet.
+    assert!(fixture.hover(1, 1).is_some());
+    assert!(fixture.layer.on_terminal_input());
+    assert!(is_command(&fixture.click(1, 1, control), &cd, false));
+    fixture.print("echo ");
+    assert!(fixture.hover(1, 1).is_some());
+    assert!(is_command(&fixture.click(1, 1, control), &cd, false));
+
+    fixture.print("\x1b[5D\x1b[K");
+    assert!(fixture.hover(1, 1).is_some());
+    fixture.layer.config.execute = false;
+    assert!(is_command(&fixture.click(1, 1, control), &cd, false));
+    fixture.layer.config.execute = true;
+    assert!(is_command(&fixture.click(1, 1, control), &cd, true));
+}
+
+#[test]
 fn double_clicks() {
     let mut fixture = Fixture::new();
     let top = fixture.dir.path().to_owned();
@@ -257,7 +302,7 @@ fn double_clicks() {
     let none = ModifiersState::empty();
     let is_cd = |actions: &[OverlayAction]| {
         let expected = format!("cd '{}'", top.join("sub").display());
-        matches!(actions, [OverlayAction::Paste(text)] if *text == expected)
+        is_command(actions, &expected, true)
     };
 
     // The first click does nothing.
@@ -512,12 +557,14 @@ fn configuration() {
     assert!(!config.enabled);
     assert_eq!(config.mods.0, ModifiersState::CONTROL | ModifiersState::SHIFT);
     assert_eq!(config.editor.as_deref(), Some("hx"));
-    assert!(config.hover_card);
+    assert!(config.hover_card && config.execute);
     assert_eq!(config.menu_button, MenuButton::Right);
     let config: Links = toml::from_str("menu_button = \"Left\"").unwrap();
     assert_eq!(config.menu_button, MenuButton::Left);
     let config: Links = toml::from_str("menu_button = \"right\"").unwrap();
     assert_eq!(config.menu_button, MenuButton::Right);
+    let config: Links = toml::from_str("execute = false").unwrap();
+    assert!(!config.execute);
     let config: Links = toml::from_str("hover_card = false\nhover_delay = 100").unwrap();
     assert!(!config.hover_card);
     assert_eq!(config.hover_delay(), Duration::from_millis(100));
