@@ -168,6 +168,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         self.display_offset = min(self.display_offset, history_size);
         self.max_scroll_limit = history_size;
+
+        // Claritty: rows are evicted sooner or later than expected now.
+        self.marks.disarm();
     }
 
     pub fn scroll_display(&mut self, scroll: Scroll) {
@@ -317,8 +320,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.increase_scroll_limit(positions);
 
             // Claritty: usually the rows recycled below are the ones leaving the history, but
-            // with spare rows those come back later.
-            if MARKS && self.raw.has_spare_rows() {
+            // with spare rows those come back later, and fixed lines change their order.
+            let reordered = positions > 1 && region.end != self.screen_lines();
+            if MARKS && (reordered || self.raw.has_spare_rows()) {
                 self.evict_top(positions);
             }
 

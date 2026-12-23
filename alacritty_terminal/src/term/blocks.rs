@@ -53,8 +53,16 @@ const MAX_BLOCK_TEXT_BYTES: usize = 8 * 1024 * 1024;
 /// Number of blocks below which no sweep for evicted blocks is done.
 const MIN_PRUNE_THRESHOLD: usize = 64;
 
+/// Longest command line read back from the screen, in bytes.
+///
+/// Unlike one the shell reports this costs the sender next to nothing, as the text may have been
+/// on the screen before.
+const MAX_READ_BACK_BYTES: usize = 4096;
+
 /// Longest working directory path accepted from `OSC 7`, in bytes.
-const MAX_PATH_BYTES: usize = 4096;
+///
+/// Every command keeps a copy, so this is well below what the system allows.
+const MAX_PATH_BYTES: usize = 1024;
 
 /// Longest host name accepted from `OSC 7`, in bytes.
 const MAX_HOST_BYTES: usize = 255;
@@ -101,14 +109,14 @@ pub struct Block {
 }
 
 impl Block {
-    fn new(id: BlockId, working_directory: Option<&WorkingDirectory>) -> Self {
+    fn new(id: BlockId, cwd: Option<PathBuf>, host: Option<String>) -> Self {
         Self {
             id,
             state: BlockState::Prompt,
             command: None,
             alias: None,
-            cwd: working_directory.map(|wd| wd.path.clone()),
-            host: working_directory.and_then(|wd| wd.host.clone()),
+            cwd,
+            host,
             exit_code: None,
             started_at: None,
             duration: None,
@@ -187,6 +195,9 @@ struct Active {
     /// Start of the user's input (`B`), as rows below the prompt line and column.
     input_start: Option<(usize, Column)>,
 
+    /// What was on the row behind the start of the input at that time, if anything.
+    right_prompt: Option<String>,
+
     /// Whether the mark of the prompt was cleared off the screen.
     prompt_erased: bool,
 
@@ -217,6 +228,9 @@ pub struct Blocks {
     last_finished: Option<BlockId>,
     working_directory: Option<WorkingDirectory>,
 
+    /// Host as last reported, which is known even if the working directory was not usable.
+    host: Option<String>,
+
     /// Output capture of the running command.
     pub(super) capture: Option<Capture>,
     capture_limit: usize,
@@ -236,6 +250,7 @@ impl Blocks {
             active: None,
             last_finished: None,
             working_directory: None,
+            host: None,
             capture: None,
             capture_limit,
             prune_threshold: MIN_PRUNE_THRESHOLD,
@@ -284,6 +299,10 @@ impl Blocks {
         self.working_directory.as_ref()
     }
 
+    fn cwd(&self) -> Option<PathBuf> {
+        self.working_directory.as_ref().map(|working_directory| working_directory.path.clone())
+    }
+
     fn index(&self, id: BlockId) -> Option<usize> {
         self.blocks.binary_search_by_key(&id, |block| block.id).ok()
     }
@@ -302,12 +321,13 @@ impl Blocks {
         let id = BlockId(self.next_id);
         self.next_id += 1;
 
-        let block = Block::new(id, self.working_directory.as_ref());
+        let block = Block::new(id, self.cwd(), self.host.clone());
         self.text_bytes += block.text_bytes();
         self.blocks.push_back(block);
         self.active = Some(Active {
             id,
             input_start: None,
+            right_prompt: None,
             prompt_erased: false,
             started: None,
             output_end: None,
@@ -629,7 +649,8 @@ impl<T> Term<T> {
             return None;
         }
 
-        let mut text = self.grid_text(self.primary_grid(), extent.output?, extent.end);
+        let grid = self.primary_grid();
+        let mut text = self.grid_text(grid, extent.output?, extent.end, usize::MAX)?;
         let trim = |text: &mut String| text.truncate(text.trim_end_matches(['\n', ' ']).len());
         trim(&mut text);
 
@@ -646,7 +667,9 @@ impl<T> Term<T> {
     ///
     /// `None` when there is no way to tell: no prompt is showing, the shell did not mark where
     /// the input starts, or there is text behind a cursor that sits at that start. A right prompt
-    /// (`RPROMPT` in zsh) is recognised by its position and does not count as input.
+    /// that was there before the input started is recognised by its position and does not count.
+    /// When the shell draws it later, like zsh with `B` at the end of `PS1`, it cannot be told
+    /// from input.
     ///
     /// The cost is bounded by the size of the screen.
     pub fn prompt_input_is_empty(&self) -> Option<bool> {
@@ -681,6 +704,7 @@ impl<T> Term<T> {
             let text_end = (first..grid.columns()).rfind(is_text).unwrap_or(text_start);
 
             let is_right_prompt = line == start.line
+                && active.right_prompt == text_behind(grid, start)
                 && text_start - first >= RIGHT_PROMPT_GAP
                 && text_end + RIGHT_PROMPT_INDENT >= grid.last_column().0
                 && !row[grid.last_column()].flags.contains(Flags::WRAPLINE);
@@ -724,7 +748,9 @@ impl<T> Term<T> {
 
     /// The screen was cleared, so the running command starts over at the top.
     pub(super) fn forget_output_end(&mut self) {
-        if let Some(active) = &mut self.blocks.active {
+        if !self.mode.contains(TermMode::ALT_SCREEN)
+            && let Some(active) = &mut self.blocks.active
+        {
             active.output_end = None;
         }
     }
@@ -743,10 +769,18 @@ impl<T> Term<T> {
     }
 
     /// Text of `grid` from `start` up to but excluding `end`, with trailing blanks removed from lines.
-    fn grid_text(&self, grid: &Grid<Cell>, start: Point, end: Point) -> String {
+    ///
+    /// `None` if this takes more than `max_bytes`.
+    fn grid_text(
+        &self,
+        grid: &Grid<Cell>,
+        start: Point,
+        end: Point,
+        max_bytes: usize,
+    ) -> Option<String> {
         let mut text = String::new();
         if end <= start {
-            return text;
+            return Some(text);
         }
 
         // Make the end inclusive.
@@ -763,6 +797,11 @@ impl<T> Term<T> {
             let first = if line == start.line { start.column } else { Column(0) };
             let last = if line == end.line { end.column } else { grid.last_column() };
             let length = min(row.line_length(), last + 1);
+
+            // Blanks at the end are only removed below, but those of a single row do not matter.
+            if text.len() > max_bytes {
+                return None;
+            }
 
             let mut tab_mode = false;
             for column in (first.0..length.0).map(Column) {
@@ -799,7 +838,7 @@ impl<T> Term<T> {
 
         let trimmed = text.trim_end_matches(' ').len();
         text.truncate(trimmed);
-        text
+        (text.len() <= max_bytes).then_some(text)
     }
 
     /// Drop blocks that have no rows left in the grid.
@@ -817,7 +856,7 @@ impl<T> Term<T> {
     /// Account for marks of the active block that were just cleared off the primary screen.
     ///
     /// What a running command prints from here on still belongs to it, so its output continues at
-    /// `line`.
+    /// `line`, or below the prompts and outputs that are left.
     #[inline(never)]
     pub(super) fn restore_erased_marks(&mut self, line: Line) {
         if self.primary_grid().has_erased() {
@@ -839,10 +878,17 @@ impl<T> Term<T> {
         } else if state == Some(BlockState::Running) && is_active(RowKind::Output) {
             let grid = self.primary_grid_mut();
             let cursor = grid.cursor.point;
-            let shared = line == cursor.line && !grid.marks(line).is_empty();
-            let column = if shared { cursor.column } else { Column(0) };
-            let kind = RowKind::Output;
-            grid.set_mark(line, RowMark { block, kind, column, continued: false });
+            let last_mark = grid.last_mark_below(line);
+            let start = match last_mark {
+                None => Point::new(line, Column(0)),
+                Some((line, mark)) if line == cursor.line => {
+                    Point::new(line, max(cursor.column, mark.column))
+                },
+                Some((line, _)) if line < grid.bottommost_line() => Point::new(line + 1, Column(0)),
+                Some((line, _)) => Point::new(line, Column(grid.columns())),
+            };
+            let (kind, column) = (RowKind::Output, start.column);
+            grid.set_mark(start.line, RowMark { block, kind, column, continued: false });
         }
     }
 
@@ -851,6 +897,7 @@ impl<T> Term<T> {
     pub(super) fn begin_input_reflow(&mut self) -> Option<InputOffset> {
         let active = self.blocks.active.as_mut()?;
         active.output_end = None;
+        active.right_prompt = None;
         let (id, (rows, column)) = (active.id, active.input_start.take()?);
 
         let grid = self.primary_grid();
@@ -930,23 +977,26 @@ impl<T: EventListener> Term<T> {
             || working_directory.host.as_ref().is_some_and(|host| host.len() > MAX_HOST_BYTES);
         if too_long {
             debug!("Ignoring overlong working directory");
-            return;
         }
+
+        // The shell did change its directory, so without a usable one it is unknown. The host still
+        // tells whether files are here.
+        let host = working_directory.host.as_deref().map(|host| truncate(host, MAX_HOST_BYTES));
+        self.blocks.host = host.clone();
+        self.blocks.working_directory = (!too_long).then_some(working_directory);
+        let cwd = self.blocks.cwd();
 
         // A prompt that is showing moves along; a running command keeps where it started.
-        if let Some(id) = self.blocks.active.as_ref().map(|active| active.id) {
-            if let Some(block) = self.blocks.get_mut(id) {
-                if block.state == BlockState::Prompt {
-                    let old_bytes = block.text_bytes();
-                    block.cwd = Some(working_directory.path.clone());
-                    block.host.clone_from(&working_directory.host);
-                    let new_bytes = block.text_bytes();
-                    self.blocks.text_bytes = self.blocks.text_bytes - old_bytes + new_bytes;
-                }
-            }
+        if let Some(id) = self.blocks.active.as_ref().map(|active| active.id)
+            && let Some(block) = self.blocks.get_mut(id)
+            && block.state == BlockState::Prompt
+        {
+            let old_bytes = block.text_bytes();
+            block.cwd = cwd;
+            block.host = host;
+            let new_bytes = block.text_bytes();
+            self.blocks.text_bytes = self.blocks.text_bytes - old_bytes + new_bytes;
         }
-
-        self.blocks.working_directory = Some(working_directory);
     }
 
     /// Handle `OSC 133`.
@@ -1012,6 +1062,7 @@ impl<T: EventListener> Term<T> {
         // A prompt fits the screen, so there is no need to look further than that.
         let screen_lines = self.screen_lines();
         let Some(active) = &mut self.blocks.active else { return };
+        active.right_prompt = text_behind(&self.grid, cursor);
         active.input_start = if active.prompt_erased {
             None
         } else {
@@ -1047,16 +1098,14 @@ impl<T: EventListener> Term<T> {
 
         self.mark_cursor(id, RowKind::Output);
 
-        let working_directory = self.blocks.working_directory.clone();
+        let (cwd, host) = (self.blocks.cwd(), self.blocks.host.clone());
         let Some(block) = self.blocks.get_mut(id) else { return };
         let old_bytes = block.text_bytes();
         block.state = BlockState::Running;
         block.command = command;
         block.alias = alias;
-        if let Some(working_directory) = working_directory {
-            block.cwd = Some(working_directory.path);
-            block.host = working_directory.host;
-        }
+        block.cwd = cwd;
+        block.host = host;
         block.started_at = Some(SystemTime::now());
         let new_bytes = block.text_bytes();
         self.blocks.text_bytes = self.blocks.text_bytes - old_bytes + new_bytes;
@@ -1170,6 +1219,8 @@ impl<T: EventListener> Term<T> {
     }
 
     /// Read the command line back from the grid, between `B` and the cursor.
+    ///
+    /// `None` if it is too long, since part of a command is not safe to run again.
     fn read_back_command(&self, id: BlockId) -> Option<String> {
         let (rows, column) = self.blocks.active.as_ref()?.input_start?;
 
@@ -1181,7 +1232,7 @@ impl<T: EventListener> Term<T> {
             cursor.point
         };
 
-        Some(self.grid_text(&self.grid, start, end))
+        self.grid_text(&self.grid, start, end, MAX_READ_BACK_BYTES)
     }
 }
 
@@ -1195,6 +1246,17 @@ fn prompt_point(grid: &Grid<Cell>, id: BlockId, limit: usize) -> Option<Point> {
 
 fn prompt_line(grid: &Grid<Cell>, id: BlockId, limit: usize) -> Option<Line> {
     prompt_point(grid, id, limit).map(|point| point.line)
+}
+
+/// What is on a row from `start` on, `None` if that is blank.
+fn text_behind(grid: &Grid<Cell>, start: Point) -> Option<String> {
+    if start.line > grid.bottommost_line() {
+        return None;
+    }
+    let row = &grid[start.line];
+    let is_text = |column: &usize| row[Column(*column)].c != ' ';
+    let end = (start.column.0..grid.columns()).rfind(is_text)?;
+    Some((start.column.0..=end).map(|column| row[Column(column)].c).collect())
 }
 
 /// Number of cells of a row that reflow keeps, and whether the row soft wrapped.
@@ -1312,8 +1374,18 @@ mod tests {
                 }
             }
 
+            // Blocks are in order, each with its prompt in front of its output.
+            let marks = self.marks();
+            for pair in marks.windows(2) {
+                let place = |(line, mark): &(i32, RowMark)| (*line, mark.column);
+                let part = |mark: &RowMark| (mark.block, mark.kind == RowKind::Output);
+                assert!(place(&pair[0]) <= place(&pair[1]), "{marks:?}");
+                assert!(part(&pair[0].1) <= part(&pair[1].1), "{marks:?}");
+            }
+
             let visible = self.term.visible_blocks(top, bottom);
             for pair in visible.windows(2) {
+                assert!(pair[0].id < pair[1].id, "{visible:?}");
                 assert!(pair[0].last <= pair[1].first, "{visible:?}");
             }
             for block in &visible {
@@ -1348,7 +1420,7 @@ mod tests {
         fn row_text(&self, line: i32) -> String {
             let grid = self.term.primary_grid();
             let end = Point::new(Line(line + 1), Column(0));
-            self.term.grid_text(grid, Point::new(Line(line), Column(0)), end)
+            self.term.grid_text(grid, Point::new(Line(line), Column(0)), end, usize::MAX).unwrap()
         }
 
         fn marks(&self) -> Vec<(i32, RowMark)> {
@@ -1564,18 +1636,37 @@ mod tests {
 
     #[test]
     fn prompt_input_empty_with_right_prompt() {
+        let empty_with = |right: &str| {
+            let mut h = Harness::new(20, 5);
+            h.feed(&format!("{A}$ {right}\x1b[1;3H{B}"));
+            let empty = h.term.prompt_input_is_empty();
+            (h, empty)
+        };
+
+        let (mut h, empty) = empty_with("\x1b[16Gmain");
+        assert_eq!(empty, Some(true));
+        h.feed("l");
+        assert_eq!(h.term.prompt_input_is_empty(), Some(false));
+        h.feed("\x08");
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+        // Input drawn over it.
+        h.feed(" \x1b[16Gmake\x1b[3G");
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+
+        // Text that does not reach the right edge, or continues below.
+        assert_eq!(empty_with("\x1b[14Gmain").1, None);
+        assert_eq!(empty_with("          01234567890").1, None);
+        // Too close to the cursor to be sure.
+        assert_eq!(empty_with("\x1b[8Gmain main ma").1, None);
+    }
+
+    #[test]
+    fn indented_input_is_no_right_prompt() {
         let mut h = Harness::new(20, 5);
         h.prompt();
         h.feed("\x1b[16Gmain\x1b[3G");
-        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
-
-        // Indented text that does not reach the right edge, or continues below.
-        h.feed("\x1b[K\x1b[14Gmain\x1b[3G");
         assert_eq!(h.term.prompt_input_is_empty(), None);
-        h.feed("\x1b[K          01234567890\x1b[1;3H");
-        assert_eq!(h.term.prompt_input_is_empty(), None);
-        // Too close to the cursor to be sure.
-        h.feed("\x1b[J\x1b[8Gmain main ma\x1b[3G");
+        h.feed("             ls -l\x1b[3G");
         assert_eq!(h.term.prompt_input_is_empty(), None);
     }
 
@@ -1986,6 +2077,17 @@ mod tests {
         assert_eq!(h.term.working_directory(), None);
         h.feed(&format!("\x1b]7;file:///{}\x07", "p".repeat(5000)));
         assert_eq!(h.term.working_directory(), None);
+
+        // An overlong one is not where the shell was before either.
+        h.prompt();
+        h.feed("\x1b]7;file://host/tmp\x07");
+        assert!(h.term.blocks().active().unwrap().cwd.is_some());
+        h.feed(&format!("\x1b]7;file://host/{}\x07", "p".repeat(MAX_PATH_BYTES)));
+        assert_eq!(h.term.working_directory(), None);
+        assert_eq!(h.term.blocks().active().unwrap().cwd, None);
+        assert_eq!(h.term.blocks().active().unwrap().host.as_deref(), Some("host"));
+        h.feed("\x1bc\x1b]133;D\x07\x1b[3J");
+        h.term.sweep_blocks();
 
         h.feed("\x1b]133\x07\x1b]133;Z\x07\x1b]133;D;notanumber\x07");
         assert!(h.term.blocks().is_empty());
@@ -2639,14 +2741,169 @@ mod tests {
         assert!(!h.term.block_lines(BlockId(0)).unwrap().truncated);
     }
 
+    fn config(history: usize, limit: usize) -> Config {
+        Config { scrolling_history: history, output_capture_limit: limit, ..Config::default() }
+    }
+
     #[test]
-    fn random_input_keeps_invariants() {
+    fn history_limit_changes_at_runtime() {
+        // Below, at and above the 100 or so rows that are in the history by then.
+        for limit in [0, 10, 70, 100, 105, 110, 200, 2000] {
+            let mut h = Harness::with_config(20, 5, config(1000, 0));
+            for i in 0..20 {
+                h.run(&format!("c{i}"), "out\r\n", 0);
+            }
+            h.feed(&numbers(65));
+            assert_eq!(h.term.history_size(), 100 + 1);
+
+            for limit in [limit, limit + 20] {
+                h.term.set_options(config(limit, 0));
+                h.check_invariants();
+                for _ in 0..150 {
+                    h.feed("\r\n");
+                    h.check_invariants();
+                }
+                assert!(h.term.history_size() <= limit);
+            }
+        }
+    }
+
+    #[test]
+    fn evicted_blocks_stay_away_after_lowering_history_limit() {
+        let mut h = Harness::with_config(20, 5, config(1000, 0));
+        for i in 0..20 {
+            h.run(&format!("c{i}"), "out\r\n", 0);
+        }
+        h.feed(&numbers(30));
+        h.term.set_options(config(h.term.history_size() + 5, 0));
+        h.prompt();
+        h.feed(&format!("long\r\n{C}"));
+
+        // Rows are reused later on.
+        for _ in 0..30 {
+            h.feed(&numbers(100));
+            h.check_invariants();
+            assert_eq!(h.term.block_at(Line(0)), Some(BlockId(20)));
+            assert!(h.term.block_output_text(BlockId(20)).is_some());
+        }
+    }
+
+    #[test]
+    fn scrolling_several_rows_above_fixed_ones() {
+        for region in ["\x1b[r", "\x1b[1;5r"] {
+            let mut h = Harness::with_config(20, 6, config(0, 0));
+            h.feed(&format!("{A}p0\x1b]133;D\x07\r\n{A}p1\r\nx\r\ny\r\nz\r\n"));
+            assert_eq!(h.term.block_at(Line(2)), Some(BlockId(1)));
+            h.feed(&format!("{region}\x1b[2S\x1b[6;1H"));
+            assert_eq!(h.row_text(0), "x");
+            assert_eq!(h.term.block_at(Line(0)), Some(BlockId(1)), "{region:?}");
+            h.check_invariants();
+        }
+    }
+
+    #[test]
+    fn alternate_screen_keeps_output_end() {
+        for clear in ["\x1b[2J", "\x1b[H\x1b[J", "\x1b[?3h"] {
+            let mut h = Harness::new(20, 10);
+            h.prompt();
+            h.feed(&format!("c\r\n{C}1\r\n2\r\n3\r\n4\r\n5\x1b[4A"));
+            let lines = h.term.block_lines(BlockId(0));
+            assert_eq!(lines.unwrap().end, 5);
+            h.feed(&format!("\x1b[?1049h{clear}\x1b[?1049l"));
+            assert_eq!(h.term.block_lines(BlockId(0)), lines, "{clear:?}");
+        }
+
+        // This one clears the primary screen as well.
+        let mut h = Harness::new(20, 10);
+        h.prompt();
+        h.feed(&format!("c\r\n{C}1\r\n2\r\n3\x1b[2A\x1b[?1049h\x1bc"));
+        assert_eq!(h.term.block_lines(BlockId(0)).unwrap().end, 0);
+    }
+
+    #[test]
+    fn lost_output_start_stays_below_prompt() {
+        let two_blocks = || {
+            let mut h = Harness::new(20, 8);
+            h.run("a", "one\r\n", 0);
+            h.run("b", "two\r\n", 0);
+            h.prompt();
+            h.feed(&format!("c\r\n{C}hello\r\nworld\r\n"));
+            h
+        };
+        let ids = |h: &Harness| -> Vec<_> {
+            h.term.visible_blocks(Line(0), Line(7)).iter().map(|block| block.id.0).collect()
+        };
+
+        // The first line of the output is pushed out of the scroll region.
+        let mut h = two_blocks();
+        h.feed("\x1b[1;6r\x1b[H\x1bM");
+        h.check_invariants();
+        assert_eq!(ids(&h), [0, 1, 2]);
+        assert_eq!(h.term.block_output_text(BlockId(2)).as_deref(), Some("world"));
+
+        // The prompt goes with it, but not the blocks above.
+        let mut h = two_blocks();
+        h.feed("\x1b[1;6r\x1b[H\x1b[2T");
+        h.check_invariants();
+        assert_eq!(ids(&h), [0, 1, 2]);
+        assert_eq!(h.term.block_output_text(BlockId(2)).as_deref(), Some("world"));
+
+        // Nothing is left below the prompt on the last row.
+        let mut h = Harness::new(20, 4);
+        h.run("a", "", 0);
+        h.prompt();
+        h.feed(&format!("c\r\n{C}hello\r\nworld\x1b[H\x1bM\x1b[H"));
+        h.check_invariants();
+        h.feed("\x1bM");
+        h.check_invariants();
+        assert_eq!(h.term.block_at(Line(2)), Some(BlockId(0)));
+    }
+
+    #[test]
+    fn output_stays_behind_prompt_on_a_shared_row() {
+        let mut h = Harness::with_config(20, 6, config(60, 0));
+        h.feed(C);
+        h.term.resize(TermSize::new(8, 10));
+        h.feed(&format!("\x1b[1;3rsome longer text that wraps\x1b[2J{A}\x1b[99;99H{C}"));
+        h.feed("\x1b[H\r\n\x1b[M");
+        h.check_invariants();
+        h.term.resize(TermSize::new(41, 5));
+        h.check_invariants();
+        h.feed("\x1b]133;D;1\x07");
+        h.check_invariants();
+    }
+
+    #[test]
+    fn commands_read_back_are_bounded() {
+        let mut h = Harness::with_config(200, 50, config(0, 0));
+        h.feed(&"x".repeat(200 * 49 + 100));
+        let input = format!("\x1b[H{A}{B}\x1b[50;200H{C}\x1b]133;D\x07").repeat(1000);
+        h.feed(&input);
+        assert_eq!(h.records().len(), 1000);
+        let bytes: usize = h.records().iter().map(|record| record.command.len()).sum();
+        assert!(bytes < input.len(), "{bytes}");
+
+        // Up to the limit commands are complete, beyond that they are unknown.
+        for (length, expected) in
+            [(MAX_READ_BACK_BYTES, MAX_READ_BACK_BYTES), (MAX_READ_BACK_BYTES + 1, 0)]
+        {
+            let mut h = Harness::new(200, 50);
+            h.prompt();
+            h.feed(&format!("{}\r\n{C}\x1b]133;D\x07", "x".repeat(length)));
+            assert_eq!(h.last_record().command.len(), expected);
+        }
+    }
+
+    /// Feed random input and check the invariants after every `check_every`th step.
+    fn random_input(seed: u64, history: usize, steps: usize, check_every: usize) {
         let sequences = [
             A,
             B,
             C,
             A,
             B,
+            C,
+            A,
             C,
             "\x1b]133;D\x07",
             "\x1b]133;D;1\x07",
@@ -2657,6 +2914,7 @@ mod tests {
             "some longer text that wraps",
             "日本語",
             "e\u{301}",
+            "\u{301}",
             "\t",
             "\r",
             "\x08",
@@ -2668,6 +2926,7 @@ mod tests {
             "\x1b[1K",
             "\x1b[H",
             "\x1b[3;4H",
+            "\x1b[99;99H",
             "\x1b[5A",
             "\x1b[2B",
             "\x1b[3C",
@@ -2676,7 +2935,9 @@ mod tests {
             "\x1b[M",
             "\x1b[4M",
             "\x1b[2S",
+            "\x1b[99S",
             "\x1b[3T",
+            "\x1b[99T",
             "\x1bM",
             "\x1b[2;4r",
             "\x1b[r",
@@ -2703,38 +2964,54 @@ mod tests {
             "\x1b]7;file:///tmp\x07",
         ];
 
-        for history in [0, 7, 1000] {
-            let config = Config {
-                scrolling_history: history,
-                output_capture_limit: 500,
-                ..Config::default()
-            };
-            let mut h = Harness::with_config(20, 6, config);
-            let mut state = 0x2545_f491_4f6c_dd1du64 + history as u64;
-            let mut random = |limit: usize| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                (state >> 20) as usize % limit
-            };
+        let mut state = 0x2545_f491_4f6c_dd1du64 ^ (seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut random = |limit: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 20) as usize % limit
+        };
 
-            for step in 0..60_000 {
-                match random(200) {
-                    0 => h.term.resize(TermSize::new(2 + random(40), 1 + random(12))),
-                    1 => h.feed(&numbers(random(400))),
-                    2 => h.term.scroll_display(crate::grid::Scroll::Delta(random(20) as i32 - 10)),
-                    _ => h.feed(sequences[random(sequences.len())]),
-                }
-                if step % 16 == 0 {
-                    h.check_invariants();
+        let mut h = Harness::with_config(20, 6, config(history, 500));
+        for step in 0..steps {
+            match random(200) {
+                0 => h.term.resize(TermSize::new(2 + random(40), 1 + random(12))),
+                1 => h.feed(&numbers(random(400))),
+                2 => h.term.scroll_display(crate::grid::Scroll::Delta(random(20) as i32 - 10)),
+                3 => {
+                    // Mostly around how much there is right now.
+                    let current = h.term.primary_grid().history_size();
+                    let limits = [0, history / 2, current, current + random(300), history];
+                    let limit = min(limits[random(limits.len())], history);
+                    h.term.set_options(config(limit, [0, 3, 500][random(3)]));
+                },
+                _ => h.feed(sequences[random(sequences.len())]),
+            }
+            h.term.prompt_input_is_empty();
+            if step % check_every == 0 {
+                h.check_invariants();
+            }
+        }
+
+        let rows = h.term.primary_grid().total_lines();
+        assert!(h.term.blocks().len() <= 2 * MIN_PRUNE_THRESHOLD + 4 * max(rows, history));
+        let bytes = h.term.blocks().iter().map(Block::text_bytes).sum::<usize>();
+        assert_eq!(h.term.blocks.text_bytes, bytes);
+    }
+
+    #[test]
+    fn random_input_keeps_invariants() {
+        // Checks look at the whole history, so there are fewer of them when that is long.
+        let runs =
+            [(0, 8_000, 1), (7, 8_000, 1), (60, 8_000, 1), (300, 8_000, 4), (1000, 15_000, 16)];
+        std::thread::scope(|scope| {
+            for (i, (history, steps, check_every)) in runs.into_iter().enumerate() {
+                for seed in 0..4 {
+                    let seed = (i * 4 + seed) as u64;
+                    scope.spawn(move || random_input(seed, history, steps, check_every));
                 }
             }
-
-            let rows = h.term.primary_grid().total_lines();
-            assert!(h.term.blocks().len() <= 2 * MIN_PRUNE_THRESHOLD + 4 * rows);
-            let bytes = h.term.blocks().iter().map(Block::text_bytes).sum::<usize>();
-            assert_eq!(h.term.blocks.text_bytes, bytes);
-        }
+        });
     }
 
     #[test]

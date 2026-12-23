@@ -129,6 +129,13 @@ impl RowMarks {
     pub fn append(&mut self, mut other: RowMarks, offset: usize) {
         other.map_columns(|column| column + offset);
         self.merge(other);
+
+        // Marks behind the last cell of this row end up behind the first ones of the other row.
+        let mut column = Column(0);
+        for mark in self.iter() {
+            column = max(column, mark.column);
+            self.set(RowMark { column, ..mark });
+        }
     }
 
     /// Split off the marks at or behind column `at`.
@@ -379,6 +386,14 @@ impl<T> Grid<T> {
         Some((top, RowMark { column: Column(0), continued: true, ..evicted }))
     }
 
+    /// Last mark at or below `line`.
+    pub(crate) fn last_mark_below(&self, line: Line) -> Option<(Line, RowMark)> {
+        let bottom = self.bottommost_line();
+        let count = (bottom - line).0 as usize + 1;
+        let line = bottom - self.raw.marked_row_above(bottom, count)?;
+        self.marks(line).iter().next_back().map(|mark| (line, mark))
+    }
+
     /// Rows above a row that have to be searched to find its block.
     fn owner_scan_limit(&self) -> usize {
         CONTINUATION_INTERVAL + 2 * self.screen_lines()
@@ -537,6 +552,28 @@ mod tests {
         ] {
             assert_eq!(PackedMark::new(original).unpack(original.kind), original);
         }
+    }
+
+    #[test]
+    fn append_keeps_marks_in_order() {
+        // The prompt ends behind a spacer that is dropped when the rows are joined.
+        let mut marks = RowMarks::default();
+        marks.set(mark(1, RowKind::Prompt, 8));
+        let mut next = RowMarks::default();
+        next.set(mark(1, RowKind::Output, 0));
+        marks.append(next, 7);
+        assert_eq!(marks.get(RowKind::Prompt), Some(mark(1, RowKind::Prompt, 8)));
+        assert_eq!(marks.get(RowKind::Output), Some(mark(1, RowKind::Output, 8)));
+    }
+
+    /// Debug builds assert that this does not happen.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn reset_row_loses_its_marks() {
+        let mut grid = Grid::<crate::term::cell::Cell>::new(2, 4, 0);
+        grid.set_mark(Line(0), mark(1, RowKind::Prompt, 0));
+        grid[Line(0)].reset(&crate::term::cell::Cell::default());
+        assert!(grid.marks(Line(0)).is_empty());
     }
 
     #[test]

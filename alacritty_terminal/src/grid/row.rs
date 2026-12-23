@@ -98,9 +98,10 @@ impl<T: Default> Row<T> {
 
         self.occ = 0;
 
-        // Claritty: this is on the hot path, so the marks are left to the grid, which has to keep
-        // track of them anyway.
+        // Claritty: this is on the hot path, so taking the marks is left to the grid, which has to
+        // keep track of them anyway. If it ever misses one that must not show up on the new row.
         debug_assert!(!self.has_marks(), "marks of a cleared row must be taken first");
+        self.marks = MarksId::default();
     }
 }
 
