@@ -727,6 +727,18 @@ pub trait Handler {
     /// The output is of form `CSI > 4 ; mode m`.
     fn report_modify_other_keys(&mut self) {}
 
+    // Claritty: shell integration sequences, passed through unparsed.
+
+    /// Working directory announced with `OSC 7`.
+    ///
+    /// `params` are the raw OSC parameters split on `;`, including the leading `7`.
+    fn osc_working_directory(&mut self, _params: &[&[u8]]) {}
+
+    /// Semantic prompt mark `OSC 133`.
+    ///
+    /// `params` are the raw OSC parameters split on `;`, including the leading `133`.
+    fn osc_semantic_prompt(&mut self, _params: &[&[u8]]) {}
+
     // Set SCP control.
     fn set_scp(&mut self, _char_path: ScpCharPath, _update_mode: ScpUpdateMode) {}
 }
@@ -1519,6 +1531,10 @@ where
 
             // Reset text cursor color.
             b"112" => self.handler.reset_color(NamedColor::Cursor as usize),
+
+            // Claritty: shell integration sequences.
+            b"7" => self.handler.osc_working_directory(params),
+            b"133" => self.handler.osc_semantic_prompt(params),
 
             _ => unhandled(params),
         }
