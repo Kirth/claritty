@@ -123,6 +123,16 @@ click_cell() {
   be_button_up "${3:-1}"
 }
 
+# right_click_cell COL LINE and double_click_cell COL LINE (left button). The presses of a double
+# click have to be less than 400ms apart, and as far from any click before it.
+right_click_cell() { click_cell "$1" "$2" 3; }
+double_click_cell() {
+  mouse_move_cell "$1" "$2"
+  log "double click"
+  be_button_down 1; be_button_up 1
+  be_button_down 1; be_button_up 1
+}
+
 # drag_cells COL1 LINE1 COL2 LINE2 [BUTTON]: press at one cell, move, release.
 drag_cells() {
   mouse_move_cell "$1" "$2"

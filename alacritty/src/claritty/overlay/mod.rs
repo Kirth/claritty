@@ -121,6 +121,8 @@
 //!   clicks without taking anything away from text selection uses [`OverlayLayer::on_grid_click`]
 //!   instead: the terminal gets the press as usual, and the click is offered when the button is
 //!   released without the pointer having moved. The conditions are those of Alacritty's own hints.
+//!   [`GridPress::clicks`] tells the second press of a double click from others. A layer that
+//!   consumes it keeps the terminal from selecting a word; the third one still selects the line.
 //! - **Links**: text a layer returns from [`OverlayLayer::link`] is underlined by the terminal,
 //!   exactly like Alacritty's hints, and gets their mouse cursor. No layer has to be visible for
 //!   that.
@@ -304,8 +306,9 @@ pub trait OverlayLayer: Any {
     /// order, which lets the pointer through. Asked after [`Self::prepare`].
     ///
     /// Layers registered later find the answer for the cell under the pointer in
-    /// [`FrameInfo::pointer_covered`]. Clicks still arrive in [`Self::on_grid_click`], consume
-    /// them there if they must not do anything to the text below.
+    /// [`FrameInfo::pointer_covered`], and for presses in [`GridPress::covered`]. Clicks still
+    /// arrive in [`Self::on_grid_click`], consume them there if they must not do anything to the
+    /// text below.
     fn covers(&self, _cell: Point<usize>) -> bool {
         false
     }
@@ -378,6 +381,9 @@ pub struct PointerState {
 #[allow(dead_code, reason = "API for feature layers, not all used by the demo")]
 pub struct GridPress {
     pub button: MouseButton,
+    /// Presses of this button in quick succession, this one included: 2 for a double click. The
+    /// terminal starts over after 3. Always 1 for what the application in the terminal gets.
+    pub clicks: u8,
     pub modifiers: ModifiersState,
     /// Viewport cell, line `0` is the topmost visible line.
     pub cell: Point<usize>,
@@ -388,6 +394,8 @@ pub struct GridPress {
     /// The application in the terminal asked for mouse events. Leave such presses alone unless
     /// Shift is held, which is how users bypass mouse reporting.
     pub mouse_mode: bool,
+    /// A layer below paints something over the cell, see [`OverlayLayer::covers`].
+    pub covered: bool,
 }
 
 /// Redraws the window from any thread, for layers that wait for work done in the background.
@@ -1478,11 +1486,13 @@ mod tests {
 
         let press = GridPress {
             button: MouseButton::Left,
+            clicks: 1,
             modifiers: ModifiersState::empty(),
             cell: Point::new(0, Column(0)),
             point: Point::new(Line(0), Column(0)),
             position: egui::pos2(0., 0.),
             mouse_mode: false,
+            covered: false,
         };
         assert!(overlay.grid_press(&press));
         assert_eq!(*log.lock().unwrap(), ["b", "a"]);

@@ -23,7 +23,7 @@ wait_for_prompt
 header=$(listing | grep -n '^./src:$' | cut -d: -f1)
 hover 3 "$header"
 shot header                            # 03
-click_link 3 "$header"
+open_menu 3 "$header"
 shot header-menu                       # 04
 key Escape
 

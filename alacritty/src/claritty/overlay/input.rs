@@ -1,5 +1,7 @@
 //! Routing of window events between egui and the terminal.
 
+use std::time::{Duration, Instant};
+
 use winit::dpi::PhysicalPosition;
 use winit::event::{
     DeviceId, ElementState, Ime, KeyEvent, MouseButton, Touch, TouchPhase, WindowEvent,
@@ -13,8 +15,8 @@ use alacritty_terminal::term::{ClipboardType, viewport_to_point};
 use crate::claritty::overlay::frame::cell_at_physical;
 use crate::claritty::overlay::{GridPress, Overlay, PointerState, Runtime};
 use crate::display::SizeInfo;
-use crate::event::ClickState;
-use crate::input::{ActionContext, Processor};
+use crate::event::{ClickState, Mouse};
+use crate::input::{ActionContext, CLICK_THRESHOLD, Processor};
 
 /// Offer a window event to the overlay.
 ///
@@ -408,7 +410,15 @@ fn grid_input<T: EventListener, A: ActionContext<T>>(
         return false;
     }
 
-    let Some(press) = grid_press_at_pointer(processor, button) else { return false };
+    let mouse = processor.ctx.mouse();
+    let next = next_click(mouse, button, mouse.last_click_timestamp.elapsed());
+    let Some(mut press) = grid_press_at_pointer(processor, button) else { return false };
+    let reported = press.mouse_mode && !press.modifiers.shift_key();
+    press.clicks = match next {
+        ClickState::DoubleClick if !reported => 2,
+        ClickState::TripleClick if !reported => 3,
+        _ => 1,
+    };
     let overlay = &mut processor.ctx.display().overlay;
     let was_visible = overlay.is_visible();
     let consumed = overlay.grid_press(&press);
@@ -418,7 +428,24 @@ fn grid_input<T: EventListener, A: ActionContext<T>>(
     if was_visible != overlay.is_visible() {
         processor.ctx.mark_dirty();
     }
+    if consumed && press.clicks > 1 {
+        // Keep the terminal counting, so that one more click is a triple click.
+        let mouse = processor.ctx.mouse_mut();
+        mouse.click_state = next_click(mouse, button, Duration::ZERO);
+        mouse.last_click_timestamp = Instant::now();
+        mouse.block_hint_launcher = true;
+    }
     consumed
+}
+
+/// What the terminal takes the next press of a button for, some time after the last one.
+fn next_click(mouse: &Mouse, button: MouseButton, elapsed: Duration) -> ClickState {
+    let continues = button == mouse.last_click_button && elapsed < CLICK_THRESHOLD;
+    match mouse.click_state {
+        ClickState::Click if continues => ClickState::DoubleClick,
+        ClickState::DoubleClick if continues => ClickState::TripleClick,
+        _ => ClickState::Click,
+    }
 }
 
 /// Offer a click to the layers when the left button is released.
@@ -466,11 +493,13 @@ fn grid_press_at_pointer<T: EventListener, A: ActionContext<T>>(
     let logical = position.to_logical::<f32>(scale_factor);
     Some(GridPress {
         button,
+        clicks: 1,
         modifiers,
         cell,
         point: viewport_to_point(display_offset, cell),
         position: egui::pos2(logical.x, logical.y),
         mouse_mode,
+        covered: overlay.layers.iter().any(|layer| layer.covers(cell)),
     })
 }
 
@@ -713,6 +742,20 @@ mod tests {
         assert_eq!(route_repeat(Some(Some(0)), Some(0), false, || false), Route::Overlay);
         assert_eq!(route_repeat(Some(Some(0)), Some(0), true, || true), Route::Overlay);
         assert_eq!(route_repeat(Some(Some(0)), Some(0), true, || false), Route::Swallow);
+    }
+
+    #[test]
+    fn clicks_are_counted_like_the_terminal_does() {
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        let after = |click_state| Mouse { click_state, ..Mouse::default() };
+        let soon = Duration::from_millis(100);
+        assert_eq!(next_click(&after(ClickState::None), left, soon), ClickState::Click);
+        assert_eq!(next_click(&after(ClickState::Click), left, soon), ClickState::DoubleClick);
+        assert_eq!(next_click(&after(ClickState::Click), right, soon), ClickState::Click);
+        assert_eq!(next_click(&after(ClickState::Click), left, CLICK_THRESHOLD), ClickState::Click);
+        let double = after(ClickState::DoubleClick);
+        assert_eq!(next_click(&double, left, soon), ClickState::TripleClick);
+        assert_eq!(next_click(&after(ClickState::TripleClick), left, soon), ClickState::Click);
     }
 
     #[test]

@@ -69,7 +69,7 @@ const SELECTION_SCROLLING_STEP: f64 = 20.;
 const MAX_TAP_DISTANCE: f64 = 20.;
 
 /// Threshold used for double_click/triple_click.
-const CLICK_THRESHOLD: Duration = Duration::from_millis(400);
+pub(crate) const CLICK_THRESHOLD: Duration = Duration::from_millis(400);
 
 /// Processes input from winit.
 ///

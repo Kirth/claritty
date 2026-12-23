@@ -96,25 +96,52 @@ impl Fixture {
         self.layer.on_pointer_change(pointer, moved)
     }
 
+    fn press_at(&self, line: usize, column: usize, button: MouseButton) -> GridPress {
+        let cell = Point::new(line, Column(column));
+        GridPress {
+            button,
+            clicks: 1,
+            modifiers: ModifiersState::empty(),
+            cell,
+            point: self.frame(None).viewport_to_grid(cell),
+            position: egui::Pos2::ZERO,
+            mouse_mode: false,
+            covered: false,
+        }
+    }
+
+    /// Click with the left button.
     fn click(
         &mut self,
         line: usize,
         column: usize,
         modifiers: ModifiersState,
     ) -> Vec<OverlayAction> {
-        let cell = Point::new(line, Column(column));
-        let click = GridPress {
-            button: MouseButton::Left,
-            modifiers,
-            cell,
-            point: self.frame(None).viewport_to_grid(cell),
-            position: egui::Pos2::ZERO,
-            mouse_mode: false,
-        };
+        let click = GridPress { modifiers, ..self.press_at(line, column, MouseButton::Left) };
         let mut actions = Vec::new();
-        self.layer.on_grid_press(&click, &mut actions);
-        self.layer.on_grid_click(&click, &mut actions);
+        if !self.layer.on_grid_press(&click, &mut actions) {
+            self.layer.on_grid_click(&click, &mut actions);
+        }
         actions
+    }
+
+    /// Press the right button, returns whether that was for the layer.
+    fn right_click(&mut self, line: usize, column: usize) -> bool {
+        let press = self.press_at(line, column, MouseButton::Right);
+        self.layer.on_grid_press(&press, &mut Vec::new())
+    }
+
+    /// The second press of a double click, `None` if it is left to the terminal.
+    fn double_click(
+        &mut self,
+        line: usize,
+        column: usize,
+        modifiers: ModifiersState,
+    ) -> Option<Vec<OverlayAction>> {
+        let press = self.press_at(line, column, MouseButton::Left);
+        let press = GridPress { clicks: 2, modifiers, ..press };
+        let mut actions = Vec::new();
+        self.layer.on_grid_press(&press, &mut actions).then_some(actions)
     }
 }
 
@@ -197,7 +224,7 @@ fn clicks() {
     );
     assert!(!fixture.layer.visible());
 
-    assert!(fixture.click(1, 1, ModifiersState::empty()).is_empty());
+    assert!(fixture.right_click(1, 1));
     assert!(fixture.layer.visible() && fixture.layer.captures_keyboard());
     assert!(fixture.layer.on_escape(&mut Vec::new()));
     assert!(!fixture.layer.visible());
@@ -222,13 +249,78 @@ fn clicks() {
 }
 
 #[test]
+fn double_clicks() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, "sub other\r\n");
+    fixture.print(PROMPT);
+    let none = ModifiersState::empty();
+    let is_cd = |actions: &[OverlayAction]| {
+        let expected = format!("cd '{}'", top.join("sub").display());
+        matches!(actions, [OverlayAction::Paste(text)] if *text == expected)
+    };
+
+    // The first click does nothing.
+    assert!(fixture.hover(1, 1).is_some());
+    assert!(fixture.click(1, 1, none).is_empty());
+    assert!(!fixture.layer.visible());
+    assert!(is_cd(&fixture.double_click(1, 1, none).unwrap()));
+    assert!(!fixture.layer.visible());
+    // The third one is for the terminal, and so is the second one with `Ctrl`.
+    let triple = GridPress { clicks: 3, ..fixture.press_at(1, 1, MouseButton::Left) };
+    assert!(!fixture.layer.on_grid_press(&triple, &mut Vec::new()));
+    assert!(fixture.double_click(1, 1, ModifiersState::CONTROL).is_none());
+
+    // The application gets presses without Shift, and something can be on top of the text.
+    let press = fixture.press_at(1, 1, MouseButton::Right);
+    let reported = GridPress { mouse_mode: true, ..press.clone() };
+    assert!(!fixture.layer.on_grid_press(&reported, &mut Vec::new()));
+    let covered = GridPress { covered: true, ..press };
+    assert!(!fixture.layer.on_grid_press(&covered, &mut Vec::new()));
+    let bypassing = GridPress { modifiers: ModifiersState::SHIFT, ..reported };
+    assert!(fixture.layer.on_grid_press(&bypassing, &mut Vec::new()));
+    assert!(fixture.layer.on_escape(&mut Vec::new()));
+
+    // Text that is no link.
+    assert_eq!(fixture.hover(1, 5), None);
+    assert!(fixture.double_click(1, 5, none).is_none());
+    assert!(!fixture.right_click(1, 5));
+    assert!(!fixture.layer.visible());
+
+    // Without a prompt there is only the menu.
+    fixture.print("x\r\n\x1b]133;C\x07");
+    assert!(fixture.hover(1, 1).is_some());
+    assert!(fixture.double_click(1, 1, none).unwrap().is_empty());
+    assert!(fixture.layer.visible());
+}
+
+#[test]
+fn menu_with_the_left_button() {
+    let mut fixture = Fixture::new();
+    fixture.layer.config.menu_button = MenuButton::Left;
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, "sub\r\n");
+    fixture.print(PROMPT);
+    let none = ModifiersState::empty();
+
+    assert!(fixture.hover(1, 1).is_some());
+    assert!(fixture.double_click(1, 1, none).is_none());
+    assert!(!fixture.right_click(1, 1));
+    assert!(!fixture.layer.visible());
+    assert!(fixture.click(1, 1, none).is_empty());
+    assert!(fixture.layer.visible());
+    assert!(!fixture.click(1, 1, ModifiersState::CONTROL).is_empty());
+    assert!(!fixture.layer.visible());
+}
+
+#[test]
 fn menu_closes_when_its_link_is_gone() {
     let mut fixture = Fixture::new();
     let top = fixture.dir.path().to_owned();
     fixture.run("box", &top, "a.txt\r\nother\r\n");
     let open = |fixture: &mut Fixture| {
         assert!(fixture.hover(1, 0).is_some());
-        fixture.click(1, 0, ModifiersState::empty());
+        assert!(fixture.right_click(1, 0));
         assert!(fixture.layer.visible());
     };
     let update = |fixture: &mut Fixture| {
@@ -260,7 +352,8 @@ fn no_links_on_covered_cells() {
     frame.pointer_covered = true;
     fixture.layer.update(&fixture.terminal, &frame);
     assert_eq!(fixture.layer.link(), None);
-    fixture.click(1, 0, ModifiersState::empty());
+    assert!(!fixture.right_click(1, 0));
+    assert_eq!(fixture.double_click(1, 0, ModifiersState::empty()).map(|_| ()), None);
     assert!(!fixture.layer.visible());
 }
 
@@ -378,14 +471,17 @@ fn tracking() {
     assert!(fixture.point(&state(1, none, true)));
     fixture.print("\x1b[?1000l");
 
-    // Not while text is selected.
+    // Not while text is being selected, but once it is.
     fixture.point(&state(0, none, false));
     let mut selection =
         Selection::new(SelectionType::Simple, Point::new(Line(1), Column(0)), Side::Left);
     selection.update(Point::new(Line(1), Column(2)), Side::Right);
     fixture.terminal.selection = Some(selection);
+    fixture.point(&PointerState { dragging: true, ..state(1, none, false) });
     assert_eq!(fixture.hover(1, 0), None);
-    assert!(!fixture.point(&state(2, none, false)));
+    fixture.point(&state(0, none, false));
+    assert!(fixture.hover(1, 0).is_some());
+    assert_eq!(fixture.layer.wake_after(), None);
     fixture.terminal.selection = None;
 
     // With the configured modifiers.
@@ -393,7 +489,11 @@ fn tracking() {
     assert_eq!(fixture.hover(1, 0), None);
     fixture.point(&state(0, ModifiersState::CONTROL, false));
     assert!(fixture.hover(1, 0).is_some());
-    fixture.click(1, 0, ModifiersState::CONTROL);
+    // Then `Ctrl` with a click is only ambiguous if a click opens the menu.
+    assert!(!fixture.click(1, 0, ModifiersState::CONTROL).is_empty());
+    assert!(!fixture.layer.visible());
+    fixture.layer.config.menu_button = MenuButton::Left;
+    assert!(fixture.click(1, 0, ModifiersState::CONTROL).is_empty());
     assert!(fixture.layer.visible());
 
     let mut config = UiConfig::default();
@@ -413,6 +513,11 @@ fn configuration() {
     assert_eq!(config.mods.0, ModifiersState::CONTROL | ModifiersState::SHIFT);
     assert_eq!(config.editor.as_deref(), Some("hx"));
     assert!(config.hover_card);
+    assert_eq!(config.menu_button, MenuButton::Right);
+    let config: Links = toml::from_str("menu_button = \"Left\"").unwrap();
+    assert_eq!(config.menu_button, MenuButton::Left);
+    let config: Links = toml::from_str("menu_button = \"right\"").unwrap();
+    assert_eq!(config.menu_button, MenuButton::Right);
     let config: Links = toml::from_str("hover_card = false\nhover_delay = 100").unwrap();
     assert!(!config.hover_card);
     assert_eq!(config.hover_delay(), Duration::from_millis(100));
@@ -481,7 +586,7 @@ fn card() {
     assert!(fixture.point(&PointerState { dragging: true, ..at(1, 1) }));
     assert!(!fixture.layer.visible());
     wait_for_card(&mut fixture, 1, 6);
-    fixture.click(1, 6, ModifiersState::empty());
+    assert!(fixture.right_click(1, 6));
     assert!(fixture.layer.menu.is_some() && fixture.layer.card.is_none());
     assert!(fixture.layer.on_escape(&mut Vec::new()));
     assert!(!update(&mut fixture, 1, 6) && fixture.layer.wake_after().is_none());

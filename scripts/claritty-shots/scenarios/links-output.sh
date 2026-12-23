@@ -31,12 +31,12 @@ hover 31 6
 shot classifier                        # 07
 hover 90 7
 shot wrapped                           # 08
-click_link 2 8
+open_menu 2 8
 shot wrapped-menu                      # 09
 key Escape
 hover 12 9
 shot hyperlink-file                    # 10
-click_link 12 9
+open_menu 12 9
 shot hyperlink-file-menu               # 11
 key Escape
 # An OSC 8 link to a web page stays with Alacritty, even if its text is a directory.

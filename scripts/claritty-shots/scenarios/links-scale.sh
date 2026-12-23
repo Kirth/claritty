@@ -14,7 +14,7 @@ fi
 LS='ls -lgo --time-style=long-iso'
 run_in_term "$LS"
 find_output docs "$LS"
-click_link $((COL + 1)) "$ROW"
+open_menu $((COL + 1)) "$ROW"
 shot directory
 key Escape
 hover $((COL + 1)) "$ROW"

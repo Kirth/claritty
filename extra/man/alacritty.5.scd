@@ -801,10 +801,12 @@ only recognised if it has the shell integration as well.
 The output of _ls_ is understood in particular: names in it are looked for in the
 directory that was listed, also if an alias like _ll_ stands for it.
 
-Clicking a link opens a menu. Clicking it with _Control_ held does the first
-thing in that menu: _cd_ to a directory, open a file, or edit it at the line
-given in the output. Programs are never opened that way, their default is to be
-edited. Commands are only put at the prompt, press _Enter_ to run them.
+The right mouse button opens the menu of a link. A double click, or a click with
+_Control_ held, does the first thing in that menu: _cd_ to a directory, open a
+file, or edit it at the line given in the output. On any other text the buttons
+do what they always do, and so does a single click. Programs are never opened
+that way, their default is to be edited. Commands are only put at the prompt,
+press _Enter_ to run them.
 
 URLs and other _hints_ take precedence. If an application captures the mouse,
 hold _Shift_ to use links.
@@ -818,10 +820,17 @@ hold _Shift_ to use links.
 *mods* = _"<string>"_
 
 	Modifiers which have to be held for paths to become links, see
-	_keyboard.bindings_ for the available values. If this includes _Control_,
-	clicking always opens the menu.
+	_keyboard.bindings_ for the available values.
 
 	Default: _"None"_
+
+*menu_button* = _"Right"_ | _"Left"_
+
+	Mouse button that opens the menu of a link. With _"Left"_ a single click does.
+	Then double clicks and the right button select text on links as well, and if
+	_mods_ includes _Control_, clicking always opens the menu.
+
+	Default: _"Right"_
 
 *editor* = _"<string>"_
 

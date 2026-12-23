@@ -1,9 +1,9 @@
 # Command helpers
 
 Paths in the output of commands are links: they are underlined below the pointer, a card shows
-details once it rests there, and clicking opens a menu. Helpers are what finds those paths. A helper
-knows how to read what one command prints. All other output is read by the default helper, which looks
-for anything that could be a path.
+details once it rests there, and the right mouse button opens a menu. Helpers are what finds those
+paths. A helper knows how to read what one command prints. All other output is read by the default
+helper, which looks for anything that could be a path.
 
     $ ls src docs
     docs:
@@ -27,6 +27,22 @@ block, parses its command (with the alias the shell reported, see
 [shell integration](shell-integration.md)), and picks the first helper that matches. The default
 helper is used for text outside of blocks, on the alternate screen and in prompts, for commands no
 helper matches, and for everything if `links.helpers` is `false`.
+
+## Mouse buttons
+
+| On a link | `menu_button = "Right"` (default) | `menu_button = "Left"` |
+|-----------|-----------------------------------|------------------------|
+| Right click | opens the menu, a selection stays | extends the selection |
+| Double click | does what is first in the menu | selects the word |
+| Click | clears the selection | opens the menu |
+| *Control* and click | does what is first in the menu | the same |
+| Triple click | selects the line | the same |
+
+If what is first in the menu needs a prompt and there is none, the menu opens instead. On text that
+is no link the terminal handles every click. That includes text which is not known to be a link
+*yet*, because the file system did not answer before the click: nothing waits for it. While text is
+being selected there are no links, until the pointer moves after the button was released. An
+application that captures the mouse gets all of these clicks unless *Shift* is held.
 
 ## Adding a helper
 
@@ -88,8 +104,8 @@ helpers, and have to stay that way:
 1. **Nothing is offered until it was found to exist.** A helper only makes proposals.
 2. **Nothing is executed.** Actions put text at the prompt, where it can be read before pressing
    Return, with paths in single quotes. The one exception hands a file to the desktop's default
-   application. For executables and launchers that is never what a click with *Control* does, it has
-   to be picked from the menu.
+   application. For executables and launchers that is never what a double click or a click with
+   *Control* does, it has to be picked from the menu.
 3. **Paths that could mislead are dropped**, like those with control characters or characters that
    change the direction of text.
 4. **Output of other machines has no local paths.** That is output of blocks from another host, and of

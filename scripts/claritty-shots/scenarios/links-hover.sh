@@ -30,5 +30,5 @@ run_in_term 'cd /'
 find_output README.md "$LS"
 hover $((COL + 2)) "$ROW"
 shot after-cd                          # 05
-click_link $((COL + 2)) "$ROW"
+open_menu $((COL + 2)) "$ROW"
 shot after-cd-menu                     # 06

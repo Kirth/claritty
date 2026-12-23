@@ -13,7 +13,7 @@ shot none                              # 01
 name=$((PROMPT_COLS + 10))
 hover $name 1
 shot link-and-buttons                  # 02
-click_link $name 1
+open_menu $name 1
 shot link-buttons-and-menu             # 03
 differ 02-link-and-buttons 03-link-buttons-and-menu
 key Escape
@@ -22,6 +22,7 @@ key Escape
 hover $((GRID_COLS - 2)) 1
 shot chip                              # 04
 click_link $((GRID_COLS - 2)) 1
+open_menu $((GRID_COLS - 2)) 1
 shot chip-clicked                      # 05
 same 04-chip 05-chip-clicked
 click_link $((GRID_COLS - 33)) 1
@@ -39,6 +40,10 @@ hover 3 0
 shot on-header                         # 09
 same 08-header 09-on-header
 click_link 3 0
+open_menu 3 0
+sleep_ms 450
+double_click_cell 3 0
+sleep_ms 450
 hold ctrl click_link 3 0
 shot header-clicked                    # 10
 same 08-header 10-header-clicked

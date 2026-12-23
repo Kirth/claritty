@@ -8,6 +8,16 @@ use alacritty_config_derive::ConfigDeserialize;
 
 use crate::config::ModsWrapper;
 
+/// Mouse button that opens the menu of a link.
+#[derive(ConfigDeserialize, Serialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuButton {
+    /// Double clicks with the left button do what is first in the menu.
+    #[default]
+    Right,
+    /// With a single click. Double clicks select text.
+    Left,
+}
+
 /// Clickable paths in the output of commands.
 #[derive(ConfigDeserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct Links {
@@ -17,6 +27,9 @@ pub struct Links {
     /// Modifiers that have to be held for paths to become links.
     #[serde(skip_serializing)]
     pub mods: ModsWrapper,
+
+    /// Mouse button that opens the menu.
+    pub menu_button: MenuButton,
 
     /// Editor command, or a template with `{path}`, `{line}` and `{column}`.
     pub editor: Option<String>,
@@ -43,6 +56,7 @@ impl Default for Links {
         Self {
             enabled: true,
             mods: Default::default(),
+            menu_button: Default::default(),
             editor: None,
             helpers: true,
             hover_card: true,

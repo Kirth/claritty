@@ -26,7 +26,7 @@ hover $((COL + 10)) "$ROW"
 shot quoted                            # 04
 differ 01-none 04-quoted
 find_screen docs "$LS"
-click_link $((COL + 1)) "$ROW"
+open_menu $((COL + 1)) "$ROW"
 shot directory-menu                    # 05
 key Escape
 hover 90 20

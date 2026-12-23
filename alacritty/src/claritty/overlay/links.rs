@@ -1,8 +1,13 @@
 //! Clickable output: names of files and directories printed by commands are links.
 //!
 //! The text under the pointer is read as a path relative to the directory of the command that
-//! printed it. If that exists it is shown as a link; clicking it opens a menu, and `Ctrl` with a
-//! click does the first thing in that menu right away.
+//! printed it. If that exists it is shown as a link. The right mouse button opens its menu, a
+//! double click or `Ctrl` with a click does the first thing in that menu right away. A single
+//! click is left to the terminal, unless the [configuration](config::MenuButton) says that it is
+//! the one to open the menu.
+//!
+//! Only a link that is already shown reacts. If the file system did not answer before the click,
+//! the terminal does with it what it does with any other text. The event loop never waits.
 //!
 //! There are three parts to it:
 //!
@@ -55,7 +60,7 @@ mod reader;
 mod resolve;
 mod row;
 
-pub use config::Links;
+pub use config::{Links, MenuButton};
 
 use card::Card;
 use command::Editor;
@@ -146,7 +151,7 @@ impl LinksLayer {
     /// Whether there can be a link under the pointer.
     fn is_tracking(&self) -> bool {
         self.config.enabled
-            && !self.selecting
+            && !(self.selecting && self.pointer.dragging)
             && self.pointer.modifiers.contains(self.config.mods.0)
             && (!self.pointer.mouse_mode || self.pointer.modifiers.shift_key())
     }
@@ -287,7 +292,10 @@ impl LinksLayer {
 
     /// When the card of the link under the pointer has to show.
     fn card_due(&self) -> Option<Instant> {
-        let possible = self.config.hover_card && self.menu.is_none() && !self.pointer.dragging;
+        let possible = self.config.hover_card
+            && self.menu.is_none()
+            && !self.selecting
+            && !self.pointer.dragging;
         self.hover.as_ref().filter(|_| possible)?;
         Some(self.arrived? + self.config.hover_delay())
     }
@@ -318,6 +326,34 @@ impl LinksLayer {
         self.hover = None;
         self.menu = None;
         self.dismiss_card();
+    }
+
+    /// Do what comes first in the menu of a link. Show the menu if that is not possible now.
+    fn activate(&mut self, link: Link, actions: &mut Vec<OverlayAction>) {
+        let default = MenuItem::for_target(&link.target, link.position, true)[0];
+        let possible = MenuItem::for_target(&link.target, link.position, self.at_prompt);
+        if possible.contains(&default) {
+            self.dismiss_card();
+            actions.push(default.action(&link.target, link.position, &self.editor));
+        } else {
+            self.open_menu(link);
+        }
+    }
+
+    /// The link a mouse press or click is on, if it is not for the application in the terminal.
+    fn link_at(&self, press: &GridPress) -> Option<Link> {
+        let reported = press.mouse_mode && !press.modifiers.shift_key();
+        let link = self.hover.as_ref().filter(|_| !reported && !press.covered)?;
+        link.visible.contains(&press.cell).then(|| link.clone())
+    }
+
+    /// Whether a click does something right away instead of being the first of two, or opening the
+    /// menu.
+    fn is_direct(&self, press: &GridPress) -> bool {
+        // If `Ctrl` is needed to see links at all it does not say which one is meant.
+        let ambiguous =
+            self.config.menu_button == MenuButton::Left && self.config.mods.0.control_key();
+        press.modifiers.control_key() && !ambiguous
     }
 
     fn open_menu(&mut self, link: Link) {
@@ -400,10 +436,21 @@ impl OverlayLayer for LinksLayer {
         was_tracking != is_tracking || is_tracking && (pointer.cursor_hidden || (moved && !on_link))
     }
 
-    fn on_grid_press(&mut self, _press: &GridPress, _actions: &mut Vec<OverlayAction>) -> bool {
+    fn on_grid_press(&mut self, press: &GridPress, actions: &mut Vec<OverlayAction>) -> bool {
         self.menu = None;
         self.dismiss_card();
-        false
+        if self.config.menu_button != MenuButton::Right {
+            return false;
+        }
+
+        let Some(link) = self.link_at(press) else { return false };
+        match (press.button, press.clicks) {
+            (MouseButton::Right, _) => self.open_menu(link),
+            // With `Ctrl` the first click did it already.
+            (MouseButton::Left, 2) if !self.is_direct(press) => self.activate(link, actions),
+            _ => return false,
+        }
+        true
     }
 
     fn on_terminal_input(&mut self) -> bool {
@@ -411,20 +458,13 @@ impl OverlayLayer for LinksLayer {
     }
 
     fn on_grid_click(&mut self, click: &GridPress, actions: &mut Vec<OverlayAction>) -> bool {
-        let link = self.hover.as_ref().filter(|link| link.visible.contains(&click.cell));
-        let Some(link) = link.filter(|_| click.button == MouseButton::Left).cloned() else {
-            return false;
-        };
-
-        // The default action, if it is possible now. If `Ctrl` is needed to see links at all it
-        // cannot mean that as well.
-        let direct = click.modifiers.control_key() && !self.config.mods.0.control_key();
-        let default = MenuItem::for_target(&link.target, link.position, true)[0];
-        let possible = MenuItem::for_target(&link.target, link.position, self.at_prompt);
-        if direct && possible.contains(&default) {
-            actions.push(default.action(&link.target, link.position, &self.editor));
-        } else {
+        let Some(link) = self.link_at(click) else { return false };
+        if self.is_direct(click) {
+            self.activate(link, actions);
+        } else if self.config.menu_button == MenuButton::Left {
             self.open_menu(link);
+        } else {
+            return false;
         }
         true
     }

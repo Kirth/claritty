@@ -83,6 +83,8 @@ Cells are 0-based `COL LINE`; line 0 is the top line of the window.
 | `key COMBO...` | press key combinations in xdotool/keysym syntax: `Return`, `Escape`, `ctrl+shift+Up`, `shift+Page_Up`, `ctrl+c`, `F1`; several are pressed in order |
 | `mouse_move_cell COL LINE` | move the pointer to the centre of a cell |
 | `click_cell COL LINE [BUTTON]` | move there and click; 1 left (default), 2 middle, 3 right |
+| `right_click_cell COL LINE` | the same with the right button |
+| `double_click_cell COL LINE` | move there and click twice; leave 400ms to the click before |
 | `drag_cells C1 L1 C2 L2 [BUTTON]` | press at one cell, move to the other, release |
 | `mouse_down [BUTTON]` / `mouse_up [BUTTON]` | press or release at the current position |
 | `scroll N` | N wheel notches at the pointer, positive scrolls up into history (move the pointer over the window first) |
