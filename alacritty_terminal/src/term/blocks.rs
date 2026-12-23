@@ -599,6 +599,55 @@ impl<T> Term<T> {
         Some(text)
     }
 
+    /// Whether nothing was typed yet at the prompt that is showing.
+    ///
+    /// `None` when there is no way to tell: no prompt is showing, the shell did not mark where
+    /// the input starts, or there is text behind a cursor that sits at that start. A right prompt
+    /// (`RPROMPT` in zsh) is recognised by its position and does not count as input.
+    ///
+    /// The cost is bounded by the size of the screen.
+    pub fn prompt_input_is_empty(&self) -> Option<bool> {
+        /// Fewest blank cells in front of a right prompt, and most behind it.
+        const RIGHT_PROMPT_GAP: usize = 8;
+        const RIGHT_PROMPT_INDENT: usize = 1;
+
+        let active = self.blocks.active.as_ref()?;
+        if self.mode.contains(TermMode::ALT_SCREEN)
+            || self.blocks.active_state() != Some(BlockState::Prompt)
+        {
+            return None;
+        }
+
+        let grid = &self.grid;
+        let (rows, column) = active.input_start?;
+        let start = Point::new(prompt_line(grid, active.id, self.screen_lines())? + rows, column);
+        let mut cursor = grid.cursor.point;
+        if grid.cursor.input_needs_wrap {
+            cursor = Point::new(cursor.line + 1, Column(0));
+        }
+        if cursor != start {
+            return Some(false);
+        }
+
+        // The cursor may have been moved back to the start of the input.
+        for line in (start.line.0..=grid.bottommost_line().0).map(Line) {
+            let row = &grid[line];
+            let first = if line == start.line { start.column.0 } else { 0 };
+            let is_text = |column: &usize| row[Column(*column)].c != ' ';
+            let Some(text_start) = (first..grid.columns()).find(is_text) else { continue };
+            let text_end = (first..grid.columns()).rfind(is_text).unwrap_or(text_start);
+
+            let is_right_prompt = line == start.line
+                && text_start - first >= RIGHT_PROMPT_GAP
+                && text_end + RIGHT_PROMPT_INDENT >= grid.last_column().0
+                && !row[grid.last_column()].flags.contains(Flags::WRAPLINE);
+            if !is_right_prompt {
+                return None;
+            }
+        }
+        Some(true)
+    }
+
     /// The primary grid, which is where blocks live.
     pub(super) fn primary_grid(&self) -> &Grid<Cell> {
         if self.mode.contains(TermMode::ALT_SCREEN) { &self.inactive_grid } else { &self.grid }
@@ -1284,6 +1333,75 @@ mod tests {
         assert_eq!(h.term.block_lines(BlockId(0)).unwrap().output, None);
         assert_eq!(h.term.block_lines(BlockId(0)).unwrap().end, Line(3));
         assert_eq!(h.term.block_output_text(BlockId(0)).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn prompt_input_empty() {
+        let mut h = Harness::new(20, 5);
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+        h.feed(&numbers(10));
+        h.feed(&format!("{A}first line\r\n$ "));
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+        h.feed(B);
+        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
+
+        // A single space counts, and so does what is left after moving the cursor back.
+        h.feed(" ");
+        assert_eq!(h.term.prompt_input_is_empty(), Some(false));
+        h.feed("ls");
+        assert_eq!(h.term.prompt_input_is_empty(), Some(false));
+        h.feed("\r\x1b[2C");
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+        h.feed("\x1b[K");
+        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
+
+        // Input wrapping onto more rows, scrolling the prompt up.
+        h.feed("0123456789012345678901234567890123456789");
+        assert_eq!(h.term.prompt_input_is_empty(), Some(false));
+
+        // Not while a command or a full-screen program runs.
+        h.feed(&format!("\r\n{C}"));
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+        h.feed("output\r\n\x1b]133;D;0\x07");
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+        h.prompt();
+        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
+        h.feed("\x1b[?1049h");
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+        h.feed("\x1b[?1049l");
+        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
+
+        h.term.resize(TermSize::new(30, 5));
+        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
+        h.feed("ls");
+        h.term.resize(TermSize::new(12, 5));
+        assert_eq!(h.term.prompt_input_is_empty(), Some(false));
+    }
+
+    #[test]
+    fn prompt_input_empty_with_prompt_filling_the_row() {
+        let mut h = Harness::new(4, 5);
+        h.feed(&format!("{A}abc${B}"));
+        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
+        h.feed("l");
+        assert_eq!(h.term.prompt_input_is_empty(), Some(false));
+    }
+
+    #[test]
+    fn prompt_input_empty_with_right_prompt() {
+        let mut h = Harness::new(20, 5);
+        h.prompt();
+        h.feed("\x1b[16Gmain\x1b[3G");
+        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
+
+        // Indented text that does not reach the right edge, or continues below.
+        h.feed("\x1b[K\x1b[14Gmain\x1b[3G");
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+        h.feed("\x1b[K          01234567890\x1b[1;3H");
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+        // Too close to the cursor to be sure.
+        h.feed("\x1b[J\x1b[8Gmain main ma\x1b[3G");
+        assert_eq!(h.term.prompt_input_is_empty(), None);
     }
 
     #[test]
