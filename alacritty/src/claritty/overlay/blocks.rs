@@ -28,13 +28,13 @@ use serde::Serialize;
 
 use alacritty_config_derive::ConfigDeserialize;
 use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::{Dimensions, Row, Scroll};
+use alacritty_terminal::grid::{Dimensions, Row, RowMark, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point};
 use alacritty_terminal::term::blocks::{Block, VisibleBlock};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
-use claritty_core::{BlockId, BlockState};
+use claritty_core::{BlockId, BlockState, RowKind};
 
 use crate::claritty::overlay::{
     FrameInfo, GridPress, OverlayAction, OverlayLayer, PointerState, Theme,
@@ -673,7 +673,11 @@ fn shows_header<T>(term: &Term<T>, visible: &VisibleBlock, status: Status) -> bo
 
     // The output is in view from its start, wherever the command went. This is how it looks after
     // a program cleared the screen. Also, there must be a way to scroll the first row into view.
-    if visible.output.is_some() || top <= term.topmost_line() {
+    //
+    // The marks also tell where the output of a command that printed nothing would start.
+    let starts_output =
+        |(_, mark): (Line, RowMark)| mark.block == visible.id && mark.kind == RowKind::Output;
+    if top <= term.topmost_line() || term.row_marks(top, visible.last + 1).any(starts_output) {
         return false;
     }
 
@@ -1236,6 +1240,16 @@ mod tests {
         assert_eq!(header(&term).as_deref(), Some("a"));
         // Only "3" is left, which the header would cover.
         term.scroll_display(Scroll::Bottom);
+        assert_eq!(header(&term), None);
+    }
+
+    #[test]
+    fn header_does_not_cover_the_command_of_a_silent_block() {
+        // Rows: "$ : 456789", "0123456789", "0123", then the next prompt.
+        let text = command(": 45678901234567890123", "", 0) + PROMPT + "\r\n1\r\n2";
+        let term = term(10, 5, &text);
+        assert_eq!(term.history_size(), 1);
+        assert_eq!((view(&term).blocks[0].first, view(&term).blocks[0].last), (0, 1));
         assert_eq!(header(&term), None);
     }
 
