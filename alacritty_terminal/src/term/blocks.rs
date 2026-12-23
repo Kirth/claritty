@@ -877,7 +877,11 @@ impl<T: EventListener> Term<T> {
         let Some(id) = self.blocks.active.as_ref().map(|active| active.id) else { return };
 
         let command = command.or_else(|| self.read_back_command(id));
-        let command = command.map(|command| truncate(command.trim(), MAX_COMMAND_BYTES));
+        // Leading spaces stay: they are how a command is kept out of the history.
+        let command = command.map(|command| {
+            let command = command.trim_start_matches(['\n', '\r']).trim_end();
+            truncate(command, MAX_COMMAND_BYTES)
+        });
         let command = command.filter(|command| !command.is_empty());
 
         self.mark_cursor(id, RowKind::Output);
@@ -1251,6 +1255,19 @@ mod tests {
         h.feed("\x1b]133;D;0\x07");
         assert_eq!(h.last_record().command, "ls  -la");
         assert_eq!(h.last_record().output, CapturedOutput::default());
+    }
+
+    #[test]
+    fn leading_space_of_command_is_kept() {
+        let mut h = Harness::new(20, 10);
+        h.prompt();
+        h.feed(&format!(" ls  \r\n{C}"));
+        h.feed("\x1b]133;D;0\x07");
+        assert_eq!(h.last_record().command, " ls");
+
+        h.prompt();
+        h.feed("\r\n\x1b]133;C;cmdline_url=%20make%20\x07\x1b]133;D;0\x07");
+        assert_eq!(h.last_record().command, " make");
     }
 
     #[test]
