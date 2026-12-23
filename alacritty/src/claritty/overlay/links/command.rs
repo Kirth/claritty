@@ -8,7 +8,7 @@ use std::path::Path;
 
 use log::warn;
 
-use crate::claritty::overlay::links::token::Position;
+use crate::claritty::overlay::links::entity::Position;
 
 /// Quote text as one word for POSIX shells and fish.
 ///

@@ -7,8 +7,8 @@ use egui::{
 };
 
 use crate::claritty::overlay::links::command::{Editor, quote};
+use crate::claritty::overlay::links::entity::Position;
 use crate::claritty::overlay::links::resolve::{EntryCount, Kind, Target};
-use crate::claritty::overlay::links::token::Position;
 use crate::claritty::overlay::{FrameInfo, OverlayAction};
 
 /// Program opening files and directories with whatever the desktop has set up for them.

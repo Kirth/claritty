@@ -1,37 +1,23 @@
-//! Finding path-like tokens in terminal text.
+//! The default helper: finds path-like tokens in any text.
 //!
 //! Whether something is a path is decided by the file system, so this only proposes readings of
-//! the text under the pointer, the most specific (longest) one first.
+//! the text under the pointer, the most specific (longest) one first. That makes it different
+//! from helpers which know the output of their command: there is no list of items on a line, only
+//! alternatives for one place.
 
 use std::ops::Range;
+
+use super::Item;
+use crate::claritty::overlay::links::entity::{Entity, Expect, Position};
 
 /// Most readings of one piece of text; each may cost a file system access.
 const MAX_CANDIDATES: usize = 24;
 
-/// Longest path considered, in characters.
-const MAX_PATH_CHARS: usize = 4096;
-
 /// Punctuation around the pointer considered on each side of it.
 const NEAREST: usize = 3;
 
-/// A place in a file, counted from 1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Position {
-    pub line: u32,
-    pub column: Option<u32>,
-}
-
-/// One way to read the text under the pointer as a path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Candidate {
-    pub path: String,
-    pub position: Option<Position>,
-    /// Characters of the text that make up the link, including the position.
-    pub range: Range<usize>,
-}
-
 /// Paths the character at `index` may be a part of, best first.
-pub fn candidates(text: &[char], index: usize) -> Vec<Candidate> {
+pub fn candidates(text: &[char], index: usize) -> Vec<Item> {
     let mut found = Vec::new();
     if index >= text.len() {
         return found;
@@ -40,32 +26,18 @@ pub fn candidates(text: &[char], index: usize) -> Vec<Candidate> {
     quoted(text, index, &mut found);
     word(text, index, &mut found);
 
-    let mut unique: Vec<Candidate> = Vec::new();
-    for candidate in found {
-        if is_plausible(&candidate.path) && !unique.contains(&candidate) {
-            unique.push(candidate);
+    let mut unique: Vec<Item> = Vec::new();
+    for item in found {
+        if item.entity.is_plausible() && !unique.contains(&item) {
+            unique.push(item);
         }
     }
     unique.truncate(MAX_CANDIDATES);
     unique
 }
 
-/// Whether a path is worth looking up.
-pub fn is_plausible(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= MAX_PATH_CHARS
-        && !path.chars().any(is_deceptive)
-        // These exist, but in output they are nearly always punctuation.
-        && !matches!(path, "." | "/" | "~")
-        // Comments, URLs without their scheme, and network shares on Windows.
-        && !path.starts_with("//")
-        && !path.starts_with("\\\\")
-}
-
-/// Characters that do not show as what they are: controls and bidirectional formatting.
-fn is_deceptive(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+fn item(path: String, position: Option<Position>, range: Range<usize>) -> Item {
+    Item { range, entity: Entity::Path { path, position, expect: Expect::Existing } }
 }
 
 /// The closing quote for an opening one.
@@ -79,7 +51,7 @@ fn closing_quote(c: char) -> Option<char> {
 }
 
 /// Read the quoted text around `index`, which may contain spaces.
-fn quoted(text: &[char], index: usize, found: &mut Vec<Candidate>) {
+fn quoted(text: &[char], index: usize, found: &mut Vec<Item>) {
     let alphanumeric = |i: usize| text.get(i).is_some_and(|c| c.is_alphanumeric());
 
     let mut open = 0;
@@ -117,15 +89,15 @@ fn quoted(text: &[char], index: usize, found: &mut Vec<Candidate>) {
             && raw.contains('\\')
             && let Some(path) = unescape_c(&raw)
         {
-            found.push(Candidate { path, position, range: range.clone() });
+            found.push(item(path, position, range.clone()));
         }
-        found.push(Candidate { path: raw, position, range: range.clone() });
+        found.push(item(raw, position, range.clone()));
         for at in (1..content.len()).rev() {
             if let Some((position, end)) = position_at(content, at)
                 && end == content.len()
             {
                 let path = content[..at].iter().collect();
-                found.push(Candidate { path, position: Some(position), range: range.clone() });
+                found.push(item(path, Some(position), range.clone()));
             }
         }
         return;
@@ -133,7 +105,7 @@ fn quoted(text: &[char], index: usize, found: &mut Vec<Candidate>) {
 }
 
 /// Read the word around `index`, and its parts between punctuation.
-fn word(text: &[char], index: usize, found: &mut Vec<Candidate>) {
+fn word(text: &[char], index: usize, found: &mut Vec<Item>) {
     // Whitespace separates words unless it is escaped.
     let separates = |i: usize| {
         let backslashes = text[..i].iter().rev().take_while(|c| **c == '\\').count();
@@ -193,9 +165,9 @@ fn word(text: &[char], index: usize, found: &mut Vec<Candidate>) {
         let range = start..link_end;
         if raw.contains('\\') {
             let path = unescape_shell(&raw);
-            found.push(Candidate { path, position, range: range.clone() });
+            found.push(item(path, position, range.clone()));
         }
-        found.push(Candidate { path: raw, position, range });
+        found.push(item(raw, position, range));
     }
 }
 
@@ -319,9 +291,11 @@ mod tests {
     fn find(text: &str, pointer: &str, files: &[&str]) -> Option<(String, u32, u32, String)> {
         let text: Vec<char> = text.chars().collect();
         let index = pointer.chars().position(|c| c == '^').unwrap();
-        candidates(&text, index).into_iter().find(|c| files.contains(&c.path.as_str())).map(|c| {
-            let (line, column) = c.position.map_or((0, 0), |p| (p.line, p.column.unwrap_or(0)));
-            (c.path, line, column, text[c.range].iter().collect())
+        candidates(&text, index).into_iter().find_map(|Item { range, entity }| {
+            let Entity::Path { path, position, .. } = entity;
+            let (line, column) = position.map_or((0, 0), |p| (p.line, p.column.unwrap_or(0)));
+            let link = text[range].iter().collect();
+            files.contains(&path.as_str()).then_some((path, line, column, link))
         })
     }
 
@@ -403,13 +377,6 @@ mod tests {
 
     #[test]
     fn rejects_implausible() {
-        for path in ["", ".", "/", "~", "//host/x", "\\\\host\\x", "a\nb", "a\x1b[0m", "a\u{202e}b"]
-        {
-            assert!(!is_plausible(path), "{path:?}");
-        }
-        for path in ["..", "a", "/a", "-rf", "$(reboot)", "a b"] {
-            assert!(is_plausible(path), "{path:?}");
-        }
         assert_eq!(find(r#""a\nb""#, "  ^", &["a\nb"]), None);
         assert_eq!(find(r#""a\012b""#, "  ^", &["a\nb"]), None);
     }

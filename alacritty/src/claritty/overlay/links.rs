@@ -4,10 +4,13 @@
 //! printed it. If that exists it is shown as a link; clicking it opens a menu, and `Ctrl` with a
 //! click does the first thing in that menu right away.
 //!
-//! - [`token`] proposes paths for the text under the pointer,
-//! - [`resolve`] checks them against the file system in other threads,
-//! - [`command`] writes the command lines put at the prompt,
-//! - [`menu`] draws the menu.
+//! There are three parts to it:
+//!
+//! - **[Helpers](helpers)** read text: they propose what the text under the pointer may stand for.
+//! - **[Entities](entity)** are what they find. [`resolve`] checks them against the file system in
+//!   other threads, [`command`] writes the command lines put at the prompt. All safety rules are
+//!   here.
+//! - **Presentation** is this layer, and [`menu`] which draws the menu.
 //!
 //! Only paths on this machine can be checked, so output of shells on other hosts has no links.
 //! Those are recognised by the host they report, if they have the shell integration. If not, all
@@ -35,18 +38,20 @@ use crate::event::EventProxy;
 
 mod command;
 mod config;
+mod entity;
+mod helpers;
 mod menu;
 mod resolve;
 mod row;
-mod token;
 
 pub use config::Links;
 
 use command::Editor;
-use menu::{Header, Item};
+use entity::{Entity, Expect, Position};
+use helpers::{Item, generic};
+use menu::{Header, Item as MenuItem};
 use resolve::{Kind, Query, Resolver, Target};
 use row::Row;
-use token::{Candidate, Position};
 
 pub struct LinksLayer {
     config: Links,
@@ -134,10 +139,10 @@ impl LinksLayer {
         }
 
         let mut base = None;
-        let candidates = match terminal.grid()[point].hyperlink() {
+        let readings = match terminal.grid()[point].hyperlink() {
             // Of the links an application made, only those to files here are ours.
             Some(hyperlink) => {
-                vec![hyperlink_path(terminal, &row, index, &hyperlink, self.local_host.as_deref())?]
+                vec![hyperlink_item(terminal, &row, index, &hyperlink, self.local_host.as_deref())?]
             },
             None if frame.terminal_hint => return None,
             None => {
@@ -153,16 +158,20 @@ impl LinksLayer {
                     return None;
                 }
                 base = directory.cloned();
-                token::candidates(&row.text, index)
+                generic::candidates(&row.text, index)
             },
         };
-        if candidates.is_empty() {
+        if readings.is_empty() {
             return None;
         }
 
-        let paths = candidates.iter().map(|candidate| candidate.path.clone()).collect();
-        let (found, target) = self.resolver.find(&Query { base, paths })??;
-        let Candidate { position, range, .. } = candidates.into_iter().nth(found)?;
+        let paths = readings
+            .iter()
+            .map(|Item { entity: Entity::Path { path, expect, .. }, .. }| (path.clone(), *expect));
+        let query = Query { base, paths: paths.collect() };
+        let (found, target) = self.resolver.find(&query)??;
+        let Item { range, entity: Entity::Path { position, .. } } =
+            readings.into_iter().nth(found)?;
         // A directory has no lines.
         let position = position.filter(|_| matches!(target.kind, Kind::File { .. }));
 
@@ -233,7 +242,7 @@ impl OverlayLayer for LinksLayer {
 
         let entries = self.resolver.entries(target.path.as_ref());
         let header = Header::new(target, *position, entries, self.home.as_deref());
-        let items: Vec<_> = Item::for_target(target, *position, self.at_prompt)
+        let items: Vec<_> = MenuItem::for_target(target, *position, self.at_prompt)
             .into_iter()
             .map(|item| (item, item.label(target, *position)))
             .collect();
@@ -297,8 +306,8 @@ impl OverlayLayer for LinksLayer {
         // The default action, if it is possible now. If `Ctrl` is needed to see links at all it
         // cannot mean that as well.
         let direct = click.modifiers.control_key() && !self.config.mods.0.control_key();
-        let default = Item::for_target(&link.target, link.position, true)[0];
-        let possible = Item::for_target(&link.target, link.position, self.at_prompt);
+        let default = MenuItem::for_target(&link.target, link.position, true)[0];
+        let possible = MenuItem::for_target(&link.target, link.position, self.at_prompt);
         if direct && possible.contains(&default) {
             actions.push(default.action(&link.target, link.position, &self.editor));
         } else {
@@ -346,17 +355,18 @@ fn visible_cells(frame: &FrameInfo, cells: &RangeInclusive<Point>) -> Option<Cel
     Some(frame.grid_to_viewport(start)?..=frame.grid_to_viewport(end)?)
 }
 
-/// Path of an `OSC 8` hyperlink to a file on this machine.
-fn hyperlink_path<T>(
+/// An `OSC 8` hyperlink to a file on this machine.
+fn hyperlink_item<T>(
     terminal: &Term<T>,
     row: &Row,
     index: usize,
     hyperlink: &Hyperlink,
     local_host: Option<&str>,
-) -> Option<Candidate> {
+) -> Option<Item> {
     let target = parse_working_directory(&[OSC_WORKING_DIRECTORY, hyperlink.uri().as_bytes()])?;
     let path = target.path.into_os_string().into_string().ok()?;
-    if !is_local(target.host.as_deref(), local_host) || !token::is_plausible(&path) {
+    let entity = Entity::Path { path, position: None, expect: Expect::Existing };
+    if !is_local(target.host.as_deref(), local_host) || !entity.is_plausible() {
         return None;
     }
 
@@ -366,7 +376,7 @@ fn hyperlink_path<T>(
     };
     let start = (0..index).rev().take_while(linked).last().unwrap_or(index);
     let end = (index..row.text.len()).take_while(linked).last().unwrap_or(index);
-    Some(Candidate { path, position: None, range: start..end + 1 })
+    Some(Item { range: start..end + 1, entity })
 }
 
 /// Whether a host reported by a shell is this machine. Shells differ in reporting the domain.

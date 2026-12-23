@@ -16,6 +16,7 @@ use log::warn;
 use parking_lot::{Condvar, Mutex};
 
 use crate::claritty::overlay::OverlayWaker;
+use crate::claritty::overlay::links::entity::Expect;
 
 /// How long an answer is used before it is checked again.
 const LIFETIME: Duration = Duration::from_secs(3);
@@ -37,7 +38,7 @@ const MAX_ENTRIES: usize = 1000;
 pub struct Query {
     /// Directory relative paths start from, without one they are skipped.
     pub base: Option<PathBuf>,
-    pub paths: Vec<String>,
+    pub paths: Vec<(String, Expect)>,
 }
 
 /// An existing path.
@@ -238,7 +239,7 @@ impl State {
 
 /// Find the first path that exists.
 fn find(query: &Query, home: Option<&Path>) -> Answer {
-    query.paths.iter().enumerate().find_map(|(index, path)| {
+    query.paths.iter().enumerate().find_map(|(index, (path, _))| {
         let path = absolute(path, query.base.as_deref(), home)?;
         let metadata = fs::metadata(&path).ok()?;
         let path = simplify(path, &metadata).into_os_string().into_string().ok()?;
@@ -324,7 +325,10 @@ mod tests {
     use super::*;
 
     fn query(base: Option<&Path>, paths: &[&str]) -> Query {
-        Query { base: base.map(Into::into), paths: paths.iter().map(|p| p.to_string()).collect() }
+        Query {
+            base: base.map(Into::into),
+            paths: paths.iter().map(|p| (p.to_string(), Expect::Existing)).collect(),
+        }
     }
 
     fn tree() -> tempfile::TempDir {

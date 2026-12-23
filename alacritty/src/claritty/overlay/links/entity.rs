@@ -1,0 +1,85 @@
+//! What helpers recognise in the output, and the rules that make it safe to act on.
+//!
+//! Output is untrusted: anything can print anything, and files can have any name. So whatever a
+//! helper claims to have found goes through the same steps, and helpers cannot skip them:
+//!
+//! 1. Text that could show as something other than what it is, or that cannot be a sensible
+//!    path, is [rejected](Entity::is_plausible).
+//! 2. Nothing is underlined or offered before [`resolve`](super::resolve) found that it exists.
+//! 3. Actions only put text at the prompt, as a fixed template with the path
+//!    [quoted](super::command::quote). They never run anything.
+//! 4. Output of shells on other machines has no local entities. The layer does not even ask
+//!    helpers about it.
+
+/// Longest path considered, in bytes.
+const MAX_PATH_BYTES: usize = 4096;
+
+/// Something in the output that can be acted on, as a helper read it. It may not exist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entity {
+    /// A file or directory.
+    Path {
+        /// Absolute, starting with `~/`, or relative to the directory of the command.
+        path: String,
+        /// Place in the file, if the output names one.
+        position: Option<Position>,
+        /// What has to be there for this to be the right reading.
+        expect: Expect,
+    },
+}
+
+/// A place in a file, counted from 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub line: u32,
+    pub column: Option<u32>,
+}
+
+/// What a path has to lead to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Expect {
+    /// Anything that exists.
+    Existing,
+}
+
+impl Entity {
+    /// Whether it is worth looking up.
+    pub fn is_plausible(&self) -> bool {
+        match self {
+            Self::Path { path, .. } => is_plausible_path(path),
+        }
+    }
+}
+
+fn is_plausible_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_PATH_BYTES
+        && !path.chars().any(is_deceptive)
+        // These exist, but in output they are nearly always punctuation.
+        && !matches!(path, "." | "/" | "~")
+        // Comments, URLs without their scheme, and network shares on Windows.
+        && !path.starts_with("//")
+        && !path.starts_with("\\\\")
+}
+
+/// Characters that do not show as what they are: controls and bidirectional formatting.
+pub fn is_deceptive(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_implausible() {
+        for path in ["", ".", "/", "~", "//host/x", "\\\\host\\x", "a\nb", "a\x1b[0m", "a\u{202e}b"]
+        {
+            assert!(!is_plausible_path(path), "{path:?}");
+        }
+        for path in ["..", "a", "/a", "-rf", "$(reboot)", "a b"] {
+            assert!(is_plausible_path(path), "{path:?}");
+        }
+    }
+}
