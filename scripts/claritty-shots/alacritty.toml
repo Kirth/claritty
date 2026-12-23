@@ -1,0 +1,69 @@
+# Fixed configuration for the headless screenshot harness.
+#
+# Everything that influences pixels is pinned here so that two runs give the
+# same frames. The harness adds a few runtime values with `-o` (shell rc file,
+# renderer, scenario options); see `run`.
+
+[general]
+live_config_reload = false
+
+[env]
+TERM = "xterm-256color"
+
+[window]
+dimensions = { columns = 100, lines = 30 }
+padding = { x = 8, y = 6 }
+dynamic_padding = false
+decorations = "None"
+resize_increments = false
+class = { instance = "claritty-shots", general = "claritty-shots" }
+title = "claritty-shots"
+dynamic_title = false
+
+[scrolling]
+history = 10000
+multiplier = 3
+
+[font]
+# DejaVu Sans Mono from Nix, the only font fontconfig can see (`run` generates its config).
+normal = { family = "DejaVu Sans Mono", style = "Book" }
+bold = { family = "DejaVu Sans Mono", style = "Bold" }
+italic = { family = "DejaVu Sans Mono", style = "Oblique" }
+bold_italic = { family = "DejaVu Sans Mono", style = "Bold Oblique" }
+size = 11.0
+
+[cursor]
+style = { shape = "Block", blinking = "Never" }
+unfocused_hollow = true
+
+[mouse]
+hide_when_typing = false
+
+[bell]
+duration = 0
+
+# Alacritty's default palette, spelled out so a change of defaults in the fork
+# does not silently change every screenshot.
+[colors.primary]
+background = "#181818"
+foreground = "#d8d8d8"
+
+[colors.normal]
+black = "#181818"
+red = "#ac4242"
+green = "#90a959"
+yellow = "#f4bf75"
+blue = "#6a9fb5"
+magenta = "#aa759f"
+cyan = "#75b5aa"
+white = "#d8d8d8"
+
+[colors.bright]
+black = "#6b6b6b"
+red = "#c55555"
+green = "#aac474"
+yellow = "#feca88"
+blue = "#82b8c8"
+magenta = "#c28cb8"
+cyan = "#93d3c3"
+white = "#f8f8f8"

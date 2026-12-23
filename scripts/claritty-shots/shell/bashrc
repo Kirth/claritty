@@ -1,0 +1,17 @@
+# Shell inside the screenshot terminal: a fixed prompt and nothing personal.
+# The harness starts bash with `--noprofile --rcfile` pointing here.
+
+HISTFILE=
+HISTCONTROL=ignoreboth
+unset MAILCHECK PROMPT_DIRTRIM
+
+# Every prompt bumps a counter the harness waits on (see `run_in_term`).
+__claritty_shots_prompt() {
+  echo prompt >> "$CLARITTY_SHOTS_STATE/prompts"
+}
+PROMPT_COMMAND=__claritty_shots_prompt
+PS1='\[\e[1;32m\]demo@claritty\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+PS2='> '
+
+alias ls='ls --color=auto'
+alias ll='ls -l --color=auto'

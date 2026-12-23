@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# Headless screenshot harness for Claritty/Alacritty. See README.md.
+#
+#   run [options] [scenario...]       all scenarios when none are named
+#
+#   --bin PATH         Alacritty binary (default: target/release/alacritty,
+#                      else target/debug/alacritty)
+#   --backend NAME     x11 (default), wayland, or all
+#   --renderer NAME    debug.renderer: glsl3, gles2, gles2pure (default: Alacritty's choice)
+#   --out DIR          output directory (default: target/claritty-shots)
+#   --list             list scenarios and exit
+#
+# Shots go to <out>/<scenario>/<nn>-<name>.png; for a non-default backend or
+# an explicit renderer the directory is <scenario>@<backend>[-<renderer>].
+# Next to them: alacritty.log, harness.log, and server.log of the display.
+set -uo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+
+bin= backends=x11 renderer= out=$REPO/target/claritty-shots scenarios=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --bin) bin=$2; shift 2 ;;
+    --backend) backends=$2; shift 2 ;;
+    --renderer) renderer=$2; shift 2 ;;
+    --out) out=$2; shift 2 ;;
+    --list) for f in "$HERE"/scenarios/*.sh; do basename "$f" .sh; done; exit 0 ;;
+    -h|--help) sed -n '2,/^set -/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    -*) echo "run: unknown option $1" >&2; exit 2 ;;
+    *) scenarios+=("${1%.sh}"); shift ;;
+  esac
+done
+[ "$backends" = all ] && backends="x11 wayland"
+
+if [ -z "$bin" ]; then
+  for b in "$REPO/target/release/alacritty" "$REPO/target/debug/alacritty"; do
+    [ -x "$b" ] && { bin=$b; break; }
+  done
+fi
+[ -n "$bin" ] && [ -x "$bin" ] || { echo "run: no Alacritty binary; build first or pass --bin" >&2; exit 2; }
+bin=$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")
+
+if [ ${#scenarios[@]} -eq 0 ]; then
+  for f in "$HERE"/scenarios/*.sh; do scenarios+=("$(basename "$f" .sh)"); done
+fi
+for s in "${scenarios[@]}"; do
+  [ -f "$HERE/scenarios/$s.sh" ] || { echo "run: no scenario $HERE/scenarios/$s.sh" >&2; exit 2; }
+done
+
+# Software GL from the Mesa the dev shell / claritty-remote points at.
+if [ -z "${LIBGL_DRIVERS_PATH:-}" ]; then
+  echo "run: LIBGL_DRIVERS_PATH is not set; run through claritty-remote (it exports Mesa's paths)" >&2
+  exit 2
+fi
+mesa=${LIBGL_DRIVERS_PATH%/lib/dri}
+export GBM_BACKENDS_PATH=$mesa/lib/gbm
+export LD_LIBRARY_PATH=$mesa/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export LIBGL_ALWAYS_SOFTWARE=1
+
+# Fonts: only the Nix-provided DejaVu, nothing from the host.
+: "${CLARITTY_SHOTS_FONT_DIR:?not set; is the flake dev shell active?}"
+
+# Alacritty runs in its own directory, so every path must be absolute.
+mkdir -p "$out" && out=$(cd "$out" && pwd) || exit 2
+trap 'exit 130' INT TERM
+
+# One scenario on one backend, in a subshell so its traps and state stay local.
+run_one() (
+  SCENARIO=$1 BACKEND=$2
+  label=$SCENARIO
+  [ "$BACKEND" = x11 ] && [ -z "$renderer" ] || label+="@$BACKEND${renderer:+-$renderer}"
+  OUT_DIR=$out/$label
+  STATE=$out/.state/$label
+  rm -rf "$OUT_DIR" "$STATE"
+  mkdir -p "$OUT_DIR" "$STATE/home" "$STATE/cache"
+  # Socket paths must stay short (sun_path), so the runtime dir lives in /tmp.
+  RUNTIME_DIR=$(mktemp -d /tmp/claritty-shots.XXXXXX)
+  START_NS=$(date +%s%N) SHOT_NO=0 PROMPTS_SEEN=0
+
+  . "$HERE/lib.sh"
+  . "$HERE/$BACKEND.sh"
+
+  exec 2> >(tee "$OUT_DIR/harness.log" >&2)
+
+  cleanup() {
+    local status=$?
+    if [ "$status" -ne 0 ] && [ -n "${CELL_W:-}" ] && be_capture "$STATE/failure.ppm" 2>/dev/null; then
+      magick "$STATE/failure.ppm" "$OUT_DIR/failure.png" \
+        && echo "---- last frame saved to $OUT_DIR/failure.png" >&2
+    fi
+    [ -z "${ALACRITTY_PID:-}" ] || kill "$ALACRITTY_PID" 2>/dev/null
+    be_stop
+    [ -z "${ALACRITTY_PID:-}" ] || wait "$ALACRITTY_PID" 2>/dev/null
+    cp "$STATE/alacritty.log" "$OUT_DIR/alacritty.log" 2>/dev/null
+    cp "$STATE/server.log" "$OUT_DIR/server.log" 2>/dev/null
+    rm -rf "$RUNTIME_DIR"
+    if [ "$status" -ne 0 ]; then
+      echo "---- Alacritty log ($OUT_DIR/alacritty.log), last 40 lines:" >&2
+      tail -n 40 "$STATE/alacritty.log" >&2 2>/dev/null
+      echo "---- display server log, last 15 lines:" >&2
+      tail -n 15 "$STATE/server.log" >&2 2>/dev/null
+    fi
+    exit "$status"
+  }
+  trap cleanup EXIT
+  trap 'exit 130' INT TERM
+
+  # A private home with a fixed demo directory (fixed names and times).
+  HOME_DIR=$STATE/home
+  demo=$HOME_DIR/demo
+  mkdir -p "$demo"/{src,docs,target} "$demo/src/bin"
+  printf '# Demo\n\nSee https://example.com/claritty for details.\n' > "$demo/README.md"
+  printf '[package]\nname = "demo"\nversion = "0.1.0"\n' > "$demo/Cargo.toml"
+  printf 'fn main() {\n    println!("hello");\n}\n' > "$demo/src/main.rs"
+  printf '#!/bin/sh\necho building\n' > "$demo/build.sh"
+  chmod 755 "$demo/build.sh"
+  printf 'notes\n' > "$demo/docs/notes.txt"
+  ln -s README.md "$demo/LINK.md"
+  head -c 123456 /dev/zero > "$demo/target/blob.bin"
+  find "$demo" -exec touch -h -d '2026-01-02 03:04:05' {} +
+
+  # Fonts: a private fontconfig that only sees the pinned font directory.
+  cat > "$STATE/fonts.conf" <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>$CLARITTY_SHOTS_FONT_DIR</dir>
+  <cachedir>$STATE/cache/fontconfig</cachedir>
+  <config></config>
+</fontconfig>
+EOF
+
+  export XDG_RUNTIME_DIR=$RUNTIME_DIR
+  be_start
+
+  # Grid and padding the cell maths uses; scenarios can override the grid with
+  # a `#@size COLSxLINES` line.
+  GRID_COLS=100 GRID_LINES=30 PAD_X=8 PAD_Y=6
+  size=$(sed -n 's/^#@size *//p' "$HERE/scenarios/$SCENARIO.sh" | head -n1)
+  if [ -n "$size" ]; then GRID_COLS=${size%x*} GRID_LINES=${size#*x}; fi
+  opts=(
+    -o "window.dimensions.columns=$GRID_COLS" -o "window.dimensions.lines=$GRID_LINES"
+    -o "terminal.shell={ program = \"bash\", args = [\"--noprofile\", \"--rcfile\", \"$HERE/shell/bashrc\", \"-i\"] }"
+  )
+  [ -z "$renderer" ] || opts+=(-o "debug.renderer=\"$renderer\"")
+  # Extra config per scenario: `#@option key=value` lines.
+  while IFS= read -r o; do opts+=(-o "$o"); done < <(sed -n 's/^#@option *//p' "$HERE/scenarios/$SCENARIO.sh")
+
+  log "scenario $SCENARIO on $BACKEND${renderer:+ ($renderer)}, binary $bin"
+  # A clean environment: only what Alacritty needs to reach the display and
+  # Mesa, plus a fixed locale and the private home. --ref-test makes Alacritty
+  # record all PTY output to ./alacritty.recording (cwd), which wait_for_text
+  # reads; it has no other effect until exit.
+  (
+    cd "$STATE" || exit 1
+    exec env -i \
+      PATH="$PATH" HOME="$HOME_DIR" USER=demo LOGNAME=demo SHELL=bash \
+      LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC \
+      XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" \
+      XDG_CACHE_HOME="$STATE/cache" \
+      FONTCONFIG_FILE="$STATE/fonts.conf" \
+      LD_LIBRARY_PATH="$LD_LIBRARY_PATH" LIBGL_DRIVERS_PATH="$LIBGL_DRIVERS_PATH" \
+      __EGL_VENDOR_LIBRARY_DIRS="${__EGL_VENDOR_LIBRARY_DIRS:-}" \
+      GBM_BACKENDS_PATH="$GBM_BACKENDS_PATH" LIBGL_ALWAYS_SOFTWARE=1 \
+      CLARITTY_SHOTS_STATE="$STATE" RUST_BACKTRACE=1 \
+      $(be_env) \
+      "$bin" --ref-test --config-file "$HERE/alacritty.toml" \
+      --working-directory "$demo" -v "${opts[@]}"
+  ) >"$STATE/alacritty.log" 2>&1 &
+  ALACRITTY_PID=$!
+
+  be_wait_window
+  update_geometry
+  log "window ${WIN_W}x${WIN_H}+${WIN_X}+${WIN_Y}, cell ${CELL_W}x${CELL_H}"
+  wait_for_prompt 1
+
+  . "$HERE/scenarios/$SCENARIO.sh"
+
+  [ "$SHOT_NO" -gt 0 ] || fail "scenario took no shots"
+  log "done: $SHOT_NO shots in $OUT_DIR"
+)
+
+failed=()
+t0=$(date +%s)
+for backend in $backends; do
+  [ -f "$HERE/$backend.sh" ] || { echo "run: unknown backend $backend" >&2; exit 2; }
+  for s in "${scenarios[@]}"; do
+    echo "== $s ($backend${renderer:+, $renderer})" >&2
+    run_one "$s" "$backend" || failed+=("$s@$backend")
+  done
+done
+echo "== $(( $(date +%s) - t0 ))s, output in $out" >&2
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "== FAILED: ${failed[*]}" >&2
+  exit 1
+fi
+echo "== all passed" >&2
