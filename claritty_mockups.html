@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claritty mockups</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: a numbered column of terminal windows, each with a narrow notes rail beside it.
+   The page chrome follows the viewer's theme; the terminal windows keep one fixed dark palette. */
+:root {
+  --page: #eceff3;
+  --surface: #ffffff;
+  --ink: #18202d;
+  --muted: #5a6577;
+  --rule: #d3d9e2;
+  --accent: #0f7f86;
+  --font-display: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+
+  /* Terminal palette: fixed in both themes. */
+  --t-bg: #141a24;
+  --t-raised: #1c2431;
+  --t-line: #2a3444;
+  --t-fg: #c8d0dc;
+  --t-dim: #6f7b8e;
+  --t-accent: #56c7c2;
+  --t-ok: #86c47e;
+  --t-err: #e8716f;
+  --t-warn: #e3b25a;
+  --t-link: #7fb0f0;
+  --t-dir: #8fb8f5;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0c1016;
+    --surface: #131922;
+    --ink: #e2e7ee;
+    --muted: #8f9aab;
+    --rule: #252e3c;
+    --accent: #56c7c2;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0c1016;
+  --surface: #131922;
+  --ink: #e2e7ee;
+  --muted: #8f9aab;
+  --rule: #252e3c;
+  --accent: #56c7c2;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.5;
+}
+.wrap { max-width: 1240px; margin: 0 auto; padding: 40px 24px 80px; display: flex; flex-direction: column; gap: 56px; }
+
+header.top { display: flex; flex-direction: column; gap: 12px; max-width: 68ch; }
+header.top h1 { font-family: var(--font-display); font-size: 2.1rem; line-height: 1.15; font-weight: 700; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+header.top p { margin: 0; color: var(--muted); }
+nav.toc { display: flex; flex-wrap: wrap; gap: 8px; }
+nav.toc a {
+  font-size: 0.875rem; font-weight: 500; color: var(--ink); text-decoration: none;
+  padding: 5px 11px; border: 1px solid var(--rule); border-radius: 999px; background: var(--surface);
+}
+nav.toc a:hover { border-color: var(--accent); color: var(--accent); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+section.mock { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 20px 32px; align-items: start; }
+section.mock > .head { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 4px; max-width: 68ch; }
+.num { font-family: var(--font-mono); font-size: 0.8rem; color: var(--accent); font-weight: 500; }
+section.mock h2 { font-family: var(--font-display); font-size: 1.4rem; line-height: 1.2; font-weight: 600; margin: 0; text-wrap: balance; }
+section.mock .head p { margin: 0; color: var(--muted); }
+
+aside.notes { display: flex; flex-direction: column; gap: 18px; font-size: 0.9rem; }
+aside.notes h3 { font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 0 0 6px; }
+aside.notes ul { margin: 0; padding-left: 1.1em; display: flex; flex-direction: column; gap: 6px; }
+.deps { display: flex; flex-wrap: wrap; gap: 6px; }
+.deps span { font-family: var(--font-mono); font-size: 0.75rem; padding: 3px 8px; border-radius: 4px; border: 1px solid var(--rule); background: var(--surface); }
+
+/* ---------- terminal window ---------- */
+.term {
+  background: var(--t-bg); color: var(--t-fg); border-radius: 10px; overflow: hidden; min-width: 0;
+  border: 1px solid var(--t-line); box-shadow: 0 14px 34px -18px rgba(10, 16, 26, 0.55);
+  font-family: var(--font-mono); font-size: 13px; line-height: 1.6; font-variant-numeric: tabular-nums;
+}
+.term.prod { border-color: var(--t-err); }
+.tbar { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--t-raised); border-bottom: 1px solid var(--t-line); color: var(--t-dim); font-size: 12px; }
+.tbar .dots { display: flex; gap: 6px; }
+.tbar .dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--t-line); display: block; }
+.tbar .ttl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tbody { padding: 12px 0; overflow-x: auto; }
+.ln { white-space: pre; padding: 0 16px; min-height: 1.6em; }
+.dim { color: var(--t-dim); }
+.ok { color: var(--t-ok); }
+.err { color: var(--t-err); }
+.warn { color: var(--t-warn); }
+.acc { color: var(--t-accent); }
+.dir { color: var(--t-dir); font-weight: 500; }
+.b { font-weight: 700; }
+.lnk { color: var(--t-link); text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; cursor: pointer; }
+.lnk:hover, .lnk.hot { text-decoration-style: solid; background: rgba(127, 176, 240, 0.14); border-radius: 2px; }
+.cursor { display: inline-block; width: 0.6em; height: 1.15em; background: var(--t-fg); vertical-align: text-bottom; }
+
+.chip { display: inline-flex; align-items: center; gap: 5px; padding: 0 7px; border-radius: 4px; background: var(--t-raised); border: 1px solid var(--t-line); color: var(--t-dim); font-size: 11.5px; line-height: 1.7; white-space: nowrap; }
+.chip.on { color: var(--t-accent); border-color: var(--t-accent); }
+.chip.bad { color: var(--t-err); border-color: var(--t-err); }
+.chip.good { color: var(--t-ok); }
+.kbd { display: inline-block; padding: 0 5px; border-radius: 3px; border: 1px solid var(--t-line); background: var(--t-bg); color: var(--t-dim); font-size: 11px; line-height: 1.6; }
+
+/* command blocks */
+.blk { border-left: 3px solid var(--t-line); margin: 0 0 10px 10px; }
+.blk.s-ok { border-left-color: var(--t-ok); }
+.blk.s-err { border-left-color: var(--t-err); background: rgba(232, 113, 111, 0.05); }
+.blk.s-run { border-left-color: var(--t-accent); }
+.blk:last-child { margin-bottom: 0; }
+.bh { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 3px 14px 3px 12px; }
+.bh .cmd { flex: 1 1 auto; white-space: pre; font-weight: 500; color: #e6ebf2; }
+.bh .meta { display: flex; gap: 6px; align-items: center; margin-left: auto; }
+.blk .ln { padding-left: 12px; }
+.acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 12px 4px; }
+.tbtn {
+  font: inherit; font-size: 11.5px; color: var(--t-fg); background: var(--t-raised); border: 1px solid var(--t-line);
+  border-radius: 4px; padding: 1px 9px; cursor: pointer;
+}
+.tbtn:hover { border-color: var(--t-accent); color: var(--t-accent); }
+.tbtn.pri { background: var(--t-accent); border-color: var(--t-accent); color: #0d1a1c; font-weight: 700; }
+.fold { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; font: inherit; color: var(--t-dim); background: none; border: 0; padding: 0 12px; cursor: pointer; white-space: pre; }
+.fold:hover { color: var(--t-accent); }
+.fold .tw { display: inline-block; transition: transform 0.12s; }
+.fold[aria-expanded="true"] .tw { transform: rotate(90deg); }
+.sticky { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 5px 14px; background: var(--t-raised); border-bottom: 1px solid var(--t-line); font-size: 12px; }
+.sticky .cmd { color: #e6ebf2; white-space: pre; }
+.sticky .meta { margin-left: auto; display: flex; gap: 6px; }
+
+/* popup menu */
+.anchor { position: relative; display: inline-block; }
+.pop {
+  position: absolute; left: 100%; top: -0.5em; margin-left: 14px; z-index: 2; width: 270px; white-space: normal;
+  background: var(--t-raised); border: 1px solid var(--t-accent); border-radius: 6px; padding: 6px; font-weight: 400;
+  box-shadow: 0 10px 24px -8px rgba(0, 0, 0, 0.6); color: var(--t-fg);
+}
+.pop .ph { padding: 2px 8px 6px; color: var(--t-dim); font-size: 11.5px; border-bottom: 1px solid var(--t-line); margin-bottom: 4px; overflow-wrap: anywhere; }
+.pop .pi { display: flex; justify-content: space-between; gap: 10px; padding: 2px 8px; border-radius: 4px; }
+.pop .pi.sel { background: rgba(86, 199, 194, 0.16); color: var(--t-accent); }
+.tip { display: inline-block; margin-left: 12px; padding: 0 8px; border-radius: 4px; background: var(--t-raised); border: 1px solid var(--t-line); color: var(--t-dim); font-size: 11.5px; }
+
+/* history palette */
+.veil { opacity: 0.3; }
+.palette { margin: 6px 16px 8px; border: 1px solid var(--t-accent); border-radius: 8px; background: var(--t-raised); box-shadow: 0 16px 30px -12px rgba(0, 0, 0, 0.7); min-width: 560px; }
+.pq { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--t-line); font-size: 14px; }
+.pq .q { color: #e6ebf2; white-space: pre; }
+.pf { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--t-line); }
+.prow { display: grid; grid-template-columns: 14px minmax(0, 1fr) 190px 96px 58px; gap: 10px; align-items: center; padding: 3px 12px; white-space: nowrap; }
+.prow > * { overflow: hidden; text-overflow: ellipsis; }
+.prow.sel { background: rgba(86, 199, 194, 0.14); }
+.prow .r { text-align: right; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--t-ok); }
+.dot.x { background: var(--t-err); }
+.pprev { border-top: 1px solid var(--t-line); padding: 8px 0; background: var(--t-bg); }
+.pfoot { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 7px 12px; border-top: 1px solid var(--t-line); color: var(--t-dim); font-size: 11.5px; border-radius: 0 0 8px 8px; }
+
+/* inspector split */
+.split { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+.split > .tbody { border-right: 1px solid var(--t-line); }
+.insp { padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 14px; background: var(--t-raised); min-width: 0; }
+.insp h4 { margin: 0 0 5px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--t-dim); }
+.kv { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 1px 10px; }
+.kv dt { color: var(--t-dim); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.chg { display: flex; flex-direction: column; gap: 2px; }
+.chg div { overflow-wrap: anywhere; }
+.ai { border: 1px solid var(--t-line); border-left: 3px solid var(--t-accent); border-radius: 4px; padding: 8px 10px; background: var(--t-bg); font-family: var(--font-body); font-size: 13px; line-height: 1.5; }
+.ai code { font-family: var(--font-mono); font-size: 12px; color: var(--t-accent); }
+.ai .src { display: block; margin-top: 6px; color: var(--t-dim); font-size: 11.5px; font-family: var(--font-mono); }
+
+/* production host */
+.banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 14px; background: rgba(232, 113, 111, 0.16); border-bottom: 1px solid var(--t-err); color: #f3b3b1; font-size: 12px; }
+.banner .hop { color: var(--t-fg); white-space: nowrap; }
+.banner .rec { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.banner .rec i { width: 8px; height: 8px; border-radius: 50%; background: var(--t-err); display: block; }
+.guard { margin: 6px 16px 4px; border: 1px solid var(--t-warn); border-radius: 6px; padding: 8px 12px; background: rgba(227, 178, 90, 0.08); font-family: var(--font-body); font-size: 13px; display: flex; flex-direction: column; gap: 8px; }
+.guard .gt { color: var(--t-warn); font-weight: 600; }
+.guard .ga { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-family: var(--font-mono); }
+
+footer { color: var(--muted); font-size: 0.875rem; border-top: 1px solid var(--rule); padding-top: 16px; max-width: 68ch; }
+
+@media (max-width: 980px) {
+  section.mock { grid-template-columns: minmax(0, 1fr); }
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .split > .tbody { border-right: 0; border-bottom: 1px solid var(--t-line); }
+}
+@media (max-width: 480px) {
+  .wrap { padding: 24px 16px 56px; gap: 44px; }
+  header.top h1 { font-size: 1.7rem; }
+}
+@media (prefers-reduced-motion: reduce) { .fold .tw { transition: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <h1>Claritty mockups</h1>
+  <p>Five screens for a terminal that knows where one command ends and the next begins. Everything is drawn in the cell grid plus thin overlays, so it stays close to what Alacritty's renderer can do today. Commands, paths and timings are illustrative.</p>
+  <nav class="toc" aria-label="Mockups">
+    <a href="#blocks">1 Command blocks</a>
+    <a href="#clickable">2 Clickable output</a>
+    <a href="#history">3 History search</a>
+    <a href="#inspector">4 Failure inspector</a>
+    <a href="#prod">5 Production guard</a>
+  </nav>
+</header>
+
+<!-- 1 ------------------------------------------------------------------ -->
+<section class="mock" id="blocks">
+  <div class="head">
+    <span class="num">01</span>
+    <h2>Command blocks</h2>
+    <p>Each command and its output form one block. The left stripe shows the exit status, the right edge shows duration, and long output folds to a single line.</p>
+  </div>
+
+  <div class="term">
+    <div class="tbar"><span class="dots"><i></i><i></i><i></i></span><span class="ttl">~/Computer/alacritty — zsh</span><span>3 blocks · 1 failed</span></div>
+    <div class="sticky">
+      <span class="dim">pinned</span>
+      <span class="cmd">cargo test -p alacritty_terminal</span>
+      <span class="meta"><span class="chip bad">exit 101</span><span class="chip">6.4s</span></span>
+    </div>
+    <div class="tbody">
+
+      <div class="blk s-ok">
+        <div class="bh">
+          <span class="chip">~/Computer/alacritty</span><span class="chip on">master</span>
+          <span class="cmd">git pull --rebase</span>
+          <span class="meta"><span class="chip good">ok</span><span class="chip">1.2s</span></span>
+        </div>
+        <div class="ln">Already up to date.</div>
+      </div>
+
+      <div class="blk s-ok">
+        <div class="bh">
+          <span class="chip">~/Computer/alacritty</span><span class="chip on">master</span>
+          <span class="cmd">cargo build --release</span>
+          <span class="meta"><span class="chip good">ok</span><span class="chip">48.3s</span></span>
+        </div>
+        <button class="fold" type="button" aria-expanded="false" aria-controls="fold-build"><span class="tw">▸</span><span>212 lines folded</span></button>
+        <div id="fold-build" hidden>
+          <div class="ln dim">   Compiling vte v0.15.0</div>
+          <div class="ln dim">   Compiling alacritty_config v0.2.4-dev</div>
+          <div class="ln dim">   Compiling alacritty_terminal v0.26.1-dev</div>
+          <div class="ln dim">   Compiling alacritty v0.18.0-dev</div>
+          <div class="ln dim">   … 207 more lines</div>
+        </div>
+        <div class="ln"><span class="ok b">    Finished</span> `release` profile [optimized + debuginfo] target(s) in 48.21s</div>
+      </div>
+
+      <div class="blk s-err">
+        <div class="bh">
+          <span class="chip">~/Computer/alacritty</span><span class="chip on">master</span>
+          <span class="cmd">cargo test -p alacritty_terminal</span>
+          <span class="meta"><span class="chip bad">exit 101</span><span class="chip">6.4s</span></span>
+        </div>
+        <div class="ln">running 142 tests</div>
+        <div class="ln">test grid::tests::scroll_up ... <span class="ok">ok</span></div>
+        <div class="ln">test term::tests::clear_above_keeps_cursor_cell ... <span class="err b">FAILED</span></div>
+        <div class="ln dim">… 139 passing tests hidden</div>
+        <div class="ln"> </div>
+        <div class="ln">thread 'term::tests::clear_above_keeps_cursor_cell' panicked at <span class="lnk">alacritty_terminal/src/term/mod.rs:1834:9</span>:</div>
+        <div class="ln">assertion `left == right` failed</div>
+        <div class="ln">  left: 3</div>
+        <div class="ln"> right: 2</div>
+        <div class="ln"> </div>
+        <div class="ln">test result: <span class="err b">FAILED</span>. 141 passed; 1 failed; finished in 5.91s</div>
+        <div class="acts">
+          <button class="tbtn" type="button">Copy output</button>
+          <button class="tbtn" type="button">Re-run</button>
+          <button class="tbtn" type="button">Pin header</button>
+          <button class="tbtn pri" type="button">Inspect failure</button>
+        </div>
+      </div>
+
+      <div class="blk s-run">
+        <div class="bh">
+          <span class="chip">~/Computer/alacritty</span><span class="chip on">master</span>
+          <span class="cmd"><span class="cursor"></span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <aside class="notes">
+    <div>
+      <h3>What to look at</h3>
+      <ul>
+        <li>The stripe and exit chip make a failure findable while scrolling fast.</li>
+        <li>The pinned header keeps the command visible when its output is longer than the screen.</li>
+        <li>Passing test lines collapse so the failure sits next to its summary. Click the fold on the build block to try it.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Keys</h3>
+      <ul>
+        <li><span class="deps"><span>Ctrl+Shift+↑/↓</span></span> jump between prompts</li>
+        <li><span class="deps"><span>Ctrl+Shift+O</span></span> copy last output</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Depends on</h3>
+      <div class="deps"><span>OSC 133</span><span>OSC 7</span><span>block model</span><span>row marks</span></div>
+    </div>
+  </aside>
+</section>
+
+<!-- 2 ------------------------------------------------------------------ -->
+<section class="mock" id="clickable">
+  <div class="head">
+    <span class="num">02</span>
+    <h2>Clickable output</h2>
+    <p>Because the terminal knows which command produced a block and which directory it ran in, names in the output resolve to real paths. A click opens a short menu; Ctrl+click takes the default action.</p>
+  </div>
+
+  <div class="term">
+    <div class="tbar"><span class="dots"><i></i><i></i><i></i></span><span class="ttl">~/Computer/alacritty — zsh</span><span>links on</span></div>
+    <div class="tbody">
+      <div class="blk s-ok">
+        <div class="bh">
+          <span class="chip">~/Computer/alacritty</span><span class="chip on">master</span>
+          <span class="cmd">ls -l</span>
+          <span class="meta"><span class="chip good">ok</span><span class="chip">4ms</span></span>
+        </div>
+        <div class="ln"><span class="dim">drwxr-xr-x  4.0K Dec 21 14:02</span>  <span class="dir lnk">alacritty/</span></div>
+        <div class="ln"><span class="dim">drwxr-xr-x  4.0K Nov 30 09:17</span>  <span class="dir lnk">alacritty_config/</span></div>
+        <div class="ln"><span class="dim">drwxr-xr-x  4.0K Dec 22 18:40</span>  <span class="anchor"><span class="dir lnk hot">alacritty_terminal/</span><span class="pop" role="menu" aria-label="Actions for alacritty_terminal">
+            <span class="ph" style="display:block">~/Computer/alacritty/alacritty_terminal<br>directory · 4 entries · modified yesterday</span>
+            <span class="pi sel" role="menuitem">cd here <span class="kbd">Enter</span></span>
+            <span class="pi" role="menuitem">List contents <span class="kbd">L</span></span>
+            <span class="pi" role="menuitem">Open in editor <span class="kbd">E</span></span>
+            <span class="pi" role="menuitem">Copy absolute path <span class="kbd">C</span></span>
+            <span class="pi" role="menuitem">Insert path at prompt <span class="kbd">I</span></span>
+          </span></span></div>
+        <div class="ln"><span class="dim">drwxr-xr-x  4.0K Oct 12 11:05</span>  <span class="dir lnk">docs/</span></div>
+        <div class="ln"><span class="dim">drwxr-xr-x  4.0K Oct 12 11:05</span>  <span class="dir lnk">extra/</span></div>
+        <div class="ln"><span class="dim">-rw-r--r--   78K Dec 21 14:02</span>  <span class="lnk">Cargo.lock</span></div>
+        <div class="ln"><span class="dim">-rw-r--r--   557 Dec 02 10:31</span>  <span class="lnk">Cargo.toml</span></div>
+        <div class="ln"><span class="dim">-rw-r--r--   61K Dec 22 18:40</span>  <span class="lnk">CHANGELOG.md</span></div>
+      </div>
+
+      <div class="blk s-ok">
+        <div class="bh">
+          <span class="chip">~/Computer/alacritty</span><span class="chip on">master</span>
+          <span class="cmd">git status --short</span>
+          <span class="meta"><span class="chip good">ok</span><span class="chip">11ms</span></span>
+        </div>
+        <div class="ln"><span class="warn"> M</span> <span class="lnk">alacritty_terminal/src/term/mod.rs</span><span class="tip">click: diff · Ctrl+click: open</span></div>
+        <div class="ln"><span class="warn"> M</span> <span class="lnk">alacritty/src/display/hint.rs</span></div>
+        <div class="ln"><span class="err">??</span> <span class="lnk">claritty_mockups.html</span></div>
+      </div>
+
+      <div class="blk s-err">
+        <div class="bh">
+          <span class="chip">~/Computer/alacritty</span><span class="chip on">master</span>
+          <span class="cmd">cargo check</span>
+          <span class="meta"><span class="chip bad">exit 101</span><span class="chip">2.8s</span></span>
+        </div>
+        <div class="ln"><span class="err b">error[E0308]</span><span class="b">: mismatched types</span></div>
+        <div class="ln">   <span class="acc">--&gt;</span> <span class="lnk">alacritty/src/display/hint.rs:212:27</span><span class="tip">opens the editor at line 212, column 27</span></div>
+        <div class="ln">    <span class="acc">|</span></div>
+        <div class="ln"><span class="acc">212 |</span>         let cwd: PathBuf = block.cwd();</div>
+        <div class="ln">    <span class="acc">|</span>                  <span class="acc">-------</span>   <span class="err">^^^^^^^^^^^ expected `PathBuf`, found `Option&lt;PathBuf&gt;`</span></div>
+      </div>
+    </div>
+  </div>
+
+  <aside class="notes">
+    <div>
+      <h3>What to look at</h3>
+      <ul>
+        <li>Relative names resolve against the directory the command ran in, not the current one, so old output stays correct after a <code>cd</code>.</li>
+        <li>The menu is per kind of thing: directories offer <code>cd</code>, changed files offer a diff, <code>file:line</code> opens at the line.</li>
+        <li>Links are dotted until hovered, so plain output still reads as plain output.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Safety</h3>
+      <ul>
+        <li>A click never runs anything by itself; <code>cd</code> and friends are typed at the prompt for you to confirm.</li>
+        <li>Paths are checked with a stat before they become links.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Depends on</h3>
+      <div class="deps"><span>hint system</span><span>cwd per block</span><span>per-command parsers</span><span>popup overlay</span></div>
+    </div>
+  </aside>
+</section>
+
+<!-- 3 ------------------------------------------------------------------ -->
+<section class="mock" id="history">
+  <div class="head">
+    <span class="num">03</span>
+    <h2>History search</h2>
+    <p>Every command is stored with where it ran, how it ended and what it printed. The palette filters on those fields and previews the recorded output before you re-run anything.</p>
+  </div>
+
+  <div class="term">
+    <div class="tbar"><span class="dots"><i></i><i></i><i></i></span><span class="ttl">~/Computer/alacritty — zsh</span><span>history · 18,402 commands</span></div>
+    <div class="tbody">
+      <div class="ln veil"><span class="dim">~/Computer/alacritty master $</span> cargo build --release</div>
+      <div class="ln veil"><span class="ok b">    Finished</span> `release` profile [optimized + debuginfo] target(s) in 48.21s</div>
+
+      <div class="palette" role="dialog" aria-label="History search">
+        <div class="pq"><span class="acc">⌕</span><span class="q">cargo test<span class="cursor"></span></span></div>
+        <div class="pf">
+          <span class="chip on">dir: ~/Computer/alacritty</span>
+          <span class="chip bad">exit: failed</span>
+          <span class="chip">host: any</span>
+          <span class="chip">branch: any</span>
+          <span class="chip">last 7 days</span>
+        </div>
+        <div class="prow sel"><span class="dot x"></span><span>cargo test -p alacritty_terminal</span><span class="dim">master · 407c3980</span><span class="dim r">2 min ago</span><span class="dim r">6.4s</span></div>
+        <div class="prow"><span class="dot x"></span><span>cargo test -p alacritty_terminal clear_above</span><span class="dim">master · 3eb15387</span><span class="dim r">yesterday</span><span class="dim r">3.1s</span></div>
+        <div class="prow"><span class="dot x"></span><span>cargo test --all-features</span><span class="dim">scroll-region-fix</span><span class="dim r">Mon 16:42</span><span class="dim r">41.0s</span></div>
+        <div class="prow"><span class="dot x"></span><span>cargo test -p alacritty hint::</span><span class="dim">master · 966f93a3</span><span class="dim r">Sat 11:08</span><span class="dim r">9.7s</span></div>
+        <div class="pprev">
+          <div class="ln dim">recorded output · 148 lines · exit 101</div>
+          <div class="ln">test term::tests::clear_above_keeps_cursor_cell ... <span class="err b">FAILED</span></div>
+          <div class="ln">panicked at alacritty_terminal/src/term/mod.rs:1834:9: assertion `left == right` failed</div>
+        </div>
+        <div class="pfoot">
+          <span><span class="kbd">Enter</span> paste at prompt</span>
+          <span><span class="kbd">Ctrl+Enter</span> re-run</span>
+          <span><span class="kbd">Tab</span> full output</span>
+          <span><span class="kbd">Ctrl+D</span> diff with previous run</span>
+          <span><span class="kbd">Esc</span> close</span>
+        </div>
+      </div>
+
+      <div class="ln veil"><span class="dim">~/Computer/alacritty master $</span> </div>
+    </div>
+  </div>
+
+  <aside class="notes">
+    <div>
+      <h3>What to look at</h3>
+      <ul>
+        <li>Filters default to the current directory, which answers “what did I run here last time?” with no typing.</li>
+        <li>The preview shows output as recorded, even when it has long scrolled out of the buffer.</li>
+        <li>Diffing two runs of the same command shows what changed between a pass and a failure.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Open questions</h3>
+      <ul>
+        <li>Output cap per command and retention period.</li>
+        <li>Secret redaction rules, and a prefix or mode that skips recording.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Depends on</h3>
+      <div class="deps"><span>recorder</span><span>SQLite store</span><span>overlay UI</span><span>redaction</span></div>
+    </div>
+  </aside>
+</section>
+
+<!-- 4 ------------------------------------------------------------------ -->
+<section class="mock" id="inspector">
+  <div class="head">
+    <span class="num">04</span>
+    <h2>Failure inspector</h2>
+    <p>Inspecting a failed block opens a side panel with the context a bug report needs: where it ran, what differs from the last passing run, and an explanation grounded in the recorded output.</p>
+  </div>
+
+  <div class="term">
+    <div class="tbar"><span class="dots"><i></i><i></i><i></i></span><span class="ttl">~/Computer/alacritty — zsh</span><span>inspector</span></div>
+    <div class="split">
+      <div class="tbody">
+        <div class="blk s-err">
+          <div class="bh">
+            <span class="chip on">master</span>
+            <span class="cmd">cargo test -p alacritty_terminal</span>
+            <span class="meta"><span class="chip bad">exit 101</span><span class="chip">6.4s</span></span>
+          </div>
+          <div class="ln">running 142 tests</div>
+          <div class="ln">test term::tests::clear_above_keeps_cursor_cell ... <span class="err b">FAILED</span></div>
+          <div class="ln dim">… 141 passing tests hidden</div>
+          <div class="ln"> </div>
+          <div class="ln">panicked at <span class="lnk">alacritty_terminal/src/term/mod.rs:1834:9</span>:</div>
+          <div class="ln">assertion `left == right` failed</div>
+          <div class="ln">  left: 3</div>
+          <div class="ln"> right: 2</div>
+          <div class="ln"> </div>
+          <div class="ln">test result: <span class="err b">FAILED</span>. 141 passed; 1 failed</div>
+        </div>
+        <div class="blk s-run">
+          <div class="bh"><span class="chip on">master</span><span class="cmd"><span class="cursor"></span></span></div>
+        </div>
+      </div>
+
+      <div class="insp">
+        <div>
+          <h4>Run context</h4>
+          <dl class="kv">
+            <dt>directory</dt><dd>~/Computer/alacritty</dd>
+            <dt>git</dt><dd>master @ 407c3980, 2 files modified</dd>
+            <dt>host</dt><dd>workstation (local)</dd>
+            <dt>shell</dt><dd>zsh 5.9</dd>
+            <dt>started</dt><dd>14:31:07, ran 6.4s</dd>
+            <dt>exit</dt><dd class="err">101</dd>
+          </dl>
+        </div>
+        <div>
+          <h4>Changed since last pass (yesterday 16:42)</h4>
+          <div class="chg">
+            <div><span class="warn">~</span> commit 3eb15387 → 407c3980</div>
+            <div><span class="warn">~</span> <span class="lnk">alacritty_terminal/src/term/mod.rs</span> modified, uncommitted</div>
+            <div><span class="ok">+</span> env RUSTFLAGS=-Cdebug-assertions</div>
+            <div class="dim">= toolchain 1.85.0, same Cargo.lock</div>
+          </div>
+        </div>
+        <div>
+          <h4>Explanation</h4>
+          <div class="ai">
+            The test expects 2 rows cleared and got 3. Your uncommitted edit in <code>term/mod.rs</code> touches the same erase-above range that commit 3eb15387 corrected, so the off-by-one is likely back.
+            <span class="src">based on: output, git diff, previous run</span>
+          </div>
+        </div>
+        <div class="acts" style="padding:0">
+          <button class="tbtn pri" type="button">Copy debug bundle</button>
+          <button class="tbtn" type="button">Diff output vs last pass</button>
+          <button class="tbtn" type="button">Show git diff</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <aside class="notes">
+    <div>
+      <h3>What to look at</h3>
+      <ul>
+        <li>“Changed since last pass” is plain bookkeeping, no model needed, and is often the whole answer.</li>
+        <li>The explanation names its sources, so it can be checked.</li>
+        <li>The debug bundle is the command, context and output as one paste for a ticket or a chat.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Also exposed as</h3>
+      <ul>
+        <li>An MCP server, so a coding agent can ask for the last failed command and its output.</li>
+        <li><code>claritty last --failed --json</code> over the IPC socket.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Depends on</h3>
+      <div class="deps"><span>store</span><span>env snapshot</span><span>side panel</span><span>MCP / IPC</span><span>model API</span></div>
+    </div>
+  </aside>
+</section>
+
+<!-- 5 ------------------------------------------------------------------ -->
+<section class="mock" id="prod">
+  <div class="head">
+    <span class="num">05</span>
+    <h2>Production guard</h2>
+    <p>Shell integration on the remote end reports the real host, so the window knows it has left your machine. Hosts tagged as production change the frame and ask twice before risky commands.</p>
+  </div>
+
+  <div class="term prod">
+    <div class="tbar"><span class="dots"><i></i><i></i><i></i></span><span class="ttl">deploy@prod-db-1: /var/lib/postgresql — ssh</span><span class="err">production</span></div>
+    <div class="banner">
+      <span class="b">PRODUCTION</span>
+      <span class="hop">workstation → bastion-ams → prod-db-1</span>
+      <span class="rec"><i></i>session recorded</span>
+    </div>
+    <div class="tbody">
+      <div class="blk s-ok">
+        <div class="bh">
+          <span class="chip bad">prod-db-1</span><span class="chip">/var/lib/postgresql</span>
+          <span class="cmd">systemctl is-active postgresql</span>
+          <span class="meta"><span class="chip good">ok</span><span class="chip">38ms</span></span>
+        </div>
+        <div class="ln">active</div>
+      </div>
+      <div class="blk s-ok">
+        <div class="bh">
+          <span class="chip bad">prod-db-1</span><span class="chip">/var/lib/postgresql</span>
+          <span class="cmd">df -h /var/lib/postgresql</span>
+          <span class="meta"><span class="chip good">ok</span><span class="chip">12ms</span></span>
+        </div>
+        <div class="ln dim">Filesystem      Size  Used Avail Use% Mounted on</div>
+        <div class="ln">/dev/nvme1n1    916G  842G   28G  <span class="warn b">97%</span> /var/lib/postgresql</div>
+      </div>
+      <div class="blk s-run">
+        <div class="bh">
+          <span class="chip bad">prod-db-1</span><span class="chip">/var/lib/postgresql</span>
+          <span class="cmd">sudo systemctl restart postgresql<span class="cursor"></span></span>
+          <span class="meta"><span class="chip">held</span></span>
+        </div>
+        <div class="guard">
+          <span class="gt">This restarts a service on a production host.</span>
+          <span>Last run here: 14 Nov, by you, took 41s. 212 clients are connected now.</span>
+          <span class="ga"><span><span class="kbd">Enter</span> run it</span><span><span class="kbd">Esc</span> cancel</span><span class="dim">rule: systemctl restart|stop on tag:production</span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <aside class="notes">
+    <div>
+      <h3>What to look at</h3>
+      <ul>
+        <li>The red frame and banner are driven by the reported host, so they survive a renamed tab or a custom prompt.</li>
+        <li>The hop chain shows how you got there.</li>
+        <li>The hold is a second Enter, matched by rules you write. It is a speed bump, not access control.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Hard parts</h3>
+      <ul>
+        <li>Getting integration onto the remote shell without installing anything by hand.</li>
+        <li>tmux and <code>sudo -i</code> in the middle can swallow the marks.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Depends on</h3>
+      <div class="deps"><span>OSC 7 host</span><span>remote integration</span><span>host tags</span><span>input hold</span></div>
+    </div>
+  </aside>
+</section>
+
+<footer>
+  Static mockups for discussion. Only the fold in the first screen is interactive.
+</footer>
+
+</div>
+<script>
+document.querySelectorAll('.fold').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var body = document.getElementById(btn.getAttribute('aria-controls'));
+    var open = btn.getAttribute('aria-expanded') === 'true';
+    btn.setAttribute('aria-expanded', String(!open));
+    body.hidden = open;
+    btn.lastElementChild.textContent = open ? '212 lines folded' : '212 lines, click to fold';
+  });
+});
+</script>
+</body>
+</html>
