@@ -102,6 +102,7 @@ dependencies = [
  "arrayvec",
  "base64",
  "bitflags 2.9.4",
+ "claritty_core",
  "home",
  "libc",
  "log",

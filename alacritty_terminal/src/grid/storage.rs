@@ -151,7 +151,9 @@ impl<T> Storage<T> {
     /// instructions. This implementation achieves the swap in only 8 movups
     /// instructions.
     pub fn swap(&mut self, a: Line, b: Line) {
-        debug_assert_eq!(mem::size_of::<Row<T>>(), mem::size_of::<usize>() * 4);
+        // Claritty: rows carry a block mark, so they are larger than upstream's four words.
+        debug_assert_eq!(mem::size_of::<Row<T>>() % mem::size_of::<usize>(), 0);
+        let words = mem::size_of::<Row<T>>() / mem::size_of::<usize>();
 
         let a = self.compute_index(a);
         let b = self.compute_index(b);
@@ -167,7 +169,7 @@ impl<T> Storage<T> {
             //
             // The optimizer unrolls this loop and vectorizes it.
             let mut tmp: MaybeUninit<usize>;
-            for i in 0..4 {
+            for i in 0..words as isize {
                 tmp = *a_ptr.offset(i);
                 *a_ptr.offset(i) = *b_ptr.offset(i);
                 *b_ptr.offset(i) = tmp;

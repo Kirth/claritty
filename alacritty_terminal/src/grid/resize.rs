@@ -182,6 +182,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 let line_delta = self.cursor.point.line - target.line;
 
                 if line_delta != 0 && row.is_clear() {
+                    // Claritty: keep the block mark of a row merged into the previous one.
+                    Self::merge_mark(last_row, &mut row);
                     continue;
                 }
 
@@ -196,6 +198,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 if i < cursor_buffer_line {
                     self.cursor.point.line += 1;
                 }
+
+                // Claritty: keep the block mark of a row merged into the previous one.
+                Self::merge_mark(last_row, &mut row);
 
                 // Don't push line into the new buffer.
                 continue;
@@ -239,6 +244,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         // Clamp display offset in case lines above it got merged.
         self.display_offset = min(self.display_offset, self.history_size());
+    }
+
+    /// Claritty: move the block mark of a row that is merged away onto the row it merged into.
+    fn merge_mark(into: &mut Row<T>, from: &mut Row<T>) {
+        if let Some(mark) = from.take_mark() {
+            if into.mark().is_none() {
+                into.set_mark(Some(mark));
+            }
+        }
     }
 
     /// Shrink number of columns in each row, reflowing if necessary.
