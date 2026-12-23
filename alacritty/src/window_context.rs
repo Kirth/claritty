@@ -168,7 +168,7 @@ impl WindowContext {
 
     /// Create a new terminal window context.
     fn new(
-        display: Display,
+        mut display: Display,
         config: Rc<UiConfig>,
         options: WindowOptions,
         proxy: EventLoopProxy<Event>,
@@ -188,6 +188,7 @@ impl WindowContext {
         );
 
         let event_proxy = EventProxy::new(proxy, display.window.id());
+        display.overlay.attach(event_proxy.clone());
 
         // Create the terminal.
         //
@@ -394,7 +395,8 @@ impl WindowContext {
         let terminal = self.terminal.lock();
         let scale_factor = self.display.window.scale_factor;
         let size_info = self.display.size_info;
-        self.display.overlay.prepare(&terminal, &size_info, scale_factor);
+        let font_size = self.display.font_size;
+        self.display.overlay.prepare(&terminal, &size_info, scale_factor, font_size);
         self.display.draw(
             terminal,
             scheduler,

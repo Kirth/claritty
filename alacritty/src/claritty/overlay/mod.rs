@@ -43,15 +43,23 @@
 //!         self.open = false;
 //!     }
 //!
-//!     fn on_escape(&mut self) -> bool {
+//!     fn on_escape(&mut self, _actions: &mut Vec<OverlayAction>) -> bool {
 //!         std::mem::take(&mut self.open)
 //!     }
 //! }
 //! ```
 //!
+//! All layers of a window share one egui context, so **egui ids are global per window**: prefix
+//! every id (`Id::unique("history-list")`, and `.id(..)` on `egui::Window`, which otherwise uses
+//! its title) with the name of your layer.
+//!
 //! To open it from a key binding, add an [`Action`](crate::config::Action) variant and in its
 //! handler call `ctx.display().overlay.layer_mut::<HelloLayer>()`, change the layer's state and
-//! `ctx.mark_dirty()`. See `Action::ToggleOverlayDemo` for an example.
+//! `ctx.mark_dirty()`. See `Action::ToggleOverlayDemo` for an example. Such a handler can also
+//! emit actions itself, with [`Overlay::push_action`].
+//!
+//! [`OverlayLayer::config_changed`] is called when the configuration was reloaded; the
+//! configuration at startup is available in [`builtin_layers`].
 //!
 //! # Frame lifecycle
 //!
@@ -69,9 +77,19 @@
 //! A frame is only drawn when something changed: terminal output, input, or an egui repaint
 //! request. egui's repaint requests (`ctx.request_repaint()`, `request_repaint_after`, hover
 //! animations, text cursor blinking) go through Alacritty's scheduler, so an idle overlay does not
-//! redraw. If a layer's data changes outside of a frame (a background query finishing), it has to
-//! get Alacritty to redraw; the simplest way today is to have the code that delivers the data
-//! mark the window dirty. TODO: a cross-thread wakeup for layers.
+//! redraw.
+//!
+//! Since [`visible`](OverlayLayer::visible) is asked after `prepare`, a layer can decide in
+//! `prepare` whether it shows anything. Its `visible()` is then `false` until a frame was drawn,
+//! so whatever opens it has to mark the window dirty, and keys typed before that frame go to the
+//! terminal.
+//!
+//! ## Work in other threads
+//!
+//! Layers get an [`OverlayWaker`] through [`OverlayLayer::attach`]. A thread that finished
+//! something for a layer stores the result and calls [`OverlayWaker::wake`], which causes a frame,
+//! whether or not a layer is visible. `ctx.request_repaint()` works from other threads as well,
+//! but only while a layer is visible, and `request_repaint_after` does not wait there.
 //!
 //! # Coordinates
 //!
@@ -88,56 +106,73 @@
 //!   `egui::Window`, a popup, ... except in the `Background` order) and drags that started in
 //!   egui go to egui only. Everything else goes to the terminal as before, and drags that started
 //!   in the terminal stay with the terminal.
-//! - **Keyboard**: goes to egui only while a text field has focus, or while a visible layer's
-//!   [`OverlayLayer::captures_keyboard`] returns `true`. Otherwise keys (Tab included) go to the
-//!   terminal and egui never sees them. A key release always goes where its press went.
-//! - **Escape**: offered to visible layers first, topmost first, through
-//!   [`OverlayLayer::on_escape`]; the first one returning `true` consumes it.
+//! - **Hovering the terminal** does not cause frames, unless a layer returns `true` from
+//!   [`OverlayLayer::wants_pointer_moves`]: then there is one whenever the pointer enters another
+//!   cell, given in [`FrameInfo::pointer`].
+//! - **Clicking the terminal**: every layer, visible or not, is offered presses on grid cells
+//!   through [`OverlayLayer::on_grid_press`] before the terminal handles them.
+//! - **Keyboard**: goes to the layer that owns it (see below), otherwise to the terminal, Tab
+//!   included. Repeats and the release of a key always follow its press. If the press made its
+//!   layer close or give up the keyboard, they are dropped; holding Enter in a menu does not
+//!   press Enter in the shell. Repeats of Enter and Space do not reach a layer unless a text
+//!   field has focus.
+//! - **Escape**: offered to visible layers first, whether or not they own the keyboard, from top
+//!   to bottom as seen on the screen, through [`OverlayLayer::on_escape`]; the first one
+//!   returning `true` consumes it.
 //! - **Paste** (`Ctrl+V`, `Ctrl+Shift+V`, `Shift+Insert`) into a focused text field uses
 //!   Alacritty's clipboard; egui's copy goes to Alacritty's clipboard as well.
 //! - Window events like resize, scale factor and focus changes always reach both.
 //!
 //! # Keyboard focus
 //!
+//! At most one layer owns the keyboard: the topmost visible layer that returns `true` from
+//! [`OverlayLayer::captures_keyboard`], otherwise the layer containing the focused widget. Only
+//! the owner sees key, text, IME and paste events in `ctx.input(..)`; widgets of other layers lose
+//! their focus. "Topmost" is what the user sees: layers are compared by their topmost egui area,
+//! and one that just opened is above the others. (`ctx.input(|i| i.keys_down)` and modifiers are
+//! not filtered.)
+//!
 //! A layer takes keyboard focus by focusing a widget, typically a text field when it opens:
 //! `response.request_focus()`. It gives it back with `response.surrender_focus()`, or by
-//! hiding. When the last visible layer hides, the overlay clears egui's focus. Clicking a text
-//! field focuses it, clicking into the terminal (outside of egui areas) gives the keyboard back
-//! to the terminal.
+//! hiding. Tab moves between widgets while the layer owns the keyboard. Clicking a text field
+//! focuses it, clicking into the terminal (outside of egui areas) gives the keyboard back to the
+//! terminal. A modal layer that wants keys without a focused widget (arrow keys in a menu)
+//! returns `true` from `captures_keyboard`.
 //!
 //! Focus only exists once the layer was drawn. Keys pressed between opening a layer and its
-//! first frame go to the terminal unless [`OverlayLayer::captures_keyboard`] is `true`, so a
-//! layer that opens with a focused text field should return `true` at least until it requested
-//! focus. Input captured that early is replayed once the text field exists.
-//!
-//! A modal layer that wants keys without a text field (arrow keys in a menu) returns `true` from
-//! [`OverlayLayer::captures_keyboard`] and reads them with `ctx.input(..)`.
+//! first frame go to the terminal unless `captures_keyboard` is `true`, so a layer that opens
+//! with a focused text field should return `true` at least until it requested focus. Input
+//! captured that early is replayed once the text field exists.
 //!
 //! # Look
 //!
 //! The egui style is derived from the terminal colors, see [`Theme`], which every layer also
-//! gets through [`FrameInfo::theme`]. `TextStyle::Monospace` uses the configured terminal font
+//! gets through [`FrameInfo::theme`]. Its monospace font follows the terminal's current font size.
+//! `TextStyle::Monospace` uses the configured terminal font
 //! when fontconfig can find it as a TrueType/OpenType file, egui's bundled monospace font
 //! otherwise.
 
 use std::any::Any;
-use std::mem;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
+use std::{mem, thread};
 
 use glow::HasContext;
 use glutin::context::PossiblyCurrentContext;
 use glutin::display::{GetGlDisplay, GlDisplay};
 use log::{error, info};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::Modifiers;
-use winit::keyboard::PhysicalKey;
+use winit::event::{Modifiers, MouseButton};
+use winit::keyboard::{ModifiersState, PhysicalKey};
 use winit::window::CursorIcon;
+
+use crossfont::Size as FontSize;
 
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Scroll;
-use alacritty_terminal::term::{ClipboardType, Term};
+use alacritty_terminal::index::Point;
+use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 
 use crate::config::UiConfig;
 use crate::config::font::Font;
@@ -205,27 +240,87 @@ pub trait OverlayLayer: Any {
 
     /// Escape was pressed while this layer was visible. Return `true` to consume it (usually
     /// after hiding), `false` to pass it on to the next layer and eventually the terminal.
-    fn on_escape(&mut self) -> bool {
+    fn on_escape(&mut self, _actions: &mut Vec<OverlayAction>) -> bool {
         false
     }
 
-    /// Whether all keyboard input should go to egui while this layer is visible, even without a
-    /// focused text field.
+    /// Whether this layer wants the keyboard while it is visible, even without a focused widget.
     fn captures_keyboard(&self) -> bool {
         false
+    }
+
+    /// Whether to draw a frame whenever the pointer moves to another terminal cell, so
+    /// [`FrameInfo::pointer`] stays current. Also asked while the layer is hidden, so it can show
+    /// itself from [`Self::prepare`]; keep it `false` whenever hovering does not matter.
+    fn wants_pointer_moves(&self) -> bool {
+        false
+    }
+
+    /// A mouse button was pressed on a terminal cell, before the terminal handles it.
+    ///
+    /// Offered to every layer, hidden ones included, topmost first. Return `true` to consume the
+    /// press: neither the terminal nor egui sees it or its release, and widgets lose keyboard
+    /// focus.
+    fn on_grid_press(&mut self, _press: &GridPress, _actions: &mut Vec<OverlayAction>) -> bool {
+        false
+    }
+
+    /// The configuration was reloaded.
+    fn config_changed(&mut self, _config: &UiConfig) {}
+
+    /// Called once, before anything else: keep a clone of `waker` to redraw from other threads.
+    fn attach(&mut self, _waker: &OverlayWaker) {}
+}
+
+/// Mouse press on a cell of the terminal, see [`OverlayLayer::on_grid_press`].
+#[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code, reason = "API for feature layers, not all used by the demo")]
+pub struct GridPress {
+    pub button: MouseButton,
+    pub modifiers: ModifiersState,
+    /// Viewport cell, line `0` is the topmost visible line.
+    pub cell: Point<usize>,
+    /// The same cell as a grid point, which stays attached to its text while scrolling.
+    pub point: Point,
+    /// Pointer position in egui points.
+    pub position: egui::Pos2,
+    /// The application in the terminal asked for mouse events. Leave such presses alone unless
+    /// Shift is held, which is how users bypass mouse reporting.
+    pub mouse_mode: bool,
+}
+
+/// Redraws the window from any thread, for layers that wait for work done in the background.
+///
+/// Store the result where the layer finds it (a channel, a mutex), then call [`Self::wake`]. The
+/// next frame runs [`OverlayLayer::prepare`], also while no layer is visible.
+#[derive(Debug, Clone)]
+pub struct OverlayWaker(EventProxy);
+
+impl OverlayWaker {
+    pub fn wake(&self) {
+        self.0.send_event(EventType::OverlayRepaint);
     }
 }
 
 /// Something a layer wants done outside of egui.
 #[derive(Debug, Clone)]
 pub enum OverlayAction {
-    /// Write raw bytes to the PTY, as if typed.
+    /// Write raw bytes to the PTY, unfiltered: a `\r` runs what is at the prompt.
+    ///
+    /// Like typing, this clears the selection and scrolls to the bottom.
     WriteToPty(Vec<u8>),
 
-    /// Paste text into the terminal, with bracketed paste when the application enabled it.
+    /// Put text at the prompt without running it.
     ///
-    /// Prefer this over [`Self::WriteToPty`] for putting a command line at the prompt: it is
-    /// safe against embedded escape sequences and does not run the command by itself.
+    /// Always goes to the PTY, also while Alacritty's search is open. Clears the selection and
+    /// scrolls to the bottom. Control characters (escape sequences included) are removed, and so
+    /// are line breaks at the end. What happens to the other line breaks and tabs depends on the
+    /// application:
+    ///
+    /// - With bracketed paste (all common shells at their prompt) they are kept, and the shell
+    ///   inserts them literally.
+    /// - Without it they are indistinguishable from the Enter and Tab keys, so each run of them
+    ///   becomes one space. Nothing runs, but a multi-line script is no longer the same script.
     Paste(String),
 
     /// Put text on the system clipboard.
@@ -239,6 +334,8 @@ pub enum OverlayAction {
     Spawn { program: String, args: Vec<String> },
 
     /// Hide the layer that emitted this, through [`OverlayLayer::close`].
+    ///
+    /// Has no effect in [`Overlay::push_action`], which is not called by a layer.
     Close,
 }
 
@@ -282,8 +379,24 @@ pub struct Overlay {
     /// Active touches that started on egui.
     touch_grab: Vec<u64>,
 
-    /// Keys whose press went to egui, so their release goes there too.
-    captured_keys: Vec<PhysicalKey>,
+    /// Mouse buttons whose press on the grid was consumed by a layer.
+    grid_grab: u8,
+
+    /// Terminal cell under the pointer at the last pointer event.
+    hovered_cell: Option<Point<usize>>,
+
+    /// Keys whose press the overlay got, so repeats and the release do not go to the terminal,
+    /// with the layer owning the keyboard at that time.
+    captured_keys: Vec<(PhysicalKey, Option<usize>)>,
+
+    /// Layers in the last frame, topmost first.
+    stacking: Vec<usize>,
+
+    /// Layer whose widget has egui's keyboard focus.
+    focus_owner: Option<usize>,
+
+    /// Handed to layers, set once the window has an event proxy.
+    waker: Option<OverlayWaker>,
 
     /// Keyboard modifiers, tracked even while hidden.
     modifiers: Modifiers,
@@ -320,9 +433,93 @@ impl Overlay {
             pointer_over: false,
             pointer_grab: 0,
             touch_grab: Vec::new(),
+            grid_grab: 0,
+            hovered_cell: None,
             captured_keys: Vec::new(),
+            stacking: Vec::new(),
+            focus_owner: None,
+            waker: None,
             modifiers: Modifiers::default(),
             out_of_sync: true,
+        }
+    }
+
+    /// Connect the overlay to the event loop.
+    pub fn attach(&mut self, event_proxy: EventProxy) {
+        let waker = OverlayWaker(event_proxy);
+        for layer in &mut self.layers {
+            layer.attach(&waker);
+        }
+        self.waker = Some(waker);
+    }
+
+    /// Queue an action from outside of a layer, like a key binding handler.
+    #[allow(dead_code, reason = "API for feature layers, not used by the demo")]
+    pub fn push_action(&mut self, action: OverlayAction) {
+        self.pending.push(action);
+    }
+
+    /// Visible layers, topmost first.
+    ///
+    /// Layers are ordered by the topmost egui area each one showed in the last frame. Layers that
+    /// were not drawn yet are above those, the last registered one first.
+    fn visible_top_down(&self) -> Vec<usize> {
+        let new = (0..self.layers.len()).rev().filter(|index| !self.stacking.contains(index));
+        new.chain(self.stacking.iter().copied())
+            .filter(|&index| self.layers.get(index).is_some_and(|layer| layer.visible()))
+            .collect()
+    }
+
+    /// The one layer that gets keyboard input, if any; without one it goes to the terminal.
+    ///
+    /// This is the topmost visible layer that captures the keyboard, otherwise the visible layer
+    /// whose widget has focus.
+    fn keyboard_owner(&self) -> Option<usize> {
+        let visible = self.visible_top_down();
+        visible
+            .iter()
+            .copied()
+            .find(|&index| self.layers[index].captures_keyboard())
+            .or_else(|| self.focus_owner.filter(|owner| visible.contains(owner)))
+    }
+
+    /// Offer Escape to the visible layers.
+    fn escape(&mut self) -> bool {
+        for index in self.visible_top_down() {
+            let mut actions = Vec::new();
+            let layer = self.layers[index].as_mut();
+            let consumed = layer.on_escape(&mut actions);
+            finish_actions(layer, actions, &mut self.pending);
+            if consumed {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Offer a mouse press on the grid to all layers.
+    fn grid_press(&mut self, press: &GridPress) -> bool {
+        let visible = self.visible_top_down();
+        let hidden = (0..self.layers.len()).rev().filter(|index| !visible.contains(index));
+        for index in visible.iter().copied().chain(hidden) {
+            let mut actions = Vec::new();
+            let layer = self.layers[index].as_mut();
+            let consumed = layer.on_grid_press(press, &mut actions);
+            finish_actions(layer, actions, &mut self.pending);
+            if consumed {
+                // egui does not see the press, which would have unfocused its widgets.
+                self.clear_focus();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Take keyboard focus away from egui's widgets.
+    fn clear_focus(&mut self) {
+        self.focus_owner = None;
+        if let Some(runtime) = &self.runtime {
+            runtime.ctx.memory_mut(|memory| memory.stop_text_input());
         }
     }
 
@@ -345,14 +542,32 @@ impl Overlay {
     pub fn update_config(&mut self, config: &UiConfig) {
         if config.debug.overlay_demo != self.layer_mut::<DemoLayer>().is_some() {
             if config.debug.overlay_demo {
-                self.layers.push(Box::new(DemoLayer::default()));
+                let mut demo = DemoLayer::default();
+                if let Some(waker) = &self.waker {
+                    demo.attach(waker);
+                }
+                self.layers.push(Box::new(demo));
             } else {
                 self.layers.retain(|layer| !(layer.as_ref() as &dyn Any).is::<DemoLayer>());
+
+                // Layers are remembered by index.
+                self.stacking.clear();
+                self.clear_focus();
+                for (_, owner) in &mut self.captured_keys {
+                    *owner = None;
+                }
+                if self.drawn_layers != 0 {
+                    self.drawn_layers = u64::MAX;
+                }
             }
         }
 
+        for layer in &mut self.layers {
+            layer.config_changed(config);
+        }
+
         let theme = Theme::from_config(config);
-        let font_changed = config.font != self.font;
+        let font_changed = config.font.normal() != self.font.normal();
         if let Some(runtime) = &self.runtime {
             if theme != self.theme {
                 runtime.ctx.all_styles_mut(|style| theme.apply(style));
@@ -368,13 +583,30 @@ impl Overlay {
     /// Let layers copy what they need out of the terminal.
     ///
     /// Called with the terminal locked, right before the frame is drawn.
-    pub fn prepare(&mut self, terminal: &Term<EventProxy>, size: &SizeInfo, scale_factor: f64) {
+    pub fn prepare(
+        &mut self,
+        terminal: &Term<EventProxy>,
+        size: &SizeInfo,
+        scale_factor: f64,
+        font_size: FontSize,
+    ) {
         if self.layers.is_empty() {
             return;
         }
 
+        // The font size can be changed at runtime, and includes the scale factor.
+        let font_size = font_size.as_px() / scale_factor as f32;
+        if self.theme.monospace.size != font_size {
+            self.theme.monospace.size = font_size;
+            if let Some(runtime) = &self.runtime {
+                runtime.ctx.all_styles_mut(|style| self.theme.apply(style));
+            }
+        }
+
         let display_offset = terminal.grid().display_offset();
-        let frame = FrameInfo::new(size, scale_factor as f32, display_offset, self.theme.clone());
+        let mut frame =
+            FrameInfo::new(size, scale_factor as f32, display_offset, self.theme.clone());
+        frame.pointer = self.pointer_cell(size);
         for layer in &mut self.layers {
             layer.prepare(terminal, &frame);
         }
@@ -403,7 +635,13 @@ impl Overlay {
 
         let Some(frame) = frame.filter(|_| !self.failed) else { return };
 
-        self.runtime(window.winit_window());
+        self.sync(window.winit_window());
+        let owner = self.keyboard_owner();
+        if owner.is_none() || self.focus_owner != owner {
+            // Another layer took the keyboard.
+            self.clear_focus();
+        }
+        let visible_layers = layer_mask(&self.layers);
         let runtime = self.runtime.as_mut().expect("runtime was just created");
 
         let mut raw_input = runtime.state.take_egui_input(window.winit_window());
@@ -414,7 +652,6 @@ impl Overlay {
 
         // A layer that just opened needs one frame to lay itself out and focus its text field.
         // Hold back what was typed in the meantime, or it would be lost.
-        let visible_layers = layer_mask(&self.layers);
         let held_input: Vec<_> = if visible_layers & !self.drawn_layers != 0 {
             raw_input.events.extract_if(.., |event| is_keyboard_event(event)).collect()
         } else {
@@ -425,20 +662,10 @@ impl Overlay {
         // Run the layers.
         let mut actions = mem::take(&mut self.pending);
         let layers = &mut self.layers;
-        let mut output = runtime.ctx.run_pass(raw_input, |ctx| {
-            for layer in layers.iter_mut().filter(|layer| layer.visible()) {
-                let start = actions.len();
-                layer.ui(ctx, &frame, &mut actions);
-
-                let mut new = actions.split_off(start);
-                let close_count = new.len();
-                new.retain(|action| !matches!(action, OverlayAction::Close));
-                if new.len() != close_count {
-                    layer.close();
-                }
-                actions.append(&mut new);
-            }
-        });
+        let pass = run_layers(&runtime.ctx, raw_input, layers, &frame, owner, &mut actions);
+        let mut output = pass.output;
+        self.stacking = pass.stacking;
+        self.focus_owner = pass.focus_owner;
 
         // Things egui wants from the platform.
         for command in mem::take(&mut output.platform_output.commands) {
@@ -526,11 +753,16 @@ impl Overlay {
         // Paint.
         let screen_size = [frame.width as u32, frame.height as u32];
         unsafe {
-            let srgb_framebuffer = self.painter.as_ref().is_some_and(|gl| gl.srgb_framebuffer);
+            let new_gl = self.painter.is_none().then(|| GlFunctions::load(context));
+            let srgb_framebuffer = match (&self.painter, &new_gl) {
+                (Some(gl), _) => gl.srgb_framebuffer,
+                (None, Some(gl)) => gl.srgb_framebuffer,
+                (None, None) => false,
+            };
             let saved = SavedGlState::save(srgb_framebuffer);
 
-            if self.painter.is_none() {
-                match GlPainter::new(context) {
+            if let Some(gl) = new_gl {
+                match GlPainter::new(gl) {
                     Ok(painter) => {
                         runtime.state.set_max_texture_side(painter.painter.max_texture_side());
                         self.painter = Some(painter);
@@ -561,10 +793,11 @@ impl Overlay {
     fn hide(&mut self, window: &mut Window, scheduler: &mut Scheduler) {
         self.drawn_layers = 0;
         self.out_of_sync = true;
+        self.stacking.clear();
+        self.clear_focus();
         scheduler.unschedule(TimerId::new(Topic::Overlay, window.id()));
 
         if let Some(runtime) = &mut self.runtime {
-            runtime.ctx.memory_mut(|memory| memory.stop_text_input());
             // Keep releases, so egui does not believe keys or buttons are still held next time.
             runtime.state.egui_input_mut().events.retain(|event| {
                 matches!(
@@ -587,6 +820,8 @@ impl Overlay {
         mem::forget(self.painter.take());
         // A fresh egui context re-uploads its font atlas.
         self.runtime = None;
+        self.stacking.clear();
+        self.focus_owner = None;
         self.drawn_layers = 0;
         self.out_of_sync = true;
     }
@@ -600,7 +835,12 @@ impl Overlay {
 }
 
 impl Runtime {
-    fn new(window: &winit::window::Window, theme: &Theme, font: &Font) -> Self {
+    fn new(
+        window: &winit::window::Window,
+        theme: &Theme,
+        font: &Font,
+        waker: Option<OverlayWaker>,
+    ) -> Self {
         let ctx = egui::Context::default();
         ctx.options_mut(|options| {
             // Ctrl +/- is the terminal's font size.
@@ -609,6 +849,17 @@ impl Runtime {
             // actions are not duplicated.
             options.max_passes = NonZeroUsize::MIN;
         });
+        // Requests from this thread come from input, which redraws anyway, or from within a frame,
+        // which schedules what egui asks for. Other threads have to wake up the event loop.
+        if let Some(waker) = waker {
+            let event_loop_thread = thread::current().id();
+            ctx.set_request_repaint_callback(move |_| {
+                if thread::current().id() != event_loop_thread {
+                    waker.wake();
+                }
+            });
+        }
+
         ctx.set_fonts(theme::font_definitions(font));
         ctx.all_styles_mut(|style| theme.apply(style));
 
@@ -626,14 +877,28 @@ impl Runtime {
     }
 }
 
-impl GlPainter {
-    fn new(context: &PossiblyCurrentContext) -> Result<Self, String> {
+/// OpenGL functions for egui's painter.
+struct GlFunctions {
+    gl: glow::Context,
+    srgb_framebuffer: bool,
+}
+
+impl GlFunctions {
+    /// Look up the functions, without changing any OpenGL state.
+    fn load(context: &PossiblyCurrentContext) -> Self {
         let display = context.display();
         let gl = unsafe {
             glow::Context::from_loader_function_cstr(|symbol| display.get_proc_address(symbol))
         };
         let srgb_framebuffer = !cfg!(target_os = "macos")
             && gl.supported_extensions().iter().any(|ext| ext.ends_with("ARB_framebuffer_sRGB"));
+        Self { gl, srgb_framebuffer }
+    }
+}
+
+impl GlPainter {
+    fn new(functions: GlFunctions) -> Result<Self, String> {
+        let GlFunctions { gl, srgb_framebuffer } = functions;
         let painter =
             egui_glow::Painter::new(Arc::new(gl), "", None, true).map_err(|err| err.to_string())?;
         info!("Overlay painter ready (sRGB framebuffer control: {srgb_framebuffer})");
@@ -650,14 +915,17 @@ pub fn process_pending<T: EventListener, A: ActionContext<T>>(processor: &mut Pr
     let reset_mouse_cursor = mem::take(&mut overlay.reset_mouse_cursor);
 
     if reset_mouse_cursor {
-        processor.reset_mouse_cursor();
+        input::replay_pointer(processor);
     }
 
     let ctx = &mut processor.ctx;
     for action in actions {
         match action {
-            OverlayAction::WriteToPty(bytes) => ctx.write_to_pty(bytes),
-            OverlayAction::Paste(text) => ctx.paste(&text, true),
+            OverlayAction::WriteToPty(bytes) => write_to_shell(ctx, bytes),
+            OverlayAction::Paste(text) => {
+                let bracketed = ctx.terminal().mode().contains(TermMode::BRACKETED_PASTE);
+                write_to_shell(ctx, paste_bytes(&text, bracketed));
+            },
             OverlayAction::CopyToClipboard(text) => {
                 ctx.clipboard_mut().store(ClipboardType::Clipboard, text)
             },
@@ -668,6 +936,128 @@ pub fn process_pending<T: EventListener, A: ActionContext<T>>(processor: &mut Pr
         }
         ctx.mark_dirty();
     }
+}
+
+fn write_to_shell<T: EventListener, A: ActionContext<T>>(ctx: &mut A, bytes: Vec<u8>) {
+    if !bytes.is_empty() {
+        ctx.on_terminal_input_start();
+        ctx.write_to_pty(bytes);
+    }
+}
+
+/// What to write to the PTY for [`OverlayAction::Paste`].
+fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text = text.trim_end_matches('\n');
+
+    let mut result = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' | '\t' if bracketed => result.push(c),
+            '\n' | '\t' if result.ends_with([' ', '\n', '\t']) => (),
+            '\n' | '\t' => result.push(' '),
+            // This includes the 8-bit forms of the escape sequences.
+            c if c.is_control() => (),
+            c => result.push(c),
+        }
+    }
+
+    if bracketed && !result.is_empty() {
+        result = format!("\x1b[200~{result}\x1b[201~");
+    }
+    result.into_bytes()
+}
+
+/// Result of running egui over the layers once.
+struct Pass {
+    output: egui::FullOutput,
+    /// Layers that ran, topmost first.
+    stacking: Vec<usize>,
+    /// Layer whose widget has keyboard focus.
+    focus_owner: Option<usize>,
+}
+
+/// Run the visible layers through one egui pass.
+///
+/// Only `owner` sees keyboard input.
+fn run_layers(
+    ctx: &egui::Context,
+    raw_input: egui::RawInput,
+    layers: &mut [Box<dyn OverlayLayer>],
+    frame: &FrameInfo,
+    owner: Option<usize>,
+    actions: &mut Vec<OverlayAction>,
+) -> Pass {
+    // egui layers and the overlay layer that drew them.
+    let mut areas: Vec<(egui::LayerId, usize)> = Vec::new();
+    let mut ran = Vec::new();
+
+    let output = ctx.run_pass(raw_input, |ctx| {
+        let mut keyboard: Vec<_> = ctx.input_mut(|input| {
+            input.events.extract_if(.., |event| is_keyboard_event(event)).collect()
+        });
+
+        for (index, layer) in layers.iter_mut().enumerate().filter(|(_, layer)| layer.visible()) {
+            if owner == Some(index) {
+                ctx.input_mut(|input| input.events.append(&mut keyboard));
+            }
+
+            let mut new = Vec::new();
+            layer.ui(ctx, frame, &mut new);
+            finish_actions(layer.as_mut(), new, actions);
+            ran.push(index);
+
+            if owner == Some(index) {
+                ctx.input_mut(|input| input.events.retain(|event| !is_keyboard_event(event)));
+            }
+
+            // Attribute egui layers that were painted to for the first time.
+            let painted: Vec<_> = ctx.memory(|memory| memory.layer_ids().collect());
+            ctx.graphics(|graphics| {
+                for id in painted {
+                    let painted = graphics.get(id).is_some_and(|list| !list.is_empty());
+                    if painted && !areas.iter().any(|(area, _)| *area == id) {
+                        areas.push((id, index));
+                    }
+                }
+            });
+        }
+    });
+
+    // Order layers by their topmost area; the last registered one wins without any.
+    let order: Vec<_> = ctx.memory(|memory| memory.layer_ids().collect());
+    let mut stacking = ran;
+    stacking.sort_by_key(|index| {
+        let top = order.iter().rposition(|id| areas.contains(&(*id, *index)));
+        std::cmp::Reverse((top, *index))
+    });
+
+    // A widget outside of any known area still keeps the keyboard in the overlay.
+    let focused = ctx.memory(|memory| memory.focused());
+    let focus_owner = focused.and_then(|id| {
+        let area = ctx.read_response(id).map(|response| response.layer_id);
+        areas
+            .iter()
+            .find(|(id, _)| Some(*id) == area)
+            .map(|(_, index)| *index)
+            .or_else(|| stacking.first().copied())
+    });
+
+    Pass { output, stacking, focus_owner }
+}
+
+/// Queue the actions a layer emitted, carrying out [`OverlayAction::Close`] right away.
+fn finish_actions(
+    layer: &mut dyn OverlayLayer,
+    mut new: Vec<OverlayAction>,
+    actions: &mut Vec<OverlayAction>,
+) {
+    let count = new.len();
+    new.retain(|action| !matches!(action, OverlayAction::Close));
+    if new.len() != count {
+        layer.close();
+    }
+    actions.append(&mut new);
 }
 
 /// Visible layers, one bit each in registration order.
@@ -709,5 +1099,232 @@ fn cursor_icon(icon: egui::CursorIcon) -> CursorIcon {
         Egui::ResizeNeSw => CursorIcon::NeswResize,
         Egui::ResizeNwSe => CursorIcon::NwseResize,
         _ => CursorIcon::Default,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use alacritty_terminal::index::{Column, Line};
+
+    use egui::{Event as EguiEvent, Id, Key, Order, RawInput};
+
+    /// Layer with one text field in an area of its own.
+    #[derive(Default)]
+    struct TestLayer {
+        name: &'static str,
+        visible: bool,
+        captures: bool,
+        request_focus: bool,
+        close: bool,
+        consumes_press: bool,
+        order: Option<Order>,
+        text: String,
+        saw_enter: bool,
+        log: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+
+    impl OverlayLayer for TestLayer {
+        fn visible(&self) -> bool {
+            self.visible
+        }
+
+        fn ui(&mut self, ctx: &egui::Context, _: &FrameInfo, actions: &mut Vec<OverlayAction>) {
+            self.saw_enter = ctx.input(|input| input.key_pressed(Key::Enter));
+            egui::Area::new(Id::unique(self.name)).order(self.order.unwrap_or(Order::Middle)).show(
+                ctx,
+                |ui| {
+                    let response = ui.text_edit_singleline(&mut self.text);
+                    if mem::take(&mut self.request_focus) {
+                        response.request_focus();
+                    }
+                },
+            );
+            if self.close {
+                actions.push(OverlayAction::CopyToClipboard(self.name.into()));
+                actions.push(OverlayAction::Close);
+            }
+        }
+
+        fn close(&mut self) {
+            self.visible = false;
+        }
+
+        fn captures_keyboard(&self) -> bool {
+            self.captures
+        }
+
+        fn on_escape(&mut self, actions: &mut Vec<OverlayAction>) -> bool {
+            self.log.lock().unwrap().push(self.name);
+            actions.push(OverlayAction::Close);
+            true
+        }
+
+        fn on_grid_press(&mut self, _: &GridPress, _: &mut Vec<OverlayAction>) -> bool {
+            self.log.lock().unwrap().push(self.name);
+            self.consumes_press
+        }
+    }
+
+    fn overlay(layers: Vec<TestLayer>) -> Overlay {
+        let mut overlay = Overlay::new(&UiConfig::default());
+        overlay.layers =
+            layers.into_iter().map(|layer| Box::new(layer) as Box<dyn OverlayLayer>).collect();
+        overlay
+    }
+
+    fn layer(name: &'static str) -> TestLayer {
+        TestLayer { name, visible: true, ..Default::default() }
+    }
+
+    fn get(overlay: &mut Overlay, index: usize) -> &mut TestLayer {
+        (overlay.layers[index].as_mut() as &mut dyn Any).downcast_mut().unwrap()
+    }
+
+    /// Run a frame without a window.
+    fn run(overlay: &mut Overlay, ctx: &egui::Context, events: Vec<EguiEvent>) {
+        let size = SizeInfo::new(800., 600., 10., 20., 0., 0., false);
+        let frame = FrameInfo::new(&size, 1., 0, overlay.theme.clone());
+        let input = RawInput { screen_rect: Some(frame.screen_rect()), events, ..<_>::default() };
+        let owner = overlay.keyboard_owner();
+        let layers = &mut overlay.layers;
+        let mut pass = run_layers(ctx, input, layers, &frame, owner, &mut overlay.pending);
+        pass.output.textures_delta.clear();
+        overlay.stacking = pass.stacking;
+        overlay.focus_owner = pass.focus_owner;
+    }
+
+    fn enter_and_text() -> Vec<EguiEvent> {
+        let enter = EguiEvent::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        vec![EguiEvent::Text("x".into()), enter]
+    }
+
+    #[test]
+    fn focused_layer_owns_keyboard() {
+        let ctx = egui::Context::default();
+        let mut overlay = overlay(vec![layer("a"), layer("b")]);
+        run(&mut overlay, &ctx, vec![]);
+        assert_eq!(overlay.keyboard_owner(), None);
+
+        get(&mut overlay, 0).request_focus = true;
+        run(&mut overlay, &ctx, vec![]);
+        assert_eq!(overlay.keyboard_owner(), Some(0));
+
+        run(&mut overlay, &ctx, enter_and_text());
+        assert_eq!(get(&mut overlay, 0).text, "x");
+        assert!(get(&mut overlay, 0).saw_enter);
+        assert!(!get(&mut overlay, 1).saw_enter);
+
+        // Hidden layers own nothing.
+        get(&mut overlay, 0).request_focus = true;
+        run(&mut overlay, &ctx, vec![]);
+        get(&mut overlay, 0).visible = false;
+        assert_eq!(overlay.keyboard_owner(), None);
+    }
+
+    #[test]
+    fn topmost_capturing_layer_owns_keyboard() {
+        let ctx = egui::Context::default();
+        let mut overlay = overlay(vec![layer("a"), layer("b"), layer("c")]);
+        get(&mut overlay, 0).order = Some(Order::Foreground);
+        get(&mut overlay, 0).captures = true;
+        get(&mut overlay, 1).captures = true;
+        get(&mut overlay, 2).request_focus = true;
+
+        // Not drawn yet: registration order.
+        assert_eq!(overlay.keyboard_owner(), Some(1));
+
+        run(&mut overlay, &ctx, vec![]);
+        run(&mut overlay, &ctx, vec![]);
+        assert_eq!(overlay.stacking[0], 0);
+        assert_eq!(overlay.keyboard_owner(), Some(0));
+
+        run(&mut overlay, &ctx, enter_and_text());
+        assert!(get(&mut overlay, 0).saw_enter);
+        assert!(!get(&mut overlay, 1).saw_enter);
+        assert!(!get(&mut overlay, 2).saw_enter);
+        assert_eq!(get(&mut overlay, 2).text, "");
+    }
+
+    #[test]
+    fn escape_goes_top_down() {
+        let ctx = egui::Context::default();
+        let mut overlay = overlay(vec![layer("a"), layer("b"), layer("c")]);
+        get(&mut overlay, 0).order = Some(Order::Foreground);
+        get(&mut overlay, 2).visible = false;
+        run(&mut overlay, &ctx, vec![]);
+        // Opened since the last frame, so on top of everything.
+        get(&mut overlay, 2).visible = true;
+        let log = get(&mut overlay, 0).log.clone();
+        get(&mut overlay, 1).log = log.clone();
+        get(&mut overlay, 2).log = log.clone();
+
+        while overlay.escape() {}
+        assert_eq!(*log.lock().unwrap(), ["c", "a", "b"]);
+        assert!(!overlay.is_visible());
+        assert!(!overlay.has_pending());
+    }
+
+    #[test]
+    fn grid_press_reaches_hidden_layers() {
+        let mut overlay = overlay(vec![layer("a"), layer("b"), layer("c")]);
+        let log = get(&mut overlay, 0).log.clone();
+        get(&mut overlay, 1).log = log.clone();
+        get(&mut overlay, 2).log = log.clone();
+        get(&mut overlay, 2).visible = false;
+        get(&mut overlay, 0).consumes_press = true;
+        overlay.focus_owner = Some(1);
+
+        let press = GridPress {
+            button: MouseButton::Left,
+            modifiers: ModifiersState::empty(),
+            cell: Point::new(0, Column(0)),
+            point: Point::new(Line(0), Column(0)),
+            position: egui::pos2(0., 0.),
+            mouse_mode: false,
+        };
+        assert!(overlay.grid_press(&press));
+        assert_eq!(*log.lock().unwrap(), ["b", "a"]);
+        assert_eq!(overlay.focus_owner, None);
+
+        get(&mut overlay, 0).consumes_press = false;
+        assert!(!overlay.grid_press(&press));
+        assert_eq!(*log.lock().unwrap(), ["b", "a", "b", "a", "c"]);
+    }
+
+    #[test]
+    fn close_action_hides_layer_and_keeps_others() {
+        let ctx = egui::Context::default();
+        let mut overlay = overlay(vec![layer("a"), layer("b")]);
+        get(&mut overlay, 0).close = true;
+        run(&mut overlay, &ctx, vec![]);
+        assert!(!get(&mut overlay, 0).visible);
+        assert!(get(&mut overlay, 1).visible);
+        assert!(
+            matches!(&overlay.pending[..], [OverlayAction::CopyToClipboard(name)] if name == "a")
+        );
+    }
+
+    #[test]
+    fn paste_never_executes() {
+        let paste = |text, bracketed| String::from_utf8(paste_bytes(text, bracketed)).unwrap();
+
+        assert_eq!(paste("ls -l", false), "ls -l");
+        assert_eq!(paste("ls -l\r\n", false), "ls -l");
+        assert_eq!(paste("a\r\nb\n\n\tc \n d\re", false), "a b c  d e");
+        assert_eq!(paste("a\x1b[201~\x03\u{9b}b\x7f\x04", false), "a[201~b");
+        assert_eq!(paste("\n\x1b\n", true), "\x1b[200~\n\x1b[201~");
+        assert_eq!(paste("\n", true), "");
+
+        assert_eq!(paste("ls\n", true), "\x1b[200~ls\x1b[201~");
+        assert_eq!(paste("a\r\n\tb\rc\n", true), "\x1b[200~a\n\tb\nc\x1b[201~");
+        assert_eq!(paste("a\x1b[201~\rrm", true), "\x1b[200~a[201~\nrm\x1b[201~");
     }
 }

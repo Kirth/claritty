@@ -14,17 +14,22 @@
 //!
 //! When opened it shows a chip attached to the line the terminal cursor was on (it follows that
 //! line through new output and scrolling) and a panel with a text field whose content the
-//! "Send" button writes to the PTY.
+//! "Send" button writes to the PTY. Shift and the right mouse button on a line opens it there.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use egui::{Align2, Color32, CornerRadius, Id, Sense, Stroke, TextEdit, vec2};
 
 use log::info;
+use winit::event::MouseButton;
 
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Term;
 
-use crate::claritty::overlay::{FrameInfo, OverlayAction, OverlayLayer};
+use crate::claritty::overlay::{FrameInfo, GridPress, OverlayAction, OverlayLayer, OverlayWaker};
 use crate::event::EventProxy;
 
 /// Columns between the anchor cell and the chip.
@@ -39,8 +44,8 @@ pub struct DemoLayer {
 
     /// Line of the anchor, counted from the top of the scrollback, and its column.
     anchor: Option<(usize, Column)>,
-    /// Set when opening: anchor to the cursor in the next `prepare`.
-    anchor_to_cursor: bool,
+    /// Set when opening: anchor to this place in the next `prepare`.
+    anchor_to: Option<AnchorTo>,
 
     /// Viewport position of the anchor cell this frame.
     anchor_viewport: Option<Point<usize>>,
@@ -50,6 +55,16 @@ pub struct DemoLayer {
 
     /// Last logged position of the send button.
     logged_button: Option<(i32, i32)>,
+
+    waker: Option<OverlayWaker>,
+    /// Steps done by the background thread.
+    background: Arc<AtomicUsize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum AnchorTo {
+    Cursor,
+    Point(Point),
 }
 
 impl DemoLayer {
@@ -58,11 +73,30 @@ impl DemoLayer {
         if self.open {
             self.close();
         } else {
-            self.open = true;
-            self.focus_text = true;
-            self.anchor_to_cursor = true;
-            self.status.clear();
+            self.open_at(AnchorTo::Cursor);
         }
+    }
+
+    fn open_at(&mut self, anchor: AnchorTo) {
+        self.open = true;
+        self.focus_text = true;
+        self.anchor_to = Some(anchor);
+        self.status.clear();
+    }
+
+    /// Finish two steps in the background, redrawing in the two ways available to threads.
+    fn start_background(&self, ctx: &egui::Context) {
+        let Some(waker) = self.waker.clone() else { return };
+        let (ctx, background) = (ctx.clone(), self.background.clone());
+        background.store(0, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            background.store(1, Ordering::Relaxed);
+            waker.wake();
+            std::thread::sleep(Duration::from_secs(1));
+            background.store(2, Ordering::Relaxed);
+            ctx.request_repaint();
+        });
     }
 
     /// Log where the send button is, so test scripts can click it.
@@ -91,9 +125,12 @@ impl OverlayLayer for DemoLayer {
 
         let grid = terminal.grid();
         let history = grid.history_size();
-        if std::mem::take(&mut self.anchor_to_cursor) {
-            let cursor = grid.cursor.point;
-            self.anchor = Some(((cursor.line.0 + history as i32) as usize, cursor.column));
+        if let Some(anchor) = self.anchor_to.take() {
+            let point = match anchor {
+                AnchorTo::Cursor => grid.cursor.point,
+                AnchorTo::Point(point) => point,
+            };
+            self.anchor = Some(((point.line.0 + history as i32).max(0) as usize, point.column));
         }
 
         self.anchor_viewport = self.anchor.and_then(|(row, column)| {
@@ -188,6 +225,10 @@ impl OverlayLayer for DemoLayer {
                     if ui.button("Bottom").clicked() {
                         actions.push(OverlayAction::Scroll(Scroll::Bottom));
                     }
+                    let steps = self.background.load(Ordering::Relaxed);
+                    if ui.button(format!("Thread {steps}")).clicked() {
+                        self.start_background(ctx);
+                    }
                 });
 
                 if !self.status.is_empty() {
@@ -195,8 +236,7 @@ impl OverlayLayer for DemoLayer {
                 }
 
                 // Grid cell under the pointer, when it is over the terminal.
-                let hovered = ctx.pointer_latest_pos().and_then(|pos| frame.cell_at(pos));
-                let hovered = match hovered {
+                let hovered = match frame.pointer {
                     Some(point) => {
                         let line = frame.viewport_to_grid(point).line;
                         format!(
@@ -204,7 +244,7 @@ impl OverlayLayer for DemoLayer {
                             point.line, point.column.0, line.0
                         )
                     },
-                    None => "pointer: outside the grid".into(),
+                    None => "pointer: not on the terminal".into(),
                 };
                 ui.label(egui::RichText::new(hovered).color(theme.dim()).small());
                 ui.label(
@@ -244,7 +284,23 @@ impl OverlayLayer for DemoLayer {
         self.focus_text
     }
 
-    fn on_escape(&mut self) -> bool {
+    fn wants_pointer_moves(&self) -> bool {
+        self.open
+    }
+
+    fn on_grid_press(&mut self, press: &GridPress, _actions: &mut Vec<OverlayAction>) -> bool {
+        let wanted = press.button == MouseButton::Right && press.modifiers.shift_key();
+        if wanted {
+            self.open_at(AnchorTo::Point(press.point));
+        }
+        wanted
+    }
+
+    fn attach(&mut self, waker: &OverlayWaker) {
+        self.waker = Some(waker.clone());
+    }
+
+    fn on_escape(&mut self, _actions: &mut Vec<OverlayAction>) -> bool {
         let was_open = self.open;
         self.close();
         was_open

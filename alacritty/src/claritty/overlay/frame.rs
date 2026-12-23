@@ -40,8 +40,21 @@ pub struct FrameInfo {
     pub pixels_per_point: f32,
     /// How many lines the viewport is scrolled up into the scrollback.
     pub display_offset: usize,
+    /// Visible terminal cell under the pointer, `None` while the pointer is over the overlay or
+    /// outside of the grid. Only current if a layer
+    /// [asks for it](super::OverlayLayer::wants_pointer_moves).
+    pub pointer: Option<Point<usize>>,
     /// Colors and fonts derived from the terminal configuration.
     pub theme: Theme,
+}
+
+/// Viewport cell at a window position in physical pixels, if it is on the grid.
+pub(super) fn cell_at_physical(size: &SizeInfo, x: f32, y: f32) -> Option<Point<usize>> {
+    let column = ((x - size.padding_x()) / size.cell_width()).floor();
+    let line = ((y - size.padding_y()) / size.cell_height()).floor();
+    let on_grid = (0. ..size.columns() as f32).contains(&column)
+        && (0. ..size.screen_lines() as f32).contains(&line);
+    on_grid.then(|| Point::new(line as usize, Column(column as usize)))
 }
 
 impl FrameInfo {
@@ -62,6 +75,7 @@ impl FrameInfo {
             columns: size.columns(),
             pixels_per_point: pixels_per_point.max(f32::EPSILON),
             display_offset,
+            pointer: None,
             theme,
         }
     }
@@ -108,6 +122,7 @@ impl FrameInfo {
     }
 
     /// Viewport cell under a position in points, `None` outside of the grid.
+    #[allow(dead_code, reason = "API for feature layers, not used by the demo")]
     pub fn cell_at(&self, pos: Pos2) -> Option<Point<usize>> {
         let x = (pos.x * self.pixels_per_point - self.padding_x) / self.cell_width;
         let y = (pos.y * self.pixels_per_point - self.padding_y) / self.cell_height;
@@ -258,5 +273,15 @@ mod tests {
         );
         assert_eq!(frame.rect_to_px(Rect::from_min_max(pos2(500., 0.), pos2(600., 10.))), None);
         assert_eq!(frame.rect_to_px(Rect::NOTHING), None);
+    }
+
+    #[test]
+    fn physical_cell_lookup() {
+        let size = SizeInfo::new(210., 110., 10., 20., 5., 5., false);
+        assert_eq!(cell_at_physical(&size, 5., 5.), Some(Point::new(0, Column(0))));
+        assert_eq!(cell_at_physical(&size, 24.9, 44.9), Some(Point::new(1, Column(1))));
+        assert_eq!(cell_at_physical(&size, 4.9, 5.), None);
+        assert_eq!(cell_at_physical(&size, 5., 105.), None);
+        assert_eq!(cell_at_physical(&size, 205., 5.), None);
     }
 }

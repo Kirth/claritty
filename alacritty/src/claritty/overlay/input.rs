@@ -7,34 +7,102 @@ use winit::event::{
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use alacritty_terminal::event::EventListener;
-use alacritty_terminal::term::ClipboardType;
+use alacritty_terminal::index::Point;
+use alacritty_terminal::term::{ClipboardType, viewport_to_point};
 
-use crate::claritty::overlay::{Overlay, Runtime};
+use crate::claritty::overlay::frame::cell_at_physical;
+use crate::claritty::overlay::{GridPress, Overlay, Runtime};
+use crate::display::SizeInfo;
 use crate::input::{ActionContext, Processor};
 
 /// Offer a window event to the overlay.
 ///
-/// Returns `true` if the overlay consumed the event and the terminal must not see it. Does
-/// nothing and returns `false` unless a layer is visible or egui still owns a key or button.
+/// Returns `true` if the overlay consumed the event and the terminal must not see it. Without a
+/// visible layer this only keeps track of the pointer and modifiers, offers mouse presses on the
+/// grid to the layers, and finishes input egui already owns.
 pub fn handle_window_event<T: EventListener, A: ActionContext<T>>(
     processor: &mut Processor<T, A>,
     event: &WindowEvent,
 ) -> bool {
     let overlay = &mut processor.ctx.display().overlay;
+    if overlay.failed || overlay.layers.is_empty() {
+        return false;
+    }
 
     // Track pointer and modifiers even while hidden, for layers that open later.
     match event {
         WindowEvent::CursorMoved { position, .. } => overlay.pointer = Some(*position),
         WindowEvent::CursorLeft { .. } => overlay.pointer = None,
         WindowEvent::ModifiersChanged(modifiers) => overlay.modifiers = *modifiers,
+        // The terminal is about to use its pointer position.
+        WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => {
+            return_pointer(processor);
+        },
         _ => (),
     }
 
+    let consumed = route_event(processor, event);
+
+    if matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. }) {
+        update_hovered_cell(processor);
+    }
+
+    consumed
+}
+
+/// Give the pointer back to the terminal if what it was over is gone, without it having moved.
+fn return_pointer<T: EventListener, A: ActionContext<T>>(processor: &mut Processor<T, A>) {
+    let display = processor.ctx.display();
+    let scale_factor = display.window.scale_factor;
+    let overlay = &mut display.overlay;
+
+    let over = overlay.is_visible()
+        && overlay.pointer.is_some_and(|position| over_egui(overlay, position, scale_factor));
+    if overlay.pointer_over && overlay.pointer_grab == 0 && !over {
+        overlay.pointer_over = false;
+        replay_pointer(processor);
+    }
+}
+
+/// Tell the terminal where the pointer is; it did not see it move while it was over egui.
+pub(super) fn replay_pointer<T: EventListener, A: ActionContext<T>>(
+    processor: &mut Processor<T, A>,
+) {
+    if let Some(position) = processor.ctx.display().overlay.pointer {
+        processor.mouse_moved(position);
+    }
+    processor.reset_mouse_cursor();
+}
+
+/// Redraw when the pointer moved to another cell and a layer cares.
+fn update_hovered_cell<T: EventListener, A: ActionContext<T>>(processor: &mut Processor<T, A>) {
+    let size = processor.ctx.size_info();
+    let overlay = &mut processor.ctx.display().overlay;
+    let cell = overlay.pointer_cell(&size);
+    if std::mem::replace(&mut overlay.hovered_cell, cell) != cell
+        && overlay.layers.iter().any(|layer| layer.wants_pointer_moves())
+    {
+        processor.ctx.mark_dirty();
+    }
+}
+
+fn route_event<T: EventListener, A: ActionContext<T>>(
+    processor: &mut Processor<T, A>,
+    event: &WindowEvent,
+) -> bool {
+    if let WindowEvent::MouseInput { state, button, .. } = event
+        && grid_input(processor, *state, *button)
+    {
+        processor.ctx.mark_dirty();
+        return true;
+    }
+
+    let overlay = &mut processor.ctx.display().overlay;
     let visible = overlay.is_visible();
     let owns_input = !overlay.captured_keys.is_empty()
         || overlay.pointer_grab != 0
         || !overlay.touch_grab.is_empty();
-    if overlay.failed || (!visible && !owns_input) {
+    if !visible && !owns_input {
         return false;
     }
 
@@ -43,7 +111,7 @@ pub fn handle_window_event<T: EventListener, A: ActionContext<T>>(
             keyboard(processor, key, visible)
         },
         WindowEvent::Ime(ime) => {
-            let to_overlay = visible && keyboard_to_overlay(&processor.ctx.display().overlay);
+            let to_overlay = processor.ctx.display().overlay.keyboard_owner().is_some();
             match ime {
                 // Alacritty tracks whether IME is enabled, egui does not care.
                 Ime::Enabled | Ime::Disabled => Route::Both,
@@ -73,6 +141,7 @@ pub fn handle_window_event<T: EventListener, A: ActionContext<T>>(
                 overlay.captured_keys.clear();
                 overlay.pointer_grab = 0;
                 overlay.touch_grab.clear();
+                overlay.grid_grab = 0;
             }
             if visible { Route::Both } else { Route::Terminal }
         },
@@ -88,18 +157,25 @@ pub fn handle_window_event<T: EventListener, A: ActionContext<T>>(
 
     match route {
         Route::Terminal => false,
-        Route::Overlay | Route::Both | Route::Passive => {
+        Route::Swallow => true,
+        Route::Passive => {
+            // No frame may follow to consume an egui event, so do not queue one.
+            processor.ctx.display().overlay.out_of_sync = true;
+            false
+        },
+        Route::Overlay | Route::Both => {
             let display = processor.ctx.display();
             let window = display.window.winit_window();
+            if visible {
+                display.overlay.sync(window);
+            }
             let runtime = display.overlay.runtime(window);
             let _ = runtime.state.on_window_event(window, event);
             if route == Route::Overlay && matches!(event, WindowEvent::CursorMoved { .. }) {
                 // The terminal hides the mouse cursor while typing.
                 display.window.set_mouse_visible(true);
             }
-            if route != Route::Passive {
-                processor.ctx.mark_dirty();
-            }
+            processor.ctx.mark_dirty();
             route == Route::Overlay
         },
         Route::Handled => {
@@ -118,8 +194,11 @@ enum Route {
     Overlay,
     /// egui sees it, the terminal handles it as well.
     Both,
-    /// Like `Both`, but nothing egui shows can have changed, so no redraw is needed.
+    /// Pointer motion over the terminal. Nothing egui shows can have changed; it catches up with
+    /// the pointer position when it runs next.
     Passive,
+    /// Neither, and nothing changes.
+    Swallow,
     /// Consumed, already handled by the overlay.
     Handled,
 }
@@ -131,10 +210,11 @@ fn keyboard<T: EventListener, A: ActionContext<T>>(
 ) -> Route {
     let modifiers = processor.ctx.modifiers().state();
     let overlay = &mut processor.ctx.display().overlay;
+    let captured = overlay.captured_keys.iter().position(|(k, _)| *k == key.physical_key);
 
     // A release goes wherever its press went.
     if key.state == ElementState::Released {
-        return match overlay.captured_keys.iter().position(|k| *k == key.physical_key) {
+        return match captured {
             Some(index) => {
                 overlay.captured_keys.swap_remove(index);
                 Route::Overlay
@@ -143,22 +223,36 @@ fn keyboard<T: EventListener, A: ActionContext<T>>(
         };
     }
 
+    let owner = overlay.keyboard_owner();
+
+    // So does a repeat, unless whoever got the press is gone.
+    if key.repeat {
+        let captured = captured.map(|index| overlay.captured_keys[index].1);
+        let route = route_repeat(captured, owner, is_activation(&key.logical_key), || {
+            overlay.runtime.as_ref().is_some_and(|runtime| runtime.ctx.text_edit_focused())
+        });
+        if route != Route::Overlay {
+            return route;
+        }
+    } else if let Some(index) = captured {
+        // Its release got lost.
+        overlay.captured_keys.swap_remove(index);
+    }
+
     if !visible {
         return Route::Terminal;
     }
 
     // Escape goes to the topmost visible layer that wants it.
-    if key.logical_key == Key::Named(NamedKey::Escape)
-        && overlay.layers.iter_mut().rev().filter(|layer| layer.visible()).any(|l| l.on_escape())
-    {
-        overlay.capture_key(key);
+    if key.logical_key == Key::Named(NamedKey::Escape) && overlay.escape() {
+        overlay.capture_key(key, None);
         return Route::Handled;
     }
 
-    if !keyboard_to_overlay(overlay) {
+    if owner.is_none() {
         return Route::Terminal;
     }
-    overlay.capture_key(key);
+    overlay.capture_key(key, owner);
 
     // egui-winit has no clipboard here, Alacritty's is used instead.
     let shortcut = clipboard_shortcut(&key.logical_key, modifiers);
@@ -181,6 +275,88 @@ fn keyboard<T: EventListener, A: ActionContext<T>>(
         },
         None => Route::Overlay,
     }
+}
+
+/// Where a key repeat goes.
+///
+/// `captured` is set if the press went to the overlay, to the keyboard owner inside of it.
+/// Repeats of a press the terminal got stay with the terminal, even if a layer took the keyboard
+/// since. Repeats of a press that closed its layer, or made it give up the keyboard, go nowhere:
+/// they would be typed into the shell. Keys that activate a focused widget do so only once.
+fn route_repeat(
+    captured: Option<Option<usize>>,
+    owner: Option<usize>,
+    activation: bool,
+    text_edit_focused: impl FnOnce() -> bool,
+) -> Route {
+    match captured {
+        None => Route::Terminal,
+        Some(None) => Route::Swallow,
+        Some(captured) if captured != owner => Route::Swallow,
+        Some(_) if activation && !text_edit_focused() => Route::Swallow,
+        Some(_) => Route::Overlay,
+    }
+}
+
+/// Whether a key activates the focused widget.
+fn is_activation(key: &Key) -> bool {
+    matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space))
+        || matches!(key, Key::Character(c) if c == " ")
+}
+
+/// Offer a mouse press on the terminal grid to the layers.
+///
+/// Returns `true` if a layer consumed the press, or if this is the release of such a press.
+fn grid_input<T: EventListener, A: ActionContext<T>>(
+    processor: &mut Processor<T, A>,
+    state: ElementState,
+    button: MouseButton,
+) -> bool {
+    let bit = button_bit(button);
+
+    if state == ElementState::Released {
+        let grid_grab = &mut processor.ctx.display().overlay.grid_grab;
+        let grabbed = *grid_grab & bit != 0;
+        *grid_grab &= !bit;
+        return grabbed;
+    }
+
+    if terminal_button_down(processor) {
+        return false;
+    }
+
+    let size = processor.ctx.size_info();
+    let mouse_mode = processor.ctx.mouse_mode();
+    let modifiers = processor.ctx.modifiers().state();
+    let display_offset = processor.ctx.terminal().grid().display_offset();
+    let display = processor.ctx.display();
+    let scale_factor = display.window.scale_factor;
+    let overlay = &mut display.overlay;
+
+    let Some(position) = overlay.pointer else { return false };
+    if overlay.pointer_grab != 0
+        || (overlay.is_visible() && over_egui(overlay, position, scale_factor))
+    {
+        return false;
+    }
+    let Some(cell) = cell_at_physical(&size, position.x as f32, position.y as f32) else {
+        return false;
+    };
+
+    let logical = position.to_logical::<f32>(scale_factor);
+    let press = GridPress {
+        button,
+        modifiers,
+        cell,
+        point: viewport_to_point(display_offset, cell),
+        position: egui::pos2(logical.x, logical.y),
+        mouse_mode,
+    };
+    let consumed = overlay.grid_press(&press);
+    if consumed {
+        overlay.grid_grab |= bit;
+    }
+    consumed
 }
 
 fn cursor_moved<T: EventListener, A: ActionContext<T>>(
@@ -273,12 +449,6 @@ fn touch_input<T: EventListener, A: ActionContext<T>>(
     }
 }
 
-/// Whether keyboard input goes to egui rather than the terminal.
-fn keyboard_to_overlay(overlay: &Overlay) -> bool {
-    overlay.layers.iter().any(|layer| layer.visible() && layer.captures_keyboard())
-        || overlay.runtime.as_ref().is_some_and(|runtime| runtime.ctx.text_edit_focused())
-}
-
 /// Whether a window position is over something egui drew in the last frame.
 fn over_egui(overlay: &Overlay, position: PhysicalPosition<f64>, scale_factor: f64) -> bool {
     overlay.runtime.as_ref().is_some_and(|runtime| runtime.is_over(position, scale_factor))
@@ -333,10 +503,21 @@ fn clipboard_shortcut(key: &Key, modifiers: ModifiersState) -> Option<ClipboardS
 impl Overlay {
     /// egui runtime, created on first use.
     pub(super) fn runtime(&mut self, window: &winit::window::Window) -> &mut Runtime {
-        let runtime =
-            self.runtime.get_or_insert_with(|| Runtime::new(window, &self.theme, &self.font));
+        let runtime = self.runtime.get_or_insert_with(|| {
+            Runtime::new(window, &self.theme, &self.font, self.waker.clone())
+        });
 
-        // egui only sees window events while a layer is visible: catch up on what it missed.
+        runtime
+    }
+
+    /// Catch egui up on pointer, modifiers and focus, which it only sees change while a layer is
+    /// visible.
+    ///
+    /// Only call this when egui is about to run: until then it would miss further changes.
+    pub(super) fn sync(&mut self, window: &winit::window::Window) {
+        let runtime = self.runtime.get_or_insert_with(|| {
+            Runtime::new(window, &self.theme, &self.font, self.waker.clone())
+        });
         if std::mem::take(&mut self.out_of_sync) {
             // These are only used as opaque identifiers, egui-winit ignores them.
             let device_id = DeviceId::dummy();
@@ -350,14 +531,19 @@ impl Overlay {
             // Without window focus egui hides the text cursor.
             runtime.state.egui_input_mut().focused = window.has_focus();
         }
-
-        runtime
     }
 
-    fn capture_key(&mut self, key: &KeyEvent) {
-        if !self.captured_keys.contains(&key.physical_key) {
-            self.captured_keys.push(key.physical_key);
+    /// Remember that the overlay got a key press, and the layer it was meant for.
+    fn capture_key(&mut self, key: &KeyEvent, owner: Option<usize>) {
+        if !self.captured_keys.iter().any(|(captured, _)| *captured == key.physical_key) {
+            self.captured_keys.push((key.physical_key, owner));
         }
+    }
+
+    /// Visible terminal cell under the pointer, `None` while it is over egui.
+    pub(super) fn pointer_cell(&self, size: &SizeInfo) -> Option<Point<usize>> {
+        let position = self.pointer.filter(|_| !self.pointer_over)?;
+        cell_at_physical(size, position.x as f32, position.y as f32)
     }
 }
 
@@ -398,6 +584,22 @@ mod tests {
             clipboard_shortcut(&Key::Named(NamedKey::Insert), ModifiersState::empty()),
             None
         );
+    }
+
+    #[test]
+    fn repeats_follow_their_press() {
+        // The terminal got the press: a layer that opened since does not get the repeats.
+        assert_eq!(route_repeat(None, Some(0), true, || true), Route::Terminal);
+        // The press closed the layer, or moved the keyboard to another one.
+        assert_eq!(route_repeat(Some(Some(0)), None, true, || false), Route::Swallow);
+        assert_eq!(route_repeat(Some(Some(0)), Some(1), false, || true), Route::Swallow);
+        // Escape handled by a layer belongs to nobody afterwards.
+        assert_eq!(route_repeat(Some(None), None, false, || false), Route::Swallow);
+        assert_eq!(route_repeat(Some(None), Some(0), false, || true), Route::Swallow);
+        // Still the same layer: typing repeats, activating a button does not.
+        assert_eq!(route_repeat(Some(Some(0)), Some(0), false, || false), Route::Overlay);
+        assert_eq!(route_repeat(Some(Some(0)), Some(0), true, || true), Route::Overlay);
+        assert_eq!(route_repeat(Some(Some(0)), Some(0), true, || false), Route::Swallow);
     }
 
     #[test]
