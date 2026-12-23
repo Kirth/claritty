@@ -659,6 +659,68 @@ Setting _CLARITTY_SHELL_INTEGRATION=0_ in the environment also disables it.
 
 	Default: _true_
 
+# HISTORY
+
+This section documents the *[history]* table of the configuration file.
+
+Claritty records every finished command with its directory, host, git branch, exit
+status, duration and output in a SQLite database, searchable with *alacritty
+history*. It needs the shell integration. Secrets are redacted before anything is
+written.
+
+Changes to *enabled* and *max_output_bytes* apply immediately, also per window with
+*alacritty msg config*. The other options apply to all windows and take effect when
+the configuration file is reloaded or they are changed with *alacritty msg config -w
+-1*.
+
+*enabled* = _true_ | _false_
+
+	Record commands.
+
+	Default: _true_
+
+*path* = _"<string>"_
+
+	Location of the database, an absolute path or one starting with _~/_.
+	*alacritty history* does not read the configuration, pass it this path with
+	_--db_.
+
+	Default: _$XDG_STATE_HOME/claritty/history.db_ or
+	_~/.local/state/claritty/history.db_
+
+*max_age* = _<integer>_
+
+	Delete commands after this many days, _0_ keeps them forever.
+
+	Default: _365_
+
+*max_rows* = _<integer>_
+
+	Number of commands to keep, _0_ for no limit.
+
+	Default: _200000_
+
+*ignore_space_prefix* = _true_ | _false_
+
+	Do not record commands which start with a space.
+
+	Default: _true_
+
+*redact* = [_"<string>"_,]
+
+	Regular expressions whose matches are replaced with _[REDACTED]_ in commands
+	and output, in addition to the builtin rules. Invalid expressions are skipped
+	with a warning.
+
+	Default: _[]_
+
+*max_output_bytes* = _<integer>_
+
+	Output kept for each command in bytes. Longer output keeps its beginning and
+	end. _0_ records no output.
+
+	Default: _524288_
+
 # MOUSE
 
 This section documents the *[mouse]* table of the configuration file.

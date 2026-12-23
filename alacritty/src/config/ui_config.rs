@@ -18,6 +18,7 @@ use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::tty::{Options as PtyOptions, Shell};
 
+use crate::claritty::recorder::HistoryConfig;
 use crate::claritty::shell_integration::ShellIntegration;
 use crate::config::LOG_TARGET_CONFIG;
 use crate::config::bell::BellConfig;
@@ -90,6 +91,9 @@ pub struct UiConfig {
     /// Claritty shell integration.
     pub shell_integration: ShellIntegration,
 
+    /// Claritty command history.
+    pub history: HistoryConfig,
+
     /// Keyboard configuration.
     keyboard: Keyboard,
 
@@ -128,7 +132,7 @@ impl UiConfig {
             default_cursor_style: self.cursor.style(),
             osc52: self.terminal.osc52.0,
             kitty_keyboard: true,
-            ..Default::default()
+            output_capture_limit: self.history.capture_limit(),
         }
     }
 

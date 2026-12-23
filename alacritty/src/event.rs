@@ -2,6 +2,7 @@
 
 use crate::ConfigMonitor;
 use crate::claritty::overlay;
+use crate::claritty::recorder::History;
 use glutin::config::GetGlConfig;
 use std::borrow::Cow;
 use std::cmp::min;
@@ -101,6 +102,7 @@ pub struct Processor {
     global_ipc_options: ParsedOptions,
     cli_options: CliOptions,
     config: Rc<UiConfig>,
+    history: History,
 }
 
 impl Processor {
@@ -131,7 +133,10 @@ impl Processor {
                 ConfigMonitor::new(config.config_paths.clone(), event_loop.create_proxy());
         }
 
+        let history = History::new(&config.history);
+
         Processor {
+            history,
             initial_window_options,
             initial_window_error: None,
             cli_options,
@@ -206,6 +211,14 @@ impl Processor {
             Some(initial_window_error) => Err(initial_window_error),
             _ => result.map_err(Into::into),
         }
+    }
+
+    /// Pass a changed global configuration on to the command history.
+    fn update_history(&mut self) {
+        let config = self.config.clone();
+        #[cfg(unix)]
+        let config = self.global_ipc_options.override_config_rc(config);
+        self.history.update(&config.history);
     }
 
     /// Check if an event is irrelevant and can be skipped.
@@ -325,6 +338,7 @@ impl ApplicationHandler<Event> for Processor {
                     } else {
                         self.global_ipc_options.append(&mut options);
                     }
+                    self.update_history();
                 }
             },
             // Process IPC config requests.
@@ -377,6 +391,7 @@ impl ApplicationHandler<Event> for Processor {
                     for window_context in self.windows.values_mut() {
                         window_context.update_config(self.config.clone());
                     }
+                    self.update_history();
                 }
             },
             // Create a new terminal window.
@@ -436,6 +451,8 @@ impl ApplicationHandler<Event> for Processor {
                     _ => return,
                 };
 
+                self.history.forget_window(*window_id);
+
                 // Unschedule pending events.
                 self.scheduler.unschedule_window(window_context.id());
 
@@ -447,6 +464,12 @@ impl ApplicationHandler<Event> for Processor {
                     }
 
                     event_loop.exit();
+                }
+            },
+            // Not batched, so it is not lost when the window closes right after.
+            (EventType::Terminal(TerminalEvent::CommandFinished(record)), Some(window_id)) => {
+                if let Some(window_context) = self.windows.get(window_id) {
+                    self.history.record(*window_id, &window_context.config().history, record);
                 }
             },
             // NOTE: This event bypasses batching to minimize input latency.
@@ -523,6 +546,9 @@ impl ApplicationHandler<Event> for Processor {
         // SAFETY: The clipboard must be dropped before the event loop, so use the nop clipboard
         // as a safe placeholder.
         self.clipboard = Clipboard::new_nop();
+
+        // Some platforms end the process without returning from the event loop.
+        self.history.shutdown();
     }
 }
 
