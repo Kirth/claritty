@@ -625,6 +625,40 @@ Windows: _"powershell"_
 
 	Default: _"OnlyCopy"_
 
+# SHELL INTEGRATION
+
+This section documents the *[shell_integration]* table of the configuration file.
+
+The shell integration makes the shell report its prompts, commands, exit statuses
+and working directory. It is loaded into the shell without changes to its startup
+files. Commands started with _-e_ are never touched.
+
+Setting _CLARITTY_SHELL_INTEGRATION=0_ in the environment also disables it.
+
+*enabled* = _true_ | _false_
+
+	Load the integration into supported shells.
+
+	Default: _true_
+
+*bash* = _true_ | _false_
+
+	Load the integration into bash.
+
+	Default: _true_
+
+*zsh* = _true_ | _false_
+
+	Load the integration into zsh.
+
+	Default: _true_
+
+*fish* = _true_ | _false_
+
+	Load the integration into fish.
+
+	Default: _true_
+
 # MOUSE
 
 This section documents the *[mouse]* table of the configuration file.
