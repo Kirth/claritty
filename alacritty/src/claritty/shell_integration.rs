@@ -1,0 +1,513 @@
+//! Automatic shell integration.
+//!
+//! Claritty learns where commands start and end, how they exit and where they run from escape
+//! sequences the shell sends (the wire format is in `claritty_core`). The scripts that make a
+//! shell send them live in `extra/shell-integration`. They are embedded in the binary, written
+//! to a private per-user directory and loaded into the shell Claritty starts, without the user
+//! having to touch their startup files:
+//!
+//! - zsh: `ZDOTDIR` points at a directory whose `.zshenv` puts the user's `ZDOTDIR` back, runs
+//!   their `.zshenv` and loads the integration. zsh then reads the remaining startup files from
+//!   the user's `ZDOTDIR` as usual.
+//! - bash: started as `bash --posix` with `ENV` pointing at the integration. In POSIX mode an
+//!   interactive bash reads `$ENV` and nothing else; the script leaves POSIX mode and runs the
+//!   startup files bash would have run.
+//! - fish: the directory goes first in `XDG_DATA_DIRS`, where fish picks up
+//!   `fish/vendor_conf.d/claritty.fish`, which puts `XDG_DATA_DIRS` back.
+//!
+//! Other shells, and commands given with `-e`, are left alone.
+//!
+//! Environment contract (also in `docs/shell-integration.md`):
+//!
+//! - `CLARITTY_SHELL_INTEGRATION=0` in Claritty's environment turns injection off; in a shell's
+//!   environment it stops the scripts from loading, also when sourced by hand.
+//! - `CLARITTY_SHELL_INTEGRATION_DIR` is set for shells Claritty injected into: the directory
+//!   holding `claritty.bash`, `claritty.zsh` and `claritty.fish`.
+//! - `CLARITTY_SI_*` variables carry what the injection changed to the scripts, which remove
+//!   them during startup. They are private.
+
+use std::collections::HashMap;
+#[cfg(unix)]
+use std::fs::{self, DirBuilder, OpenOptions};
+#[cfg(unix)]
+use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use log::{debug, warn};
+use serde::Serialize;
+
+use alacritty_config_derive::ConfigDeserialize;
+use alacritty_terminal::tty::{Options as PtyOptions, Shell};
+
+use crate::config::ui_config::Program;
+
+#[cfg(test)]
+mod tests;
+
+/// Turns the integration off when set to `0`.
+pub const ENV_ENABLE: &str = "CLARITTY_SHELL_INTEGRATION";
+
+/// Directory holding the integration scripts, set for shells Claritty injected into.
+pub const ENV_DIR: &str = "CLARITTY_SHELL_INTEGRATION_DIR";
+
+/// The scripts, by their path inside the integration directory.
+const FILES: [(&str, &str); 5] = [
+    ("claritty.bash", include_str!("../../extra/shell-integration/claritty.bash")),
+    ("claritty.zsh", include_str!("../../extra/shell-integration/claritty.zsh")),
+    ("claritty.fish", include_str!("../../extra/shell-integration/claritty.fish")),
+    ("zsh/.zshenv", include_str!("../../extra/shell-integration/zsh/.zshenv")),
+    (
+        "fish/vendor_conf.d/claritty.fish",
+        include_str!("../../extra/shell-integration/fish/vendor_conf.d/claritty.fish"),
+    ),
+];
+
+/// What `XDG_DATA_DIRS` stands for when it is unset, by the XDG base directory specification.
+///
+/// fish 4.3 and later use the same. Older fish only looks in its own data directory then, so
+/// one installed outside of these reads their vendor files in addition.
+const DEFAULT_XDG_DATA_DIRS: &str = "/usr/local/share:/usr/share";
+
+/// Places bash distributions compile in as the system bashrc (`SYS_BASHRC`).
+const SYSTEM_BASHRCS: [&str; 3] = ["/etc/bash.bashrc", "/etc/bash/bashrc", "/etc/bashrc"];
+
+/// `[shell_integration]` config section.
+#[derive(ConfigDeserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct ShellIntegration {
+    /// Load the shell integration into the shells Claritty starts.
+    pub enabled: bool,
+
+    /// Inject into bash.
+    pub bash: bool,
+
+    /// Inject into zsh.
+    pub zsh: bool,
+
+    /// Inject into fish.
+    pub fish: bool,
+}
+
+impl Default for ShellIntegration {
+    fn default() -> Self {
+        Self { enabled: true, bash: true, zsh: true, fish: true }
+    }
+}
+
+/// Shells with an integration script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellKind {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl ShellKind {
+    /// Shell from the program's file name.
+    fn detect(program: &str) -> Option<Self> {
+        let name = Path::new(program).file_name()?.to_str()?;
+        match name.trim_start_matches('-') {
+            "bash" => Some(Self::Bash),
+            "zsh" => Some(Self::Zsh),
+            "fish" => Some(Self::Fish),
+            _ => None,
+        }
+    }
+
+    fn enabled(self, config: &ShellIntegration) -> bool {
+        match self {
+            Self::Bash => config.bash,
+            Self::Zsh => config.zsh,
+            Self::Fish => config.fish,
+        }
+    }
+
+    /// Environment variables whose value the injection passes on.
+    fn forwarded_vars(self) -> &'static [&'static str] {
+        match self {
+            Self::Bash => &["ENV", "HISTFILE", "HOME"],
+            Self::Zsh => &["ZDOTDIR"],
+            Self::Fish => &["XDG_DATA_DIRS"],
+        }
+    }
+}
+
+/// Changes to the pty options that load the integration.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Injection {
+    /// Arguments replacing the shell's own, when they need to change.
+    args: Option<Vec<String>>,
+
+    /// Variables to add to the shell's environment.
+    env: HashMap<String, String>,
+}
+
+/// Load the shell integration into the shell described by `pty`.
+///
+/// `shell` is the shell from the config, `None` for the user's login shell. Call this only when
+/// the user did not ask for a command of their own with `-e`.
+pub fn inject(config: &ShellIntegration, shell: Option<&Program>, pty: &mut PtyOptions) {
+    let env = |key: &str| std::env::var(key).ok();
+
+    let (program, args, default_shell) = match shell {
+        Some(shell) => (shell.program().to_owned(), shell.args(), false),
+        None => match env("SHELL") {
+            Some(program) => (program, &[][..], true),
+            None => {
+                debug!("Shell integration: SHELL is not set, not injecting");
+                return;
+            },
+        },
+    };
+
+    let Some(kind) = ShellKind::detect(&program) else {
+        debug!("Shell integration: no integration for {program}");
+        return;
+    };
+
+    // Values that are not UTF-8 cannot be passed on through the pty options.
+    if let Some(var) = kind
+        .forwarded_vars()
+        .iter()
+        .find(|var| std::env::var_os(var).is_some() && std::env::var(var).is_err())
+    {
+        warn!("Shell integration: {var} is not valid UTF-8, not injecting");
+        return;
+    }
+
+    // On macOS the login shell is started through `login`, which only works without arguments.
+    if cfg!(target_os = "macos") && default_shell && kind == ShellKind::Bash {
+        debug!("Shell integration: not injecting into the macOS login bash");
+        return;
+    }
+
+    let Some(injection) = prepare(config, &program, args, &env) else {
+        return;
+    };
+
+    debug!("Shell integration: injecting into {program}: {injection:?}");
+    if let Some(args) = injection.args {
+        pty.shell = Some(Shell::new(program, args));
+    }
+    pty.env.extend(injection.env);
+}
+
+/// Work out the injection for `program` started with `args`, writing the scripts to disk.
+///
+/// `env` looks up Claritty's environment.
+fn prepare(
+    config: &ShellIntegration,
+    program: &str,
+    args: &[String],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<Injection> {
+    let kind = ShellKind::detect(program)?;
+    if !config.enabled || !kind.enabled(config) || env(ENV_ENABLE).as_deref() == Some("0") {
+        debug!("Shell integration: disabled for {kind:?}");
+        return None;
+    }
+
+    let dir = match install_dir(env) {
+        Ok(dir) => dir,
+        Err(err) => {
+            warn!("Shell integration: could not write the scripts: {err}");
+            return None;
+        },
+    };
+
+    plan(kind, program, args, &dir, env)
+}
+
+/// Work out the injection for a shell, with the scripts in `dir`.
+fn plan(
+    kind: ShellKind,
+    program: &str,
+    args: &[String],
+    dir: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<Injection> {
+    let Some(dir) = dir.to_str() else {
+        warn!("Shell integration: {dir:?} is not valid UTF-8");
+        return None;
+    };
+
+    let mut injection = Injection::default();
+    let mut set = |key: &str, value: String| injection.env.insert(key.into(), value);
+    set(ENV_DIR, dir.into());
+
+    match kind {
+        ShellKind::Zsh => {
+            // Without startup files there is no `.zshenv` to put ZDOTDIR back.
+            if has_short_flag(args, 'f') || args.iter().any(|arg| arg == "--no-rcs") {
+                debug!("Shell integration: zsh started without startup files");
+                return None;
+            }
+
+            set("ZDOTDIR", format!("{dir}/zsh"));
+            if let Some(zdotdir) = env("ZDOTDIR") {
+                set("CLARITTY_SI_ZDOTDIR", zdotdir);
+            }
+        },
+        ShellKind::Bash => {
+            let Some(bash) = BashArgs::parse(args) else {
+                debug!("Shell integration: unsupported bash arguments {args:?}");
+                return None;
+            };
+
+            set("ENV", format!("{dir}/claritty.bash"));
+            set("CLARITTY_SI_BASH_INJECT", bash.flags);
+            if let Some(original) = env("ENV") {
+                set("CLARITTY_SI_BASH_ENV", original);
+            }
+            if let Some(rcfile) = bash.rcfile {
+                set("CLARITTY_SI_BASH_RCFILE", rcfile);
+            }
+
+            // In POSIX mode bash defaults to ~/.sh_history.
+            if env("HISTFILE").is_none() {
+                let home = env("HOME")
+                    .or_else(|| home::home_dir().and_then(|home| home.to_str().map(Into::into)));
+                if let Some(home) = home {
+                    set("HISTFILE", format!("{}/.bash_history", home.trim_end_matches('/')));
+                    set("CLARITTY_SI_BASH_UNEXPORT_HISTFILE", "1".into());
+                }
+            }
+
+            if let Some(system_bashrc) = system_bashrc(program, env) {
+                set("CLARITTY_SI_BASH_SYS_BASHRC", system_bashrc.into());
+            }
+
+            injection.args = Some(bash.args);
+        },
+        ShellKind::Fish => {
+            // Without config files the vendor file cannot put XDG_DATA_DIRS back.
+            if has_short_flag(args, 'N') || args.iter().any(|arg| arg == "--no-config") {
+                debug!("Shell integration: fish started without config files");
+                return None;
+            }
+
+            match env("XDG_DATA_DIRS").filter(|dirs| !dirs.is_empty()) {
+                Some(dirs) => set("XDG_DATA_DIRS", format!("{dir}:{dirs}")),
+                None => {
+                    set("XDG_DATA_DIRS", format!("{dir}:{DEFAULT_XDG_DATA_DIRS}"));
+                    set("CLARITTY_SI_FISH_XDG_UNSET", "1".into())
+                },
+            };
+            set("CLARITTY_SI_FISH_XDG_DIR", dir.into());
+        },
+    }
+
+    Some(injection)
+}
+
+/// Whether a short option cluster in `args` (`-if`) contains `flag`.
+fn has_short_flag(args: &[String], flag: char) -> bool {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .filter(|arg| arg.starts_with('-') && !arg.starts_with("--"))
+        .any(|arg| arg.contains(flag))
+}
+
+/// Arguments for bash with the injection.
+#[derive(Debug, PartialEq, Eq)]
+struct BashArgs {
+    /// Arguments to start bash with.
+    args: Vec<String>,
+
+    /// Startup options the script has to know about, `CLARITTY_SI_BASH_INJECT`.
+    flags: String,
+
+    /// `--rcfile` argument.
+    rcfile: Option<String>,
+}
+
+impl BashArgs {
+    /// Arguments for an interactive bash, `None` when the injection does not handle them.
+    ///
+    /// Anything that runs a command or a script, or changes the startup files in ways the
+    /// injection does not replicate, is refused.
+    fn parse(args: &[String]) -> Option<Self> {
+        let mut parsed =
+            Self { args: vec!["--posix".into()], flags: String::from("1"), rcfile: None };
+
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--login" | "--noediting" => parsed.args.push(arg.clone()),
+                "--norc" | "--noprofile" => {
+                    parsed.flags.push(' ');
+                    parsed.flags.push_str(arg);
+                    parsed.args.push(arg.clone());
+                },
+                // The script sources it in place of ~/.bashrc.
+                "--rcfile" | "--init-file" => parsed.rcfile = Some(args.next()?.clone()),
+                short
+                    if short.len() > 1
+                        && short.starts_with('-')
+                        && short[1..].chars().all(|flag| matches!(flag, 'i' | 'l')) =>
+                {
+                    parsed.args.push(arg.clone())
+                },
+                _ => return None,
+            }
+        }
+
+        Some(parsed)
+    }
+}
+
+/// System bashrc compiled into the bash executable `program`.
+///
+/// `Some("")` when it has none, `None` when that could not be found out.
+fn system_bashrc(program: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let path = if program.contains('/') {
+        PathBuf::from(program)
+    } else {
+        let path = env("PATH")?;
+        std::env::split_paths(&path).map(|dir| dir.join(program)).find(|path| path.is_file())?
+    };
+
+    // Bash is a couple of megabytes; anything much larger is not a bash binary.
+    let metadata = std::fs::metadata(&path).ok()?;
+    if metadata.len() > 64 * 1024 * 1024 {
+        return None;
+    }
+    let binary = std::fs::read(&path).ok()?;
+
+    // Only an executable binary has the string in it; a wrapper script does not.
+    const MAGICS: [&[u8]; 5] = [
+        b"\x7fELF",
+        b"\xcf\xfa\xed\xfe",
+        b"\xce\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+        b"\xbe\xba\xfe\xca",
+    ];
+    if !MAGICS.iter().any(|magic| binary.starts_with(magic)) {
+        return None;
+    }
+
+    let found = SYSTEM_BASHRCS.into_iter().find(|candidate| {
+        let needle = [candidate.as_bytes(), b"\0"].concat();
+        binary.windows(needle.len()).any(|window| window == needle)
+    });
+    Some(found.unwrap_or(""))
+}
+
+/// Write the scripts to a private per-user directory and return it.
+///
+/// The directory is named after a hash of the scripts, so Claritty versions running side by side
+/// do not overwrite each other's scripts.
+#[cfg(unix)]
+fn install_dir(env: &dyn Fn(&str) -> Option<String>) -> io::Result<PathBuf> {
+    let base = base_dir(env)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no runtime or cache directory"))?;
+    install(&base)
+}
+
+#[cfg(not(unix))]
+fn install_dir(_env: &dyn Fn(&str) -> Option<String>) -> std::io::Result<PathBuf> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "shell integration needs unix"))
+}
+
+/// `$XDG_RUNTIME_DIR`, or the cache directory when it is not set.
+///
+/// The runtime directory is private to the user by specification. The cache directory is in
+/// the user's home. Either way the shared temporary directory is avoided.
+#[cfg(unix)]
+fn base_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let absolute = |dir: String| Some(PathBuf::from(dir)).filter(|dir| dir.is_absolute());
+
+    if let Some(runtime) = env("XDG_RUNTIME_DIR").and_then(absolute).filter(|dir| dir.is_dir()) {
+        return Some(runtime);
+    }
+
+    let cache = env("XDG_CACHE_HOME")
+        .and_then(absolute)
+        .or_else(|| env("HOME").and_then(absolute).map(|home| home.join(".cache")))?;
+    fs::create_dir_all(&cache).ok()?;
+    Some(cache)
+}
+
+/// Write the scripts below `base` and return the directory holding them.
+#[cfg(unix)]
+fn install(base: &Path) -> io::Result<PathBuf> {
+    let root = base.join("claritty");
+    private_dir(&root)?;
+
+    let dir = root.join(format!("shell-integration-{:016x}", scripts_hash()));
+    private_dir(&dir)?;
+
+    for (name, contents) in FILES {
+        let path = dir.join(name);
+        // The parents are inside the private directory, so they can be created as usual.
+        if let Some(parent) = path.parent() {
+            DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+        }
+        write_if_changed(&path, contents.as_bytes())?;
+    }
+
+    Ok(dir)
+}
+
+/// Make sure `path` is a directory only the current user can get into.
+///
+/// It is created when missing. An existing one that is a symlink or belongs to someone else is
+/// refused rather than used.
+#[cfg(unix)]
+fn private_dir(path: &Path) -> io::Result<()> {
+    match DirBuilder::new().mode(0o700).create(path) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => (),
+    }
+
+    let metadata = fs::symlink_metadata(path)?;
+    let euid = unsafe { libc::geteuid() };
+    if !metadata.file_type().is_dir() || metadata.uid() != euid {
+        let message = format!("{path:?} is not a directory owned by the current user");
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
+    }
+
+    if metadata.mode() & 0o077 != 0 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+
+    Ok(())
+}
+
+/// Replace `path` with `contents` unless it already has them, without readers ever seeing a
+/// partly written file.
+#[cfg(unix)]
+fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|current| current == contents) {
+        return Ok(());
+    }
+
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("script");
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&temp);
+
+    let result = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .and_then(|mut file| file.write_all(contents))
+        .and_then(|_| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+/// FNV-1a over the scripts' names and contents.
+fn scripts_hash() -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for (name, contents) in FILES {
+        for byte in name.bytes().chain([0]).chain(contents.bytes()).chain([0]) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash
+}

@@ -30,6 +30,7 @@ use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::tty;
 
+use crate::claritty::shell_integration;
 use crate::cli::{ParsedOptions, WindowOptions};
 use crate::clipboard::Clipboard;
 use crate::config::UiConfig;
@@ -174,6 +175,9 @@ impl WindowContext {
     ) -> Result<Self, Box<dyn Error>> {
         let mut pty_config = config.pty_config();
         options.terminal_options.override_pty_config(&mut pty_config);
+        if options.terminal_options.command().is_none() {
+            shell_integration::inject(&config.shell_integration, config.shell(), &mut pty_config);
+        }
 
         let preserve_title = options.window_identity.title.is_some();
 

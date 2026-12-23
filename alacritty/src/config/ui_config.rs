@@ -18,6 +18,7 @@ use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::tty::{Options as PtyOptions, Shell};
 
+use crate::claritty::shell_integration::ShellIntegration;
 use crate::config::LOG_TARGET_CONFIG;
 use crate::config::bell::BellConfig;
 use crate::config::bindings::{
@@ -86,6 +87,9 @@ pub struct UiConfig {
     /// Config for the alacritty_terminal itself.
     pub terminal: Terminal,
 
+    /// Claritty shell integration.
+    pub shell_integration: ShellIntegration,
+
     /// Keyboard configuration.
     keyboard: Keyboard,
 
@@ -129,7 +133,7 @@ impl UiConfig {
 
     /// Derive [`PtyOptions`] from the config.
     pub fn pty_config(&self) -> PtyOptions {
-        let shell = self.terminal.shell.clone().or_else(|| self.shell.clone()).map(Into::into);
+        let shell = self.shell().cloned().map(Into::into);
         let working_directory =
             self.working_directory.clone().or_else(|| self.general.working_directory.clone());
         PtyOptions {
@@ -140,6 +144,11 @@ impl UiConfig {
             #[cfg(target_os = "windows")]
             escape_args: false,
         }
+    }
+
+    /// Shell program from the config, `None` for the user's login shell.
+    pub fn shell(&self) -> Option<&Program> {
+        self.terminal.shell.as_ref().or(self.shell.as_ref())
     }
 
     #[inline]
