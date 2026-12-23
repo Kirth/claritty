@@ -10,13 +10,17 @@ use crate::index::{Column, Line, Point};
 use crate::term::cell::{Flags, ResetDiscriminant};
 use crate::vte::ansi::{CharsetIndex, StandardCharset};
 
+mod marks;
 pub mod resize;
 mod row;
 mod storage;
 #[cfg(test)]
 mod tests;
 
-pub use self::row::{Row, RowMark};
+use self::marks::LostMarks;
+pub use self::marks::RowMark;
+pub(crate) use self::marks::RowMarks;
+pub use self::row::Row;
 use self::storage::Storage;
 
 pub trait GridCell: Sized {
@@ -135,6 +139,10 @@ pub struct Grid<T> {
 
     /// Maximum number of lines in history.
     max_scroll_limit: usize,
+
+    /// Claritty: command block marks that are no longer on a row.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    lost_marks: LostMarks,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -145,6 +153,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             display_offset: 0,
             saved_cursor: Cursor::default(),
             cursor: Cursor::default(),
+            lost_marks: LostMarks::default(),
             lines,
             columns,
         }
@@ -154,6 +163,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     pub fn update_history(&mut self, history_size: usize) {
         let current_history_size = self.history_size();
         if current_history_size > history_size {
+            self.evict_top(current_history_size - history_size);
             self.raw.shrink_lines(current_history_size - history_size);
         }
         self.display_offset = min(self.display_offset, history_size);
@@ -182,6 +192,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     fn decrease_scroll_limit(&mut self, count: usize) {
         let count = min(count, self.history_size());
         if count != 0 {
+            self.evict_top(count);
             self.raw.shrink_lines(min(count, self.history_size()));
             self.display_offset = min(self.display_offset, self.history_size());
         }
@@ -193,6 +204,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        // Claritty: the rows at the bottom of the region are lost.
+        let lost = min(positions, (region.end - region.start).0 as usize);
+        for line in (region.end.0 - lost as i32..region.end.0).map(Line::from) {
+            let marks = self.raw[line].take_marks();
+            self.erase_marks(marks);
+        }
+
         // When rotating the entire region, just reset everything.
         if region.end - region.start <= positions {
             for i in (region.start.0..region.end.0).map(Line::from) {
@@ -254,6 +272,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        // Claritty: the rows at the top of the region are lost unless they move into history.
+        if region.start != 0 {
+            let lost = min(positions, (region.end - region.start).0 as usize);
+            for line in (region.start.0..region.start.0 + lost as i32).map(Line::from) {
+                let marks = self.raw[line].take_marks();
+                self.erase_marks(marks);
+            }
+        }
+
         // When rotating the entire region with fixed lines at the top, just reset everything.
         if region.end - region.start <= positions && region.start != 0 {
             for i in (region.start.0..region.end.0).map(Line::from) {
@@ -267,6 +294,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         if region.start == 0 {
             // Create scrollback for the new lines.
             self.increase_scroll_limit(positions);
+
+            // Claritty: whatever the history has no room for is evicted.
+            self.evict_top(positions);
 
             // Swap the lines fixed at the top to their target positions after rotation.
             //
@@ -304,6 +334,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         for i in (region.end.0 - positions as i32..region.end.0).map(Line::from) {
             self.raw[i].reset(&self.cursor.template);
         }
+
+        if region.start == 0 {
+            self.moved_into_history(positions);
+        }
     }
 
     pub fn clear_viewport<D>(&mut self)
@@ -328,6 +362,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         // Reset rotated lines.
         for line in (0..(self.lines - positions)).map(Line::from) {
+            let marks = self.raw[line].take_marks();
+            self.erase_marks(marks);
             self.raw[line].reset(&self.cursor.template);
         }
     }
@@ -347,8 +383,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Reset all visible lines.
         let range = self.topmost_line().0..(self.screen_lines() as i32);
         for line in range.map(Line::from) {
+            let marks = self.raw[line].take_marks();
+            self.erase_marks(marks);
             self.raw[line].reset(&self.cursor.template);
         }
+        self.forget_evicted();
     }
 }
 
@@ -375,12 +414,16 @@ impl<T> Grid<T> {
         debug_assert!(end <= self.screen_lines() as i32);
 
         for line in (start.0..end.0).map(Line::from) {
+            let marks = self.raw[line].take_marks();
+            self.erase_marks(marks);
             self.raw[line].reset(&self.cursor.template);
         }
     }
 
     #[inline]
     pub fn clear_history(&mut self) {
+        self.evict_top(self.history_size());
+
         // Explicitly purge all lines from history.
         self.raw.shrink_lines(self.history_size());
 

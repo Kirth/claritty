@@ -7,24 +7,10 @@ use std::{iter, slice};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use claritty_core::{BlockId, RowKind};
-
 use crate::grid::GridCell;
+use crate::grid::marks::RowMarks;
 use crate::index::Column;
 use crate::term::cell::ResetDiscriminant;
-
-/// Claritty: command block mark attached to a grid row.
-///
-/// The mark moves with its row through scrolling and reflow and is dropped when the row is
-/// reset or evicted from the scrollback history.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RowMark {
-    /// Block the row belongs to.
-    pub block: BlockId,
-
-    /// Where the row sits within its block.
-    pub kind: RowKind,
-}
 
 /// A row in the grid.
 #[derive(Default, Clone, Debug)]
@@ -38,9 +24,9 @@ pub struct Row<T> {
     /// since the last reset. All cells after this point are guaranteed to be equal.
     pub(crate) occ: usize,
 
-    /// Claritty: command block mark, not part of the serialized grid.
+    /// Claritty: command block marks, not part of the serialized grid.
     #[cfg_attr(feature = "serde", serde(skip))]
-    mark: Option<RowMark>,
+    marks: RowMarks,
 }
 
 impl<T: PartialEq> PartialEq for Row<T> {
@@ -53,7 +39,7 @@ impl<T: Default> Row<T> {
     /// Create a new terminal row.
     pub fn new(columns: usize) -> Row<T> {
         let inner = iter::repeat_with(T::default).take(columns).collect();
-        Row { inner, occ: 0, mark: None }
+        Row { inner, occ: 0, marks: RowMarks::default() }
     }
 
     /// Increase the number of columns in the row.
@@ -108,7 +94,7 @@ impl<T: Default> Row<T> {
         }
 
         self.occ = 0;
-        self.mark = None;
+        self.marks = RowMarks::default();
     }
 }
 
@@ -116,25 +102,23 @@ impl<T: Default> Row<T> {
 impl<T> Row<T> {
     #[inline]
     pub fn from_vec(vec: Vec<T>, occ: usize) -> Row<T> {
-        Row { inner: vec, occ, mark: None }
+        Row { inner: vec, occ, marks: RowMarks::default() }
     }
 
-    /// Claritty: command block mark of this row.
+    /// Claritty: command block marks of this row.
     #[inline]
-    pub fn mark(&self) -> Option<RowMark> {
-        self.mark
+    pub(crate) fn marks(&self) -> &RowMarks {
+        &self.marks
     }
 
-    /// Claritty: set or clear the command block mark of this row.
     #[inline]
-    pub fn set_mark(&mut self, mark: Option<RowMark>) {
-        self.mark = mark;
+    pub(crate) fn marks_mut(&mut self) -> &mut RowMarks {
+        &mut self.marks
     }
 
-    /// Claritty: remove the command block mark from this row.
     #[inline]
-    pub fn take_mark(&mut self) -> Option<RowMark> {
-        self.mark.take()
+    pub(crate) fn take_marks(&mut self) -> RowMarks {
+        std::mem::take(&mut self.marks)
     }
 
     #[inline]

@@ -152,7 +152,7 @@ impl<T> Storage<T> {
     /// instructions.
     pub fn swap(&mut self, a: Line, b: Line) {
         // Claritty: rows carry a block mark, so they are larger than upstream's four words.
-        debug_assert_eq!(mem::size_of::<Row<T>>() % mem::size_of::<usize>(), 0);
+        const { assert!(mem::size_of::<Row<T>>() % mem::size_of::<usize>() == 0) };
         let words = mem::size_of::<Row<T>>() / mem::size_of::<usize>();
 
         let a = self.compute_index(a);

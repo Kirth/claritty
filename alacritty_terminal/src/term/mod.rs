@@ -705,9 +705,26 @@ impl<T> Term<T> {
         delta = cmp::min(cmp::max(delta, min_delta), history_size as i32);
         self.vi_mode_cursor.point.line += delta;
 
+        // Claritty: reflow moves the cursor and the start of the user's input to other columns.
+        let has_input = self.begin_input_reflow();
+        let captured_column = |term: &Self| {
+            let cursor = &term.primary_grid().cursor;
+            cursor.point.column.0 + usize::from(cursor.input_needs_wrap)
+        };
+        let old_column = captured_column(self);
+
         let is_alt = self.mode.contains(TermMode::ALT_SCREEN);
         self.grid.resize(!is_alt, num_lines, num_cols);
         self.inactive_grid.resize(is_alt, num_lines, num_cols);
+
+        let new_column = captured_column(self);
+        if let Some(capture) = &mut self.blocks.capture {
+            capture.reflow(capture.position(old_column), new_column);
+        }
+        self.restore_erased_marks(self.primary_grid().cursor.point.line);
+        if has_input {
+            self.finish_input_reflow();
+        }
 
         // Invalidate selection and tabs only when necessary.
         if old_cols != num_cols {
@@ -791,6 +808,7 @@ impl<T> Term<T> {
 
         // Scroll between origin and bottom
         self.grid.scroll_down(&region, lines);
+        self.restore_erased_marks(self.grid.cursor.point.line);
         self.mark_fully_damaged();
     }
 
@@ -810,6 +828,7 @@ impl<T> Term<T> {
         self.selection = self.selection.take().and_then(|s| s.rotate(self, &region, lines as i32));
 
         self.grid.scroll_up(&region, lines);
+        self.restore_erased_marks(origin);
 
         // Scroll vi mode cursor.
         let viewport_top = Line(-(self.grid.display_offset() as i32));
@@ -831,6 +850,8 @@ impl<T> Term<T> {
 
         // Clear grid.
         self.grid.reset_region(..);
+        self.restore_erased_marks(Line(0));
+        capture!(self, |capture| capture.clear());
         self.mark_fully_damaged();
     }
 
@@ -999,6 +1020,13 @@ impl<T> Term<T> {
 
         capture!(self, |capture| capture.wrap(self.grid.columns()));
 
+        // Claritty: a block starting behind the last cell starts on the next row instead.
+        let line = self.grid.cursor.point.line;
+        let columns = self.grid.columns();
+        let marks = self.grid[line].marks_mut();
+        let wrapped_marks =
+            if marks.is_empty() { Default::default() } else { marks.split_off(columns) };
+
         self.grid.cursor_cell().flags.insert(Flags::WRAPLINE);
 
         if self.grid.cursor.point.line + 1 >= self.scroll_region.end {
@@ -1006,6 +1034,11 @@ impl<T> Term<T> {
         } else {
             self.damage_cursor();
             self.grid.cursor.point.line += 1;
+        }
+
+        if !wrapped_marks.is_empty() {
+            let line = self.grid.cursor.point.line;
+            self.grid[line].marks_mut().append(wrapped_marks, 0);
         }
 
         self.grid.cursor.point.column = Column(0);
@@ -1151,10 +1184,19 @@ impl<T: EventListener> Handler for Term<T> {
             for col in (col.0..(columns - width)).rev() {
                 row.swap(col + width, col);
             }
+
+            capture!(self, |capture| capture.insert(col.0, width, columns));
         }
 
         if width == 1 {
-            capture!(self, |capture| capture.write(self.grid.cursor.point.column.0, c, 1));
+            capture!(self, |capture| {
+                let cursor = &self.grid.cursor;
+                let c = cursor.charsets[self.active_charset].map(c);
+                if matches!(c, '%' | '#') && cursor.template.flags.contains(Flags::INVERSE) {
+                    capture.eol_mark(cursor.point.column.0, columns);
+                }
+                capture.write(cursor.point.column.0, c, 1)
+            });
             self.write_at_cursor(c);
         } else {
             if self.grid.cursor.point.column + 1 >= columns {
@@ -1263,6 +1305,8 @@ impl<T: EventListener> Handler for Term<T> {
         for cell in &mut row[source.0..destination] {
             *cell = bg.into();
         }
+
+        capture!(self, |capture| capture.insert(source.0, count, self.grid.columns()));
     }
 
     #[inline]
@@ -1828,6 +1872,9 @@ impl<T: EventListener> Handler for Term<T> {
                     *cell = bg.into();
                 }
 
+                self.restore_erased_marks(Line(0));
+                capture!(self, |capture| capture.erase_above(cursor.column.0));
+
                 let range = Line(0)..=cursor.line;
                 self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
             },
@@ -1840,6 +1887,12 @@ impl<T: EventListener> Handler for Term<T> {
                 if (cursor.line.0 as usize) < screen_lines - 1 {
                     self.grid.reset_region((cursor.line + 1)..);
                 }
+
+                self.restore_erased_marks(cursor.line);
+                capture!(self, |capture| {
+                    let columns = self.grid.columns();
+                    capture.erase(cursor.column.0, columns, columns)
+                });
 
                 let range = cursor.line..Line(screen_lines as i32);
                 self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
@@ -1854,6 +1907,9 @@ impl<T: EventListener> Handler for Term<T> {
 
                     // Compute number of lines scrolled by clearing the viewport.
                     let lines = self.grid.display_offset().saturating_sub(old_offset);
+
+                    self.restore_erased_marks(Line(0));
+                    capture!(self, |capture| capture.clear());
 
                     self.vi_mode_cursor.point.line =
                         (self.vi_mode_cursor.point.line - lines).grid_clamp(self, Boundary::Grid);
@@ -1900,7 +1956,6 @@ impl<T: EventListener> Handler for Term<T> {
         self.cursor_style = None;
         self.grid.reset();
         self.inactive_grid.reset();
-        self.sweep_blocks();
         self.scroll_region = Line(0)..Line(self.screen_lines() as i32);
         self.tabs = TabStops::new(self.columns());
         self.title_stack = Vec::new();
@@ -1913,6 +1968,10 @@ impl<T: EventListener> Handler for Term<T> {
         // Preserve vi mode across resets.
         self.mode &= TermMode::VI;
         self.mode.insert(TermMode::default());
+
+        self.restore_erased_marks(Line(0));
+        self.sweep_blocks();
+        capture!(self, |capture| capture.clear());
 
         self.event_proxy.send_event(Event::CursorBlinkingChange);
         self.mark_fully_damaged();
