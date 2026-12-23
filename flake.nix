@@ -48,5 +48,12 @@
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (windowing ++ fonts);
           };
         });
+
+      packages = forAllSystems (pkgs: rec {
+        claritty = pkgs.callPackage ./nix/package.nix {
+          gitHash = self.shortRev or self.dirtyShortRev or null;
+        };
+        default = claritty;
+      });
     };
 }
