@@ -35,6 +35,7 @@ use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 use alacritty_terminal::vi_mode::ViMotion;
 use alacritty_terminal::vte::ansi::{ClearMode, Handler};
 
+use crate::claritty::overlay::DemoLayer;
 use crate::clipboard::Clipboard;
 #[cfg(target_os = "macos")]
 use crate::config::window::Decorations;
@@ -402,6 +403,12 @@ impl<T: EventListener> Execute<T> for Action {
                 ctx.mark_dirty();
             },
             Action::ClearHistory => ctx.terminal_mut().clear_screen(ClearMode::Saved),
+            Action::ToggleOverlayDemo => {
+                if let Some(demo) = ctx.display().overlay.layer_mut::<DemoLayer>() {
+                    demo.toggle();
+                    ctx.mark_dirty();
+                }
+            },
             Action::ClearLogNotice => ctx.pop_message(),
             #[cfg(not(target_os = "macos"))]
             Action::CreateNewWindow => ctx.create_new_window(),

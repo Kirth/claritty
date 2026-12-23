@@ -247,6 +247,9 @@ pub enum Action {
     /// Start a backward buffer search.
     SearchBackward,
 
+    /// Toggle the Claritty overlay demo, when enabled with `debug.overlay_demo`.
+    ToggleOverlayDemo,
+
     /// No action.
     None,
 }

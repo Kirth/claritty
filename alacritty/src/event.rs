@@ -1,6 +1,7 @@
 //! Process window events.
 
 use crate::ConfigMonitor;
+use crate::claritty::overlay;
 use glutin::config::GetGlConfig;
 use std::borrow::Cow;
 use std::cmp::min;
@@ -565,6 +566,7 @@ pub enum EventType {
     #[cfg(unix)]
     Shutdown,
     Frame,
+    OverlayRepaint,
 }
 
 impl From<TerminalEvent> for EventType {
@@ -1851,6 +1853,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
         match event {
             WinitEvent::UserEvent(Event { payload, .. }) => match payload {
                 EventType::SearchNext => self.ctx.goto_match(None),
+                EventType::OverlayRepaint => *self.ctx.dirty = true,
                 EventType::Scroll(scroll) => self.ctx.scroll(scroll),
                 EventType::BlinkCursor => {
                     // Only change state when timeout isn't reached, since we could get
@@ -1948,6 +1951,10 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 | EventType::Frame => (),
             },
             WinitEvent::WindowEvent { event, .. } => {
+                if overlay::handle_window_event(self, &event) {
+                    return;
+                }
+
                 match event {
                     WindowEvent::CloseRequested => {
                         // User asked to close the window, so no need to hold it.

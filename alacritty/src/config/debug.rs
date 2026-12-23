@@ -25,6 +25,9 @@ pub struct Debug {
     /// Use EGL as display API if the current platform allows it.
     pub prefer_egl: bool,
 
+    /// Enable the Claritty overlay demo layer, toggled by the `ToggleOverlayDemo` action.
+    pub overlay_demo: bool,
+
     /// Record ref test.
     #[config(skip)]
     #[serde(skip_serializing)]
@@ -42,6 +45,7 @@ impl Default for Debug {
             ref_test: Default::default(),
             renderer: Default::default(),
             prefer_egl: Default::default(),
+            overlay_demo: Default::default(),
         }
     }
 }

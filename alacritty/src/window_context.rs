@@ -30,7 +30,7 @@ use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::tty;
 
-use crate::claritty::shell_integration;
+use crate::claritty::{overlay, shell_integration};
 use crate::cli::{ParsedOptions, WindowOptions};
 use crate::clipboard::Clipboard;
 use crate::config::UiConfig;
@@ -392,6 +392,9 @@ impl WindowContext {
 
         // Redraw the window.
         let terminal = self.terminal.lock();
+        let scale_factor = self.display.window.scale_factor;
+        let size_info = self.display.size_info;
+        self.display.overlay.prepare(&terminal, &size_info, scale_factor);
         self.display.draw(
             terminal,
             scheduler,
@@ -414,7 +417,7 @@ impl WindowContext {
             WinitEvent::AboutToWait
             | WinitEvent::WindowEvent { event: WindowEvent::RedrawRequested, .. } => {
                 // Skip further event handling with no staged updates.
-                if self.event_queue.is_empty() {
+                if self.event_queue.is_empty() && !self.display.overlay.has_pending() {
                     return;
                 }
 
@@ -461,6 +464,7 @@ impl WindowContext {
         for event in self.event_queue.drain(..) {
             processor.handle_event(event);
         }
+        overlay::process_pending(&mut processor);
 
         // Process DisplayUpdate events.
         if self.display.pending_update.dirty {

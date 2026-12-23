@@ -36,6 +36,7 @@ use alacritty_terminal::term::{
 };
 use alacritty_terminal::vte::ansi::{CursorShape, NamedColor};
 
+use crate::claritty::overlay::Overlay;
 use crate::config::UiConfig;
 use crate::config::debug::RendererPreference;
 use crate::config::font::Font;
@@ -60,11 +61,11 @@ use crate::string::{ShortenDirection, StrShortener};
 pub mod color;
 pub mod content;
 pub mod cursor;
+pub mod damage;
 pub mod hint;
 pub mod window;
 
 mod bell;
-mod damage;
 mod meter;
 
 /// Label for the forward terminal search bar.
@@ -385,6 +386,9 @@ pub struct Display {
     /// Font size used by the window.
     pub font_size: FontSize,
 
+    /// Claritty's egui overlay.
+    pub overlay: Overlay,
+
     // Mouse point position when highlighting hints.
     hint_mouse_point: Option<Point>,
 
@@ -529,6 +533,7 @@ impl Display {
             size_info,
             font_size,
             window,
+            overlay: Overlay::new(config),
             pending_renderer_update: Default::default(),
             vi_highlighted_hint_age: Default::default(),
             highlighted_hint_age: Default::default(),
@@ -578,6 +583,8 @@ impl Display {
         let raw_window_handle = Some(self.window.raw_window_handle());
         let context = platform::create_gl_context(&gl_display, &gl_config, raw_window_handle)
             .expect("failed to recreate context.");
+
+        self.overlay.on_context_lost();
 
         // Drop the old context and renderer.
         unsafe {
@@ -1016,6 +1023,10 @@ impl Display {
             self.draw_hyperlink_preview(config, cursor_point, display_offset);
         }
 
+        // Draw Claritty's overlay on top of everything.
+        let damage_tracker = &mut self.damage_tracker;
+        self.overlay.draw(&mut self.window, &self.context, &size_info, damage_tracker, scheduler);
+
         // Notify winit that we're about to present.
         self.window.pre_present_notify();
 
@@ -1051,6 +1062,7 @@ impl Display {
         self.damage_tracker.debug = config.debug.highlight_damage;
         self.visual_bell.update_config(&config.bell);
         self.colors = List::from(&config.colors);
+        self.overlay.update_config(config);
     }
 
     /// Update the mouse/vi mode cursor hint highlighting.
@@ -1463,6 +1475,7 @@ impl Drop for Display {
         // Switch OpenGL context before dropping, otherwise objects (like programs) from other
         // contexts might be deleted when dropping renderer.
         self.make_current();
+        self.overlay.destroy_gl();
         unsafe {
             ManuallyDrop::drop(&mut self.renderer);
             ManuallyDrop::drop(&mut self.context);

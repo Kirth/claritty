@@ -285,6 +285,11 @@ impl Window {
         self.mouse_visible
     }
 
+    /// The underlying winit window.
+    pub fn winit_window(&self) -> &WinitWindow {
+        &self.window
+    }
+
     #[cfg(not(any(target_os = "macos", windows)))]
     pub fn get_platform_window(
         identity: &Identity,
