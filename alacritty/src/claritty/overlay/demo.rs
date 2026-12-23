@@ -29,7 +29,9 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Term;
 
-use crate::claritty::overlay::{FrameInfo, GridPress, OverlayAction, OverlayLayer, OverlayWaker};
+use crate::claritty::overlay::{
+    FrameInfo, GridPress, OverlayAction, OverlayLayer, OverlayWaker, PointerState,
+};
 use crate::event::EventProxy;
 
 /// Columns between the anchor cell and the chip.
@@ -284,8 +286,8 @@ impl OverlayLayer for DemoLayer {
         self.focus_text
     }
 
-    fn wants_pointer_moves(&self) -> bool {
-        self.open
+    fn on_pointer_change(&mut self, _pointer: &PointerState, moved: bool) -> bool {
+        self.open && moved
     }
 
     fn on_grid_press(&mut self, press: &GridPress, _actions: &mut Vec<OverlayAction>) -> bool {

@@ -106,9 +106,13 @@
 //!   `egui::Window`, a popup, ... except in the `Background` order) and drags that started in
 //!   egui go to egui only. Everything else goes to the terminal as before, and drags that started
 //!   in the terminal stay with the terminal.
-//! - **Hovering the terminal** does not cause frames, unless a layer returns `true` from
-//!   [`OverlayLayer::wants_pointer_moves`]: then there is one whenever the pointer enters another
-//!   cell, given in [`FrameInfo::pointer`].
+//! - **Hovering the terminal** does not cause frames by itself. Every layer, visible or not, is
+//!   told through [`OverlayLayer::on_pointer_change`] when the pointer enters another cell, or
+//!   anything else in [`PointerState`] changes, and returns `true` if that needs a frame. In that
+//!   frame [`FrameInfo::pointer`] is the cell under the pointer.
+//! - **Covering the terminal**: what a layer paints in egui's `Background` order does not take
+//!   pointer input. [`OverlayLayer::covers`] tells the layers registered after it which cells are
+//!   hidden that way; they find the answer in [`FrameInfo::pointer_covered`].
 //! - **Clicking the terminal**: every layer, visible or not, is offered presses on grid cells
 //!   through [`OverlayLayer::on_grid_press`] before the terminal handles them. A layer that wants
 //!   clicks without taking anything away from text selection uses [`OverlayLayer::on_grid_click`]
@@ -116,8 +120,7 @@
 //!   released without the pointer having moved. The conditions are those of Alacritty's own hints.
 //! - **Links**: text a layer returns from [`OverlayLayer::link`] is underlined by the terminal,
 //!   exactly like Alacritty's hints, and gets their mouse cursor. No layer has to be visible for
-//!   that. [`OverlayLayer::on_pointer_change`] tells a layer about everything links depend on and
-//!   lets it decide which changes need a frame.
+//!   that.
 //! - **Keyboard**: goes to the layer that owns it (see below), otherwise to the terminal, Tab
 //!   included. Repeats and the release of a key always follow its press. If the press made its
 //!   layer close or give up the keyboard, they are dropped; holding Enter in a menu does not
@@ -225,7 +228,8 @@ pub type CellRange = RangeInclusive<Point<usize>>;
 
 /// Layers every window starts with.
 ///
-/// Feature layers register here, one line each.
+/// Feature layers register here, one line each. Later ones are drawn on top, and know what
+/// earlier ones [cover](OverlayLayer::covers).
 fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
     let mut layers: Vec<Box<dyn OverlayLayer>> = vec![
         Box::new(BlocksLayer::new(config)),
@@ -282,27 +286,24 @@ pub trait OverlayLayer: Any {
         None
     }
 
-    /// Whether to draw a frame whenever the pointer moves to another terminal cell, so
-    /// [`FrameInfo::pointer`] stays current. Also asked while the layer is hidden, so it can show
-    /// itself from [`Self::prepare`]; keep it `false` whenever hovering does not matter.
-    fn wants_pointer_moves(&self) -> bool {
+    /// Something in [`PointerState`] changed. Return `true` to draw a frame.
+    ///
+    /// `moved` is set if the cell did, which is all that layers without interest in modifiers and
+    /// the like have to look at. Nothing is drawn for a pointer moving over the terminal unless a
+    /// layer asks for it here, so return `true` only if the frame would look different.
+    ///
+    /// Also called while the layer is hidden, so it can show itself in [`Self::prepare`].
+    fn on_pointer_change(&mut self, _pointer: &PointerState, _moved: bool) -> bool {
         false
     }
 
-    /// The pointer moved to another terminal cell, or off the grid or onto egui (`None`). Return
-    /// `true` to draw a frame.
+    /// Whether the terminal cell is taken by something this layer paints in egui's background
+    /// order, which lets the pointer through. Asked after [`Self::prepare`].
     ///
-    /// Implement this instead of [`Self::wants_pointer_moves`] if only some cells matter.
-    fn pointer_moved(&mut self, _cell: Option<Point<usize>>) -> bool {
-        self.wants_pointer_moves()
-    }
-
-    /// Something about the pointer changed: the cell it is on, modifiers, or whether the
-    /// application gets mouse events. Return `true` to draw a frame.
-    ///
-    /// Also called while the layer is hidden. This is the finer grained alternative to
-    /// [`Self::wants_pointer_moves`].
-    fn on_pointer_change(&mut self, _pointer: &PointerState) -> bool {
+    /// Layers registered later find the answer for the cell under the pointer in
+    /// [`FrameInfo::pointer_covered`]. Clicks still arrive in [`Self::on_grid_click`], consume
+    /// them there if they must not do anything to the text below.
+    fn covers(&self, _cell: Point<usize>) -> bool {
         false
     }
 
@@ -734,6 +735,7 @@ impl Overlay {
         frame.terminal_hint = self.terminal_hint;
         for layer in &mut self.layers {
             layer.prepare(terminal, &frame);
+            frame.pointer_covered |= frame.pointer.is_some_and(|cell| layer.covers(cell));
         }
         let link = self.layers.iter().find_map(|layer| layer.link());
         if link != self.link.as_ref() {

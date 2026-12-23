@@ -81,6 +81,11 @@ impl Fixture {
         Some(path.strip_prefix(self.dir.path().to_str().unwrap()).unwrap().into())
     }
 
+    fn point(&mut self, pointer: &PointerState) -> bool {
+        let moved = self.layer.pointer.cell != pointer.cell;
+        self.layer.on_pointer_change(pointer, moved)
+    }
+
     fn click(
         &mut self,
         line: usize,
@@ -235,6 +240,21 @@ fn menu_closes_when_its_link_is_gone() {
 }
 
 #[test]
+fn no_links_on_covered_cells() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, "a.txt\r\n");
+    assert!(fixture.hover(1, 0).is_some());
+
+    let mut frame = fixture.frame(Some((1, 0)));
+    frame.pointer_covered = true;
+    fixture.layer.update(&fixture.terminal, &frame);
+    assert_eq!(fixture.layer.link(), None);
+    fixture.click(1, 0, ModifiersState::empty());
+    assert!(!fixture.layer.visible());
+}
+
+#[test]
 fn tracking() {
     let mut fixture = Fixture::new();
     let top = fixture.dir.path().to_owned();
@@ -249,39 +269,39 @@ fn tracking() {
     let shift = ModifiersState::SHIFT;
 
     // Frames only when the pointer enters another cell outside of the link.
-    assert!(fixture.layer.on_pointer_change(&state(8, none, false)));
-    assert!(!fixture.layer.on_pointer_change(&state(8, shift, false)));
-    assert!(fixture.layer.on_pointer_change(&state(0, none, false)));
+    assert!(fixture.point(&state(8, none, false)));
+    assert!(!fixture.point(&state(8, shift, false)));
+    assert!(fixture.point(&state(0, none, false)));
     assert!(fixture.hover(1, 0).is_some());
-    assert!(!fixture.layer.on_pointer_change(&state(3, none, false)));
-    assert!(fixture.layer.on_pointer_change(&state(5, none, false)));
+    assert!(!fixture.point(&state(3, none, false)));
+    assert!(fixture.point(&state(5, none, false)));
     let dragging = PointerState { dragging: true, ..state(9, none, false) };
-    assert!(!fixture.layer.on_pointer_change(&dragging));
+    assert!(!fixture.point(&dragging));
 
     // With mouse reporting only while Shift is held.
     fixture.print("\x1b[?1000h");
-    fixture.layer.on_pointer_change(&state(0, none, true));
+    fixture.point(&state(0, none, true));
     assert_eq!(fixture.hover(1, 0), None);
-    assert!(!fixture.layer.on_pointer_change(&state(1, none, true)));
-    assert!(fixture.layer.on_pointer_change(&state(1, shift, true)));
+    assert!(!fixture.point(&state(1, none, true)));
+    assert!(fixture.point(&state(1, shift, true)));
     assert!(fixture.hover(1, 0).is_some());
-    assert!(fixture.layer.on_pointer_change(&state(1, none, true)));
+    assert!(fixture.point(&state(1, none, true)));
     fixture.print("\x1b[?1000l");
 
     // Not while text is selected.
-    fixture.layer.on_pointer_change(&state(0, none, false));
+    fixture.point(&state(0, none, false));
     let mut selection =
         Selection::new(SelectionType::Simple, Point::new(Line(1), Column(0)), Side::Left);
     selection.update(Point::new(Line(1), Column(2)), Side::Right);
     fixture.terminal.selection = Some(selection);
     assert_eq!(fixture.hover(1, 0), None);
-    assert!(!fixture.layer.on_pointer_change(&state(2, none, false)));
+    assert!(!fixture.point(&state(2, none, false)));
     fixture.terminal.selection = None;
 
     // With the configured modifiers.
     fixture.layer.config.mods.0 = ModifiersState::CONTROL;
     assert_eq!(fixture.hover(1, 0), None);
-    fixture.layer.on_pointer_change(&state(0, ModifiersState::CONTROL, false));
+    fixture.point(&state(0, ModifiersState::CONTROL, false));
     assert!(fixture.hover(1, 0).is_some());
     fixture.click(1, 0, ModifiersState::CONTROL);
     assert!(fixture.layer.visible());

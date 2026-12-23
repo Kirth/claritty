@@ -41,9 +41,12 @@ pub struct FrameInfo {
     /// How many lines the viewport is scrolled up into the scrollback.
     pub display_offset: usize,
     /// Visible terminal cell under the pointer, `None` while the pointer is over the overlay or
-    /// outside of the grid. Only current if a layer
-    /// [asks for it](super::OverlayLayer::wants_pointer_moves).
+    /// outside of the grid. Moving it causes a frame only if a layer
+    /// [asks for one](super::OverlayLayer::on_pointer_change).
     pub pointer: Option<Point<usize>>,
+    /// The cell under the pointer is [covered](super::OverlayLayer::covers) by a layer registered
+    /// before this one.
+    pub pointer_covered: bool,
     /// Alacritty's search is open. Matches can be on any row, and the topmost row shows an
     /// indicator on the right.
     pub search_active: bool,
@@ -81,6 +84,7 @@ impl FrameInfo {
             pixels_per_point: pixels_per_point.max(f32::EPSILON),
             display_offset,
             pointer: None,
+            pointer_covered: false,
             search_active: false,
             terminal_hint: false,
             theme,

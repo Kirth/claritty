@@ -110,10 +110,18 @@ impl LinksLayer {
 
     /// Find the link under the pointer. Bounded by the size of a few rows.
     fn find_link<T>(&self, terminal: &Term<T>, frame: &FrameInfo) -> Option<Link> {
-        let point = frame.viewport_to_grid(frame.pointer.filter(|_| self.is_tracking())?);
+        let pointer = frame.pointer.filter(|_| self.is_tracking() && !frame.pointer_covered)?;
+        let point = frame.viewport_to_grid(pointer);
         let row = Row::read(terminal, point);
         let index = row.index(point)?;
 
+        let blocks = terminal.blocks();
+        // Blocks are on the primary screen. The other one belongs to what is running.
+        let block = if terminal.mode().contains(TermMode::ALT_SCREEN) {
+            blocks.active()
+        } else {
+            terminal.block_at(point.line).and_then(|id| terminal.block(id))
+        };
         let mut base = None;
         let candidates = match terminal.grid()[point].hyperlink() {
             // Of the links an application made, only those to files here are ours.
@@ -122,13 +130,6 @@ impl LinksLayer {
             },
             None if frame.terminal_hint => return None,
             None => {
-                let blocks = terminal.blocks();
-                // Blocks are on the primary screen. The other one belongs to what is running.
-                let block = if terminal.mode().contains(TermMode::ALT_SCREEN) {
-                    blocks.active()
-                } else {
-                    terminal.block_at(point.line).and_then(|id| terminal.block(id))
-                };
                 let working_directory = terminal.working_directory();
                 let (host, directory) = match block {
                     Some(block) => (block.host.as_deref(), block.cwd.as_ref()),
@@ -255,7 +256,7 @@ impl OverlayLayer for LinksLayer {
         self.menu.is_some()
     }
 
-    fn on_pointer_change(&mut self, pointer: &PointerState) -> bool {
+    fn on_pointer_change(&mut self, pointer: &PointerState, moved: bool) -> bool {
         let was_tracking = self.is_tracking();
         let old = std::mem::replace(&mut self.pointer, *pointer);
         if pointer.dragging {
@@ -263,14 +264,12 @@ impl OverlayLayer for LinksLayer {
             return false;
         }
 
-        let on_link = self
-            .hover
-            .as_ref()
-            .zip(pointer.cell)
-            .is_some_and(|(link, cell)| link.visible.contains(&cell));
+        // Look again on every row of a link: the pinned header may cover one of them.
+        let on_link = self.hover.as_ref().zip(pointer.cell).is_some_and(|(link, cell)| {
+            link.visible.contains(&cell) && old.cell.is_some_and(|old| old.line == cell.line)
+        });
         let is_tracking = self.is_tracking();
-        was_tracking != is_tracking
-            || is_tracking && (pointer.cursor_hidden || (old.cell != pointer.cell && !on_link))
+        was_tracking != is_tracking || is_tracking && (pointer.cursor_hidden || (moved && !on_link))
     }
 
     fn on_grid_press(&mut self, _press: &GridPress, _actions: &mut Vec<OverlayAction>) -> bool {

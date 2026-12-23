@@ -11,7 +11,8 @@
 //! Everything but the buttons is painted in egui's background order, which takes no pointer
 //! input, so the terminal below behaves as if nothing was there. Nothing covers text, with one
 //! exception: the pinned header hides the topmost row. It makes way whenever that row matters
-//! (search, vi mode, a selection reaching it, full-screen programs).
+//! (search, vi mode, a selection reaching it, full-screen programs). Clicks on the header and the
+//! chips do nothing, so text hidden below them is not opened by accident.
 //!
 //! Prompts that never ran a command are not decorated, and neither is the alternate screen.
 //!
@@ -35,7 +36,9 @@ use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use claritty_core::{BlockId, BlockState};
 
-use crate::claritty::overlay::{FrameInfo, OverlayAction, OverlayLayer, Theme};
+use crate::claritty::overlay::{
+    FrameInfo, GridPress, OverlayAction, OverlayLayer, PointerState, Theme,
+};
 use crate::config::UiConfig;
 use crate::event::EventProxy;
 use crate::input::ActionContext;
@@ -549,9 +552,10 @@ impl OverlayLayer for BlocksLayer {
         }
     }
 
-    fn pointer_moved(&mut self, cell: Option<Point<usize>>) -> bool {
+    fn on_pointer_change(&mut self, pointer: &PointerState, moved: bool) -> bool {
         // Without a cell the pointer may be on the buttons, `show_buttons` sorts that out.
-        let Some(cell) = cell.filter(|_| self.config.hover_actions) else { return false };
+        let cell = pointer.cell.filter(|_| moved && self.config.hover_actions);
+        let Some(cell) = cell else { return false };
 
         let on_row = |block: &&Decoration| {
             block.status.is_finished()
@@ -559,6 +563,14 @@ impl OverlayLayer for BlocksLayer {
         };
         let hovered = self.view.blocks.iter().find(on_row).map(|block| block.id);
         std::mem::replace(&mut self.hovered, hovered) != hovered
+    }
+
+    fn covers(&self, cell: Point<usize>) -> bool {
+        self.view.covers(cell)
+    }
+
+    fn on_grid_click(&mut self, click: &GridPress, _actions: &mut Vec<OverlayAction>) -> bool {
+        self.view.covers(click.cell)
     }
 
     fn config_changed(&mut self, config: &UiConfig) {
@@ -571,6 +583,20 @@ impl OverlayLayer for BlocksLayer {
 }
 
 impl View {
+    /// Whether a cell is below the header, or in the space for chips and buttons.
+    ///
+    /// That space has no text of its own, but may be part of a name with many blanks in it.
+    fn covers(&self, cell: Point<usize>) -> bool {
+        let header = self.header.is_some() && cell.line == 0;
+        header
+            || self
+                .blocks
+                .iter()
+                .filter_map(|block| block.command_row.as_ref())
+                .filter(|row| row.line == cell.line)
+                .any(|row| row.free.iter().any(|columns| columns.contains(&cell.column.0)))
+    }
+
     /// Copy what is in the viewport out of the terminal.
     fn update<T>(&mut self, term: &Term<T>, config: &BlocksConfig, search_active: bool) {
         self.blocks.clear();
@@ -1301,15 +1327,40 @@ mod tests {
         let mut layer = BlocksLayer::new(&UiConfig::default());
         layer.view.update(&term, &layer.config, false);
 
-        let cell = |line| Some(Point::new(line, Column(0)));
-        assert!(!layer.pointer_moved(cell(1)));
-        assert!(layer.pointer_moved(cell(0)));
-        assert!(!layer.pointer_moved(cell(0)));
+        let state = |cell| PointerState { cell, ..Default::default() };
+        let on = |line| state(Some(Point::new(line, Column(0))));
+        assert!(!layer.on_pointer_change(&on(1), true));
+        assert!(layer.on_pointer_change(&on(0), true));
+        assert!(!layer.on_pointer_change(&on(0), true));
         // On the buttons.
-        assert!(!layer.pointer_moved(None));
+        assert!(!layer.on_pointer_change(&state(None), true));
         assert_eq!(layer.hovered, Some(layer.view.blocks[0].id));
-        assert!(layer.pointer_moved(cell(5)));
+        assert!(layer.on_pointer_change(&on(5), true));
         assert_eq!(layer.hovered, None);
+        // Pressing a modifier key is not a reason to show buttons.
+        assert!(!layer.on_pointer_change(&on(0), false));
+        assert_eq!(layer.hovered, None);
+    }
+
+    #[test]
+    fn covered_cells() {
+        let covers = |view: &View, line, column| view.covers(Point::new(line, Column(column)));
+
+        // "$ a b" is 5 columns, the chips start one after that.
+        let shown = view(&term(20, 10, &(command("a b", "x\r\n", 0) + PROMPT)));
+        assert!(!covers(&shown, 0, 0) && !covers(&shown, 0, 4));
+        assert!(covers(&shown, 0, 6) && covers(&shown, 0, 19));
+        assert!(!covers(&shown, 1, 6) && !covers(&shown, 2, 6));
+
+        let output = "x\r\n".repeat(20);
+        let mut term = term(20, 10, &command("make", &output, 0));
+        let pinned = view(&term);
+        assert!(pinned.header.is_some());
+        assert!(covers(&pinned, 0, 0) && covers(&pinned, 0, 19) && !covers(&pinned, 1, 0));
+
+        // The header made way.
+        term.toggle_vi_mode();
+        assert!(!covers(&view(&term), 0, 0));
     }
 
     #[test]

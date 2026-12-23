@@ -100,8 +100,7 @@ fn update_pointer_state<T: EventListener, A: ActionContext<T>>(processor: &mut P
     // Tell every layer, even if one already wants a frame.
     let mut redraw = false;
     for layer in &mut overlay.layers {
-        redraw |= old.cell != cell && layer.pointer_moved(cell);
-        redraw |= layer.on_pointer_change(&state);
+        redraw |= layer.on_pointer_change(&state, old.cell != cell);
     }
     if redraw {
         processor.ctx.mark_dirty();
