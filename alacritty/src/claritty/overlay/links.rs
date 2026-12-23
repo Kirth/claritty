@@ -10,6 +10,10 @@
 //! - [`menu`] draws the menu.
 //!
 //! Only paths on this machine can be checked, so output of shells on other hosts has no links.
+//! Those are recognised by the host they report, if they have the shell integration. If not, all
+//! there is to go by is the [command](is_remote_shell) which started them here. A remote shell
+//! hidden in an alias, function or script is not recognised: names in its output are links if
+//! they happen to exist in the local directory it was started in.
 
 use std::ops::RangeInclusive;
 
@@ -122,6 +126,10 @@ impl LinksLayer {
         } else {
             terminal.block_at(point.line).and_then(|id| terminal.block(id))
         };
+        if block.and_then(|block| block.command.as_deref()).is_some_and(is_remote_shell) {
+            return None;
+        }
+
         let mut base = None;
         let candidates = match terminal.grid()[point].hyperlink() {
             // Of the links an application made, only those to files here are ours.
@@ -365,6 +373,26 @@ fn is_local(host: Option<&str>, local_host: Option<&str>) -> bool {
         None | Some("" | "localhost") => true,
         Some(host) => local_host.is_some_and(|local| short(local) == short(host)),
     }
+}
+
+/// Whether a command runs a shell or program somewhere else, going by its words.
+///
+/// This is no shell parser: a single remote command makes the whole line remote, and quotes are
+/// ignored. Mistakes that way only cost links.
+fn is_remote_shell(command: &str) -> bool {
+    command.split(['\n', ';', '&', '|', '(', ')', '`']).any(|command| {
+        let mut words = command.split_whitespace().skip_while(|word| {
+            let is_wrapper = ["sudo", "doas", "env", "exec", "command", "nohup", "time"];
+            word.starts_with('-') || word.contains('=') || is_wrapper.contains(word)
+        });
+        let program = words.next().unwrap_or_default();
+        match program.rsplit('/').next().unwrap_or_default() {
+            "ssh" | "mosh" | "telnet" => true,
+            // Options may come first, and `docker compose` has it as well.
+            "kubectl" | "docker" | "podman" => words.any(|word| word == "exec"),
+            _ => false,
+        }
+    })
 }
 
 fn editor(config: &UiConfig) -> Editor {

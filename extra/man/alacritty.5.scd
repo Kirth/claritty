@@ -794,6 +794,10 @@ Names of existing files and directories in the terminal are links, relative ones
 starting from the directory of the command that printed them. This needs the
 shell integration, and only works for shells on this machine.
 
+Output of _ssh_, _mosh_, _telnet_ and _exec_ of _docker_, _podman_ and _kubectl_ has
+no links. Another remote shell, or one of these started by an alias or script, is
+only recognised if it has the shell integration as well.
+
 Clicking a link opens a menu. Clicking it with _Control_ held does the first
 thing in that menu: _cd_ to a directory, open a file, or edit it at the line
 given in the output. Programs are never opened that way, their default is to be

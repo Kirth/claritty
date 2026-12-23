@@ -255,6 +255,70 @@ fn no_links_on_covered_cells() {
 }
 
 #[test]
+fn no_links_in_remote_shells() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_str().unwrap().to_owned();
+    let start = |command| {
+        format!("\x1b]7;file://box{top}\x07{PROMPT}x\r\n\x1b]133;C;cmdline_url={command}\x07")
+    };
+    // With an explicit link to a file, which says nothing about the host.
+    let link = format!("\x1b]8;;file://{top}/a.txt\x07link\x1b]8;;\x07");
+    let output = format!("a.txt {link}\r\n");
+
+    fixture.print(&format!("{}{output}\x1b]133;D;0\x07", start("ssh%20other")));
+    fixture.print(&format!("{}{output}\x1b]133;D;0\x07", start("ls")));
+    fixture.print(&format!("{}{output}", start("docker%20exec%20-it%20web%20sh")));
+
+    for (line, expected) in [(1, None), (3, Some("/a.txt")), (5, None)] {
+        assert_eq!(fixture.hover(line, 0).as_deref(), expected, "line {line}");
+        assert_eq!(fixture.hover(line, 7).as_deref(), expected, "line {line}");
+    }
+
+    // Full-screen programs over there.
+    fixture.print("\x1b[?1049h\x1b[Ha.txt");
+    assert_eq!(fixture.hover(0, 0), None);
+}
+
+#[test]
+fn remote_shells() {
+    for command in [
+        "ssh host",
+        "/usr/bin/ssh -p 22 me@host",
+        "TERM=xterm ssh host ls",
+        "sudo -E ssh host",
+        "cd /tmp && ssh host",
+        "echo ls | ssh host sh",
+        "sleep 1; mosh host",
+        "telnet host 80",
+        "kubectl exec -it pod -- sh",
+        "kubectl -n prod exec pod -- ls",
+        "docker exec -it web bash",
+        "docker compose exec web bash",
+        "podman exec web ls",
+    ] {
+        assert!(is_remote_shell(command), "{command}");
+    }
+
+    for command in [
+        "",
+        "ls",
+        "ls ssh",
+        "ssh-keygen -l",
+        "cat ~/.ssh/config",
+        "man ssh",
+        "git push",
+        "nix-shell -p hello",
+        "nix develop",
+        "exec bash",
+        "docker ps",
+        "docker build .",
+        "kubectl get pods",
+    ] {
+        assert!(!is_remote_shell(command), "{command}");
+    }
+}
+
+#[test]
 fn tracking() {
     let mut fixture = Fixture::new();
     let top = fixture.dir.path().to_owned();
