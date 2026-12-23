@@ -76,6 +76,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "signal-hook",
+ "skrifa",
  "tempfile",
  "toml",
  "toml_edit 0.24.0+spec-1.1.0",

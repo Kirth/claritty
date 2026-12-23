@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
 use log::info;
+use skrifa::MetadataProvider;
 
 use crate::config::UiConfig;
 use crate::config::font::Font;
@@ -11,6 +12,10 @@ use crate::display::color::Rgb;
 
 /// Name under which the terminal's font is registered with egui.
 const TERMINAL_FONT: &str = "claritty-terminal";
+
+/// Largest font file to load, it is read in one go when the overlay first opens.
+#[cfg(not(any(target_os = "macos", windows)))]
+const MAX_FONT_SIZE: u64 = 64 * 1024 * 1024;
 
 /// Terminal colors and font sizes for layers to draw with.
 ///
@@ -190,24 +195,27 @@ fn load_terminal_font(font: &Font) -> Option<FontData> {
     pattern.default_substitute();
 
     let location = fc::font_match(config, &pattern)?.ft_face_location(0)?;
-    let bytes = match std::fs::read(&location.path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            info!("Overlay could not read font {:?}: {err}", location.path);
-            return None;
+    let path = &location.path;
+    match read_font(path, location.index as u32) {
+        Ok(data) => {
+            info!("Overlay font: {path:?} (face {})", data.index);
+            Some(data)
         },
-    };
-
-    // egui only renders OpenType/TrueType outlines; skip bitmap and other formats.
-    if !is_sfnt(&bytes) {
-        info!("Overlay cannot use font {:?}: not a TrueType/OpenType font", location.path);
-        return None;
+        Err(err) => {
+            info!("Overlay cannot use font {path:?}: {err}");
+            None
+        },
     }
+}
 
-    info!("Overlay font: {:?} (face {})", location.path, location.index);
-    let mut data = FontData::from_owned(bytes);
-    data.index = u32::try_from(location.index).unwrap_or(0);
-    Some(data)
+#[cfg(not(any(target_os = "macos", windows)))]
+fn read_font(path: &std::path::Path, index: u32) -> Result<FontData, String> {
+    let size = std::fs::metadata(path).map_err(|err| err.to_string())?.len();
+    if size > MAX_FONT_SIZE {
+        return Err(format!("too large ({size} bytes)"));
+    }
+    let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
+    font_data(bytes, index)
 }
 
 /// Loading the configured font is only implemented through fontconfig.
@@ -216,9 +224,25 @@ fn load_terminal_font(_font: &Font) -> Option<FontData> {
     None
 }
 
-/// Whether the bytes start like a TrueType/OpenType font or collection.
-fn is_sfnt(bytes: &[u8]) -> bool {
-    matches!(bytes.get(..4), Some([0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf"))
+/// Font data egui is certain to accept; it panics on fonts it cannot parse.
+///
+/// `index` is a face index as fontconfig and FreeType use it: the upper 16 bits select a named
+/// instance of a variable font. egui wants the plain face index, and gets the default instance.
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+fn font_data(bytes: Vec<u8>, index: u32) -> Result<FontData, String> {
+    let index = index & 0xffff;
+
+    // The same check egui does.
+    let font = skrifa::FontRef::from_index(&bytes, index).map_err(|err| err.to_string())?;
+
+    // Bitmap-only fonts parse, but egui has nothing to draw.
+    if font.outline_glyphs().format().is_none() {
+        return Err("no outlines".into());
+    }
+
+    let mut data = FontData::from_owned(bytes);
+    data.index = index;
+    Ok(data)
 }
 
 fn color(rgb: Rgb) -> Color32 {
@@ -268,12 +292,52 @@ mod tests {
         assert_eq!(theme.monospace.size, config.font.size().as_px());
     }
 
+    /// Lay out text with a font, which makes egui parse it.
+    fn use_font(data: FontData) {
+        let mut definitions = FontDefinitions::default();
+        definitions.font_data.insert(TERMINAL_FONT.into(), Arc::new(data));
+        let family = definitions.families.get_mut(&FontFamily::Monospace).unwrap();
+        family.insert(0, TERMINAL_FONT.into());
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(definitions);
+        let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            egui::Area::new(egui::Id::unique("font-test")).show(ctx, |ui| ui.monospace("text"));
+        });
+        output.textures_delta.clear();
+    }
+
+    fn bundled_font() -> Vec<u8> {
+        let definitions = FontDefinitions::default();
+        let name = &definitions.families[&FontFamily::Monospace][0];
+        definitions.font_data[name].bytes().to_vec()
+    }
+
     #[test]
-    fn sfnt_magic() {
-        assert!(is_sfnt(&[0, 1, 0, 0, 9]));
-        assert!(is_sfnt(b"OTTO...."));
-        assert!(is_sfnt(b"ttcf"));
-        assert!(!is_sfnt(b"STARTFONT 2.1"));
-        assert!(!is_sfnt(b"ot"));
+    fn named_instance_is_masked() {
+        // Face 0, named instance 5.
+        let data = font_data(bundled_font(), 327680).unwrap();
+        assert_eq!(data.index, 0);
+        use_font(data);
+    }
+
+    #[test]
+    fn broken_fonts_are_rejected() {
+        assert!(font_data(Vec::new(), 0).is_err());
+        assert!(font_data(b"STARTFONT 2.1".to_vec(), 0).is_err());
+        assert!(font_data(vec![0, 1, 0, 0, 9], 0).is_err());
+        assert!(font_data(b"OTTO....".to_vec(), 0).is_err());
+        assert!(font_data(b"ttcf".to_vec(), 0).is_err());
+        assert!(font_data(bundled_font(), 3).is_err());
+    }
+
+    #[test]
+    fn truncated_fonts_do_not_panic() {
+        let font = bundled_font();
+        for length in [12, 100, 1000, font.len() / 4, font.len() / 2, font.len() - 1] {
+            if let Ok(data) = font_data(font[..length].to_vec(), 0) {
+                use_font(data);
+            }
+        }
     }
 }
