@@ -898,6 +898,8 @@ _https://docs.rs/winit/latest/winit/keyboard/enum.Key.html#variant.Dead_
 			Start a forward buffer search.
 		*SearchBackward*
 			Start a backward buffer search.
+		*ToggleOverlayDemo*
+			Toggle the overlay demo, see _debug.overlay_demo_.
 
 		_Vi mode actions:_
 
@@ -1103,6 +1105,13 @@ relied upon.
 
 	Use EGL as display API if the current platform allows it. Note that
 	transparency may not work with EGL on Linux/BSD.
+
+	Default: _false_
+
+*overlay_demo* = _true_ | _false_
+
+	Enable the Claritty overlay demo layer, shown and hidden with the
+	_ToggleOverlayDemo_ action.
 
 	Default: _false_
 
