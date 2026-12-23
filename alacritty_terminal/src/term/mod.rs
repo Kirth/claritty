@@ -26,9 +26,27 @@ use crate::vte::ansi::{
     StandardCharset,
 };
 
+pub mod blocks;
+mod capture;
 pub mod cell;
 pub mod color;
 pub mod search;
+
+use crate::term::blocks::Blocks;
+
+/// Claritty: run `$body` with the output capture of the running command.
+///
+/// This sits on the hot path, so it costs a single check while no command is running. Nothing is
+/// captured while the alternate screen is active.
+macro_rules! capture {
+    ($term:expr, |$capture:ident| $body:expr) => {
+        if let Some($capture) = &mut $term.blocks.capture {
+            if !$term.mode.contains(TermMode::ALT_SCREEN) {
+                $body;
+            }
+        }
+    };
+}
 
 /// Minimum number of columns.
 ///
@@ -327,6 +345,9 @@ pub struct Term<T> {
 
     /// Config directly for the terminal.
     config: Config,
+
+    /// Claritty: command blocks reported through shell integration.
+    blocks: Blocks,
 }
 
 /// Configuration options for the [`Term`].
@@ -351,6 +372,12 @@ pub struct Config {
 
     /// OSC52 support mode.
     pub osc52: Osc52,
+
+    /// Claritty: most bytes of a command's output kept in its [`CommandRecord`], 0 disables
+    /// output capture.
+    ///
+    /// [`CommandRecord`]: claritty_core::CommandRecord
+    pub output_capture_limit: usize,
 }
 
 impl Default for Config {
@@ -362,6 +389,7 @@ impl Default for Config {
             vi_mode_cursor_style: Default::default(),
             kitty_keyboard: Default::default(),
             osc52: Default::default(),
+            output_capture_limit: claritty_core::DEFAULT_CAPTURE_LIMIT,
         }
     }
 }
@@ -422,7 +450,10 @@ impl<T> Term<T> {
         // Initialize terminal damage, covering the entire terminal upon launch.
         let damage = TermDamageState::new(num_cols, num_lines);
 
+        let blocks = Blocks::new(config.output_capture_limit);
+
         Term {
+            blocks,
             inactive_grid,
             scroll_region,
             event_proxy,
@@ -501,6 +532,7 @@ impl<T> Term<T> {
         T: EventListener,
     {
         let old_config = mem::replace(&mut self.config, options);
+        self.blocks.set_capture_limit(self.config.output_capture_limit);
 
         let title_event = match &self.title {
             Some(title) => Event::Title(title.clone()),
@@ -965,10 +997,12 @@ impl<T> Term<T> {
 
         trace!("Wrapping input");
 
+        capture!(self, |capture| capture.wrap(self.grid.columns()));
+
         self.grid.cursor_cell().flags.insert(Flags::WRAPLINE);
 
         if self.grid.cursor.point.line + 1 >= self.scroll_region.end {
-            self.linefeed();
+            self.move_to_next_line();
         } else {
             self.damage_cursor();
             self.grid.cursor.point.line += 1;
@@ -977,6 +1011,22 @@ impl<T> Term<T> {
         self.grid.cursor.point.column = Column(0);
         self.grid.cursor.input_needs_wrap = false;
         self.damage_cursor();
+    }
+
+    /// Move the cursor down a line, scrolling at the bottom of the scrolling region.
+    ///
+    /// Claritty: this is the line feed without ending the captured output line, so soft wraps
+    /// can use it.
+    #[inline]
+    fn move_to_next_line(&mut self) {
+        let next = self.grid.cursor.point.line + 1;
+        if next == self.scroll_region.end {
+            self.scroll_up_relative(self.scroll_region.start, 1);
+        } else if next < self.screen_lines() {
+            self.damage_cursor();
+            self.grid.cursor.point.line += 1;
+            self.damage_cursor();
+        }
     }
 
     /// Write `c` to the cell at the cursor position.
@@ -1080,6 +1130,8 @@ impl<T: EventListener> Handler for Term<T> {
                 column.0 = column.saturating_sub(1);
             }
 
+            capture!(self, |capture| capture.zero_width(column.0, c));
+
             self.grid[line][column].push_zerowidth(c);
             return;
         }
@@ -1102,6 +1154,7 @@ impl<T: EventListener> Handler for Term<T> {
         }
 
         if width == 1 {
+            capture!(self, |capture| capture.write(self.grid.cursor.point.column.0, c, 1));
             self.write_at_cursor(c);
         } else {
             if self.grid.cursor.point.column + 1 >= columns {
@@ -1119,6 +1172,7 @@ impl<T: EventListener> Handler for Term<T> {
             }
 
             // Write full width glyph to current cursor cell.
+            capture!(self, |capture| capture.write(self.grid.cursor.point.column.0, c, 2));
             self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR);
             self.write_at_cursor(c);
             self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR);
@@ -1370,6 +1424,8 @@ impl<T: EventListener> Handler for Term<T> {
             return;
         }
 
+        let start_column = self.grid.cursor.point.column.0;
+
         while self.grid.cursor.point.column < self.columns() && count != 0 {
             count -= 1;
 
@@ -1391,6 +1447,8 @@ impl<T: EventListener> Handler for Term<T> {
                 }
             }
         }
+
+        capture!(self, |capture| capture.tab(start_column, self.grid.cursor.point.column.0));
     }
 
     /// Backspace.
@@ -1422,14 +1480,8 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn linefeed(&mut self) {
         trace!("Linefeed");
-        let next = self.grid.cursor.point.line + 1;
-        if next == self.scroll_region.end {
-            self.scroll_up(1);
-        } else if next < self.screen_lines() {
-            self.damage_cursor();
-            self.grid.cursor.point.line += 1;
-            self.damage_cursor();
-        }
+        capture!(self, |capture| capture.linefeed());
+        self.move_to_next_line();
     }
 
     /// Set current position as a tabstop.
@@ -1528,6 +1580,9 @@ impl<T: EventListener> Handler for Term<T> {
         let bg = self.grid.cursor.template.bg;
         let line = cursor.point.line;
         self.damage.damage_line(line.0 as usize, start.0, end.0);
+
+        capture!(self, |capture| capture.erase(start.0, end.0, self.grid.columns()));
+
         let row = &mut self.grid[line];
         for cell in &mut row[start..end] {
             *cell = bg.into();
@@ -1546,6 +1601,8 @@ impl<T: EventListener> Handler for Term<T> {
         let start = cursor.point.column.0;
         let end = cmp::min(start + count, columns - 1);
         let num_cells = columns - end;
+
+        capture!(self, |capture| capture.delete(start, count));
 
         let line = cursor.point.line;
         self.damage.damage_line(line.0 as usize, 0, self.columns() - 1);
@@ -1647,6 +1704,8 @@ impl<T: EventListener> Handler for Term<T> {
         };
 
         self.damage.damage_line(point.line.0 as usize, left.0, right.0 - 1);
+
+        capture!(self, |capture| capture.erase(left.0, right.0, self.grid.columns()));
 
         let row = &mut self.grid[point.line];
         for cell in &mut row[left..right] {
@@ -1804,6 +1863,7 @@ impl<T: EventListener> Handler for Term<T> {
             },
             ansi::ClearMode::Saved if self.history_size() > 0 => {
                 self.grid.clear_history();
+                self.sweep_blocks();
 
                 self.vi_mode_cursor.point.line =
                     self.vi_mode_cursor.point.line.grid_clamp(self, Boundary::Cursor);
@@ -1840,6 +1900,7 @@ impl<T: EventListener> Handler for Term<T> {
         self.cursor_style = None;
         self.grid.reset();
         self.inactive_grid.reset();
+        self.sweep_blocks();
         self.scroll_region = Line(0)..Line(self.screen_lines() as i32);
         self.tabs = TabStops::new(self.columns());
         self.title_stack = Vec::new();
@@ -1868,6 +1929,16 @@ impl<T: EventListener> Handler for Term<T> {
             self.grid.cursor.point.line = cmp::max(self.grid.cursor.point.line - 1, Line(0));
             self.damage_cursor();
         }
+    }
+
+    #[inline]
+    fn osc_working_directory(&mut self, params: &[&[u8]]) {
+        self.handle_working_directory(params);
+    }
+
+    #[inline]
+    fn osc_semantic_prompt(&mut self, params: &[&[u8]]) {
+        self.handle_semantic_prompt(params);
     }
 
     #[inline]

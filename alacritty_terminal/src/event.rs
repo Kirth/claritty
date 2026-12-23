@@ -3,6 +3,8 @@ use std::fmt::{self, Debug, Formatter};
 use std::process::ExitStatus;
 use std::sync::Arc;
 
+use claritty_core::CommandRecord;
+
 use crate::term::ClipboardType;
 use crate::vte::ansi::Rgb;
 
@@ -56,6 +58,9 @@ pub enum Event {
 
     /// Child process exited.
     ChildExit(ExitStatus),
+
+    /// Claritty: a command reported through shell integration finished.
+    CommandFinished(Arc<CommandRecord>),
 }
 
 impl Debug for Event {
@@ -74,6 +79,7 @@ impl Debug for Event {
             Event::Bell => write!(f, "Bell"),
             Event::Exit => write!(f, "Exit"),
             Event::ChildExit(status) => write!(f, "ChildExit({status:?})"),
+            Event::CommandFinished(record) => write!(f, "CommandFinished({})", record.block),
         }
     }
 }
