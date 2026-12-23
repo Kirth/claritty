@@ -247,6 +247,15 @@ pub enum Action {
     /// Start a backward buffer search.
     SearchBackward,
 
+    /// Scroll to the previous shell prompt.
+    PreviousPrompt,
+
+    /// Scroll to the next shell prompt.
+    NextPrompt,
+
+    /// Copy the output of the last finished command to the clipboard.
+    CopyLastCommandOutput,
+
     /// Toggle the Claritty overlay demo, when enabled with `debug.overlay_demo`.
     ToggleOverlayDemo,
 
@@ -561,6 +570,9 @@ fn common_keybindings() -> Vec<KeyBinding> {
         "-",    ModifiersState::CONTROL;                                                                 Action::DecreaseFontSize;
         "+" => KeyLocation::Numpad, ModifiersState::CONTROL;                                             Action::IncreaseFontSize;
         "-" => KeyLocation::Numpad, ModifiersState::CONTROL;                                             Action::DecreaseFontSize;
+        ArrowUp,   ModifiersState::CONTROL | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::PreviousPrompt;
+        ArrowDown, ModifiersState::CONTROL | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::NextPrompt;
+        "y",       ModifiersState::CONTROL | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::CopyLastCommandOutput;
     )
 }
 
@@ -620,6 +632,9 @@ pub fn platform_key_bindings() -> Vec<KeyBinding> {
         "b",    ModifiersState::SUPER, ~BindingMode::SEARCH;                   Action::SearchBackward;
         "+" => KeyLocation::Numpad, ModifiersState::SUPER;                     Action::IncreaseFontSize;
         "-" => KeyLocation::Numpad, ModifiersState::SUPER;                     Action::DecreaseFontSize;
+        ArrowUp,   ModifiersState::SUPER | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::PreviousPrompt;
+        ArrowDown, ModifiersState::SUPER | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::NextPrompt;
+        "y",       ModifiersState::SUPER | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::CopyLastCommandOutput;
     )
 }
 

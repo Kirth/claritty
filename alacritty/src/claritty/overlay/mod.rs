@@ -161,7 +161,7 @@ use std::{mem, thread};
 use glow::HasContext;
 use glutin::context::PossiblyCurrentContext;
 use glutin::display::{GetGlDisplay, GlDisplay};
-use log::{error, info};
+use log::{error, info, trace};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{Modifiers, MouseButton};
 use winit::keyboard::{ModifiersState, PhysicalKey};
@@ -183,12 +183,14 @@ use crate::event::{Event, EventProxy, EventType};
 use crate::input::{ActionContext, Processor};
 use crate::scheduler::{Scheduler, TimerId, Topic};
 
+mod blocks;
 mod demo;
 mod frame;
 mod gl_state;
 mod input;
 mod theme;
 
+pub use blocks::{BlocksConfig, BlocksLayer, copy_last_output, jump_to_prompt};
 pub use demo::DemoLayer;
 pub use frame::FrameInfo;
 pub use input::handle_window_event;
@@ -207,6 +209,7 @@ const MAX_REPAINT_DELAY: Duration = Duration::from_secs(60 * 60);
 /// Feature layers register here, one line each.
 fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
     let mut layers: Vec<Box<dyn OverlayLayer>> = Vec::new();
+    layers.push(Box::new(BlocksLayer::new(config)));
     if config.debug.overlay_demo {
         layers.push(Box::new(DemoLayer::default()));
     }
@@ -254,6 +257,14 @@ pub trait OverlayLayer: Any {
     /// itself from [`Self::prepare`]; keep it `false` whenever hovering does not matter.
     fn wants_pointer_moves(&self) -> bool {
         false
+    }
+
+    /// The pointer moved to another terminal cell, or off the grid or onto egui (`None`). Return
+    /// `true` to draw a frame.
+    ///
+    /// Implement this instead of [`Self::wants_pointer_moves`] if only some cells matter.
+    fn pointer_moved(&mut self, _cell: Option<Point<usize>>) -> bool {
+        self.wants_pointer_moves()
     }
 
     /// A mouse button was pressed on a terminal cell, before the terminal handles it.
@@ -589,7 +600,9 @@ impl Overlay {
         size: &SizeInfo,
         scale_factor: f64,
         font_size: FontSize,
+        search_active: bool,
     ) {
+        trace!("Drawing a frame");
         if self.layers.is_empty() {
             return;
         }
@@ -612,6 +625,7 @@ impl Overlay {
                 .pointer
                 .zip(self.runtime.as_ref())
                 .is_some_and(|(position, runtime)| runtime.is_over(position, scale_factor));
+        frame.search_active = search_active;
         frame.pointer = self.pointer_cell(size).filter(|_| !covered);
         for layer in &mut self.layers {
             layer.prepare(terminal, &frame);

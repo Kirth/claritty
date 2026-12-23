@@ -79,9 +79,16 @@ fn update_hovered_cell<T: EventListener, A: ActionContext<T>>(processor: &mut Pr
     let size = processor.ctx.size_info();
     let overlay = &mut processor.ctx.display().overlay;
     let cell = overlay.pointer_cell(&size);
-    if std::mem::replace(&mut overlay.hovered_cell, cell) != cell
-        && overlay.layers.iter().any(|layer| layer.wants_pointer_moves())
-    {
+    if std::mem::replace(&mut overlay.hovered_cell, cell) == cell {
+        return;
+    }
+
+    // Tell every layer, even if one already wants a frame.
+    let mut redraw = false;
+    for layer in &mut overlay.layers {
+        redraw |= layer.pointer_moved(cell);
+    }
+    if redraw {
         processor.ctx.mark_dirty();
     }
 }

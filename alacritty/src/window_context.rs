@@ -395,7 +395,8 @@ impl WindowContext {
         let scale_factor = self.display.window.scale_factor;
         let size_info = self.display.size_info;
         let font_size = self.display.font_size;
-        self.display.overlay.prepare(&terminal, &size_info, scale_factor, font_size);
+        let search_active = self.search_state.regex().is_some();
+        self.display.overlay.prepare(&terminal, &size_info, scale_factor, font_size, search_active);
         self.display.draw(
             terminal,
             scheduler,

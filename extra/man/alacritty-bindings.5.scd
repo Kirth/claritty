@@ -436,6 +436,18 @@ configuration. See *alacritty*(5) for full configuration format documentation.
 :  _"Control"_
 :[
 :  _"DecreaseFontSize"_
+|  _"ArrowUp"_
+:  _"Control|Shift"_
+:  _"~Alt|~Search"_
+:  _"PreviousPrompt"_
+|  _"ArrowDown"_
+:  _"Control|Shift"_
+:  _"~Alt|~Search"_
+:  _"NextPrompt"_
+|  _"Y"_
+:  _"Control|Shift"_
+:  _"~Alt|~Search"_
+:  _"CopyLastCommandOutput"_
 
 ## Windows only
 
@@ -594,6 +606,18 @@ configuration. See *alacritty*(5) for full configuration format documentation.
 :  _"Command"_
 :[
 :  _"SelectLastTab"_
+|  _"ArrowUp"_
+:  _"Command|Shift"_
+:  _"~Alt|~Search"_
+:  _"PreviousPrompt"_
+|  _"ArrowDown"_
+:  _"Command|Shift"_
+:  _"~Alt|~Search"_
+:  _"NextPrompt"_
+|  _"Y"_
+:  _"Command|Shift"_
+:  _"~Alt|~Search"_
+:  _"CopyLastCommandOutput"_
 
 # SEE ALSO
 

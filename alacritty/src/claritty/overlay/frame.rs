@@ -44,6 +44,9 @@ pub struct FrameInfo {
     /// outside of the grid. Only current if a layer
     /// [asks for it](super::OverlayLayer::wants_pointer_moves).
     pub pointer: Option<Point<usize>>,
+    /// Alacritty's search is open. Matches can be on any row, and the topmost row shows an
+    /// indicator on the right.
+    pub search_active: bool,
     /// Colors and fonts derived from the terminal configuration.
     pub theme: Theme,
 }
@@ -76,6 +79,7 @@ impl FrameInfo {
             pixels_per_point: pixels_per_point.max(f32::EPSILON),
             display_offset,
             pointer: None,
+            search_active: false,
             theme,
         }
     }

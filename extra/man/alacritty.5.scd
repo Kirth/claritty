@@ -721,6 +721,43 @@ the configuration file is reloaded or they are changed with *alacritty msg confi
 
 	Default: _524288_
 
+# BLOCKS
+
+This section documents the *[blocks]* table of the configuration file.
+
+With shell integration the terminal knows where the output of a command starts
+and ends. These options control how such command blocks are shown. The
+_PreviousPrompt_, _NextPrompt_ and _CopyLastCommandOutput_ actions work
+independently of them.
+
+*enabled* = _true_ | _false_
+
+	Decorate command blocks: a stripe at the left edge colored by exit status,
+	a tint for failed commands, and everything below.
+
+	Default: _true_
+
+*chips* = _true_ | _false_
+
+	Show the exit status and duration of a command at the right end of its row,
+	as far as there is room for them.
+
+	Default: _true_
+
+*pinned_header* = _true_ | _false_
+
+	While the row of a command is scrolled out of view, show the command in a
+	header covering the topmost row.
+
+	Default: _true_
+
+*hover_actions* = _true_ | _false_
+
+	Show buttons to copy the output, copy the command and paste the command at
+	the prompt while the mouse is on the row of a finished command.
+
+	Default: _true_
+
 # MOUSE
 
 This section documents the *[mouse]* table of the configuration file.
@@ -960,6 +997,13 @@ _https://docs.rs/winit/latest/winit/keyboard/enum.Key.html#variant.Dead_
 			Start a forward buffer search.
 		*SearchBackward*
 			Start a backward buffer search.
+		*PreviousPrompt*
+			Scroll the previous shell prompt to the top of the window. Needs
+			the shell integration, like the next two.
+		*NextPrompt*
+			Scroll the next shell prompt to the top of the window.
+		*CopyLastCommandOutput*
+			Copy the output of the last finished command to the clipboard.
 		*ToggleOverlayDemo*
 			Toggle the overlay demo, see _debug.overlay_demo_.
 
