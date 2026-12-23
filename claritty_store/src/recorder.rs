@@ -260,7 +260,8 @@ fn should_skip(command: &str, ignore_space_prefix: bool) -> bool {
     command.trim().is_empty() || (ignore_space_prefix && command.starts_with(' '))
 }
 
-fn same_host(a: &str, b: &str) -> bool {
+/// Whether two names mean the same machine: with or without domain, in any case.
+pub fn same_host(a: &str, b: &str) -> bool {
     let short = |host: &str| host.split('.').next().unwrap_or(host).to_ascii_lowercase();
     a.eq_ignore_ascii_case(b) || short(a) == short(b)
 }

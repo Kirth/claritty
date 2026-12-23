@@ -20,7 +20,7 @@ pub use config::{StoreConfig, default_db_path};
 pub use error::{Result, StoreError};
 pub use git::{GitContext, git_context};
 pub use query::{CommandSummary, CwdFilter, ExitFilter, Query, StoredCommand};
-pub use recorder::{Recorder, RecorderHandle, local_hostname, new_session_id};
+pub use recorder::{Recorder, RecorderHandle, local_hostname, new_session_id, same_host};
 pub use redact::{REDACTED, Redactor};
 pub use store::{NewCommand, SCHEMA_VERSION, Store};
 

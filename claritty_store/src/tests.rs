@@ -131,6 +131,24 @@ fn free_text_search() {
 }
 
 #[test]
+fn search_terms_are_not_operators() {
+    let (_dir, mut store) = temp_store();
+    for (index, command) in
+        ["grep NOT file", "say \"hi there\" AND go", "grep x"].iter().enumerate()
+    {
+        store.insert(&new(record(command, "/", Some(0), index as u64))).unwrap();
+    }
+    let search = |text: &str| {
+        ids(&store.query(&Query { text: Some(text.into()), ..Default::default() }).unwrap())
+    };
+    assert_eq!(search("grep not"), ["grep NOT file"]);
+    assert_eq!(search("there\" and \"hi"), ["say \"hi there\" AND go"]);
+    // Long and short terms together.
+    assert_eq!(search("grep x"), ["grep x"]);
+    assert_eq!(search("file rep"), ["grep NOT file"]);
+}
+
+#[test]
 fn search_follows_deletes() {
     let (_dir, mut store) = populated();
     let found = store.query(&Query { text: Some("deploy".into()), ..Default::default() }).unwrap();

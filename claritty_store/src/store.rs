@@ -246,18 +246,27 @@ impl Store {
 
     /// Commands matching `query`, newest first.
     pub fn query(&self, query: &Query) -> Result<Vec<CommandSummary>> {
-        let mut sql = format!("SELECT {SUMMARY_COLUMNS} FROM commands");
+        // Find the ids of the page first, mostly from indexes alone, and read only those rows:
+        // sorting whole rows would drag the recorded output of every match through the cache.
+        let mut sql = String::from("SELECT id FROM commands");
         let mut clauses: Vec<String> = Vec::new();
         let mut args: Vec<Value> = Vec::new();
 
         if let Some(text) = &query.text {
+            // One full text search for all long terms, which intersects them inside the index.
+            let long: Vec<_> = text
+                .split_whitespace()
+                .filter(|term| term.chars().count() >= 3)
+                .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+                .collect();
+            if !long.is_empty() {
+                clauses.push(
+                    "id IN (SELECT rowid FROM commands_fts WHERE commands_fts MATCH ?)".into(),
+                );
+                args.push(Value::Text(long.join(" AND ")));
+            }
             for term in text.split_whitespace() {
-                if term.chars().count() >= 3 {
-                    clauses.push(
-                        "id IN (SELECT rowid FROM commands_fts WHERE commands_fts MATCH ?)".into(),
-                    );
-                    args.push(Value::Text(format!("\"{}\"", term.replace('"', "\"\""))));
-                } else {
+                if term.chars().count() < 3 {
                     clauses.push("command LIKE ? ESCAPE '\\'".into());
                     args.push(Value::Text(format!("%{}%", escape_like(term))));
                 }
@@ -316,6 +325,10 @@ impl Store {
         args.push(Value::Integer(limit));
         args.push(Value::Integer(i64::try_from(query.offset).unwrap_or(i64::MAX)));
 
+        let sql = format!(
+            "SELECT {SUMMARY_COLUMNS} FROM commands WHERE id IN ({sql}) ORDER BY started_at DESC, \
+             id DESC"
+        );
         let mut statement = self.conn.prepare(&sql)?;
         let rows = statement.query_map(rusqlite::params_from_iter(args), summary_from_row)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
