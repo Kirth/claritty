@@ -1333,7 +1333,7 @@ mod tests {
 
         let mut events = vec![button(true), button(false), typed.clone()];
         assert!(hold_input(&mut events, false).is_empty());
-        assert_eq!(hold_input(&mut events, true), [typed.clone()]);
+        assert_eq!(hold_input(&mut events, true), std::slice::from_ref(&typed));
 
         let mut events = vec![EguiEvent::PointerMoved(egui::pos2(500., 500.)), typed];
         events.extend([button(true), button(false)]);
