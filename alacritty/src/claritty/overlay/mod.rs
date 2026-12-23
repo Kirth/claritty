@@ -91,6 +91,9 @@
 //! whether or not a layer is visible. `ctx.request_repaint()` works from other threads as well,
 //! but only while a layer is visible, and `request_repaint_after` does not wait there.
 //!
+//! A hidden layer that wants to show itself later returns the time left from
+//! [`OverlayLayer::wake_after`].
+//!
 //! # Coordinates
 //!
 //! egui works in logical points, the terminal in physical pixels and grid cells. [`FrameInfo`]
@@ -325,6 +328,22 @@ pub trait OverlayLayer: Any {
     /// Alacritty's hints as well.
     fn on_grid_click(&mut self, _click: &GridPress, _actions: &mut Vec<OverlayAction>) -> bool {
         false
+    }
+
+    /// The terminal got a key press or a turn of the mouse wheel, whatever it does with it. Return
+    /// `true` to draw a frame.
+    ///
+    /// Told to every layer, hidden ones included. Pressing only a modifier does not count.
+    fn on_terminal_input(&mut self) -> bool {
+        false
+    }
+
+    /// Draw another frame after some time, even if nothing happens. Asked for every frame.
+    ///
+    /// Unlike egui's `request_repaint_after` this works while the layer is hidden. The latest
+    /// answer replaces earlier ones.
+    fn wake_after(&self) -> Option<Duration> {
+        None
     }
 
     /// Text to show as a link, asked after [`Self::prepare`]. The first layer with one wins.
@@ -760,8 +779,9 @@ impl Overlay {
         let frame = self.frame.take();
         if !self.is_visible() {
             if self.drawn_layers != 0 {
-                self.hide(window, scheduler);
+                self.hide();
             }
+            self.schedule_repaint(self.wake_after(), window, scheduler);
             return;
         }
 
@@ -823,8 +843,6 @@ impl Overlay {
         self.pending = actions;
 
         // Schedule egui's next repaint through Alacritty's scheduler.
-        let timer_id = TimerId::new(Topic::Overlay, window.id());
-        scheduler.unschedule(timer_id);
         let repaint_delay = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
@@ -836,11 +854,6 @@ impl Overlay {
             Duration::ZERO
         };
         runtime.state.egui_input_mut().events.extend(held_input);
-        if repaint_delay < MAX_REPAINT_DELAY {
-            let event = Event::new(EventType::OverlayRepaint, window.id());
-            scheduler.schedule(event, repaint_delay, false, timer_id);
-        }
-
         let ppp = output.pixels_per_point;
         let primitives = runtime.ctx.tessellate(mem::take(&mut output.shapes), ppp);
 
@@ -877,6 +890,10 @@ impl Overlay {
             damage.frame().add_viewport_rect(size, x, y, width, height);
             damage.next_frame().add_viewport_rect(size, x, y, width, height);
         }
+
+        let repaint_delay = self.wake_after().map_or(repaint_delay, |wake| wake.min(repaint_delay));
+        self.schedule_repaint(Some(repaint_delay), window, scheduler);
+        let Some(runtime) = &mut self.runtime else { return };
 
         // Paint.
         let screen_size = [frame.width as u32, frame.height as u32];
@@ -917,13 +934,32 @@ impl Overlay {
         }
     }
 
+    /// When the first of the layers wants another frame.
+    fn wake_after(&self) -> Option<Duration> {
+        self.layers.iter().filter_map(|layer| layer.wake_after()).min()
+    }
+
+    /// Draw the next frame after some time, replacing what was scheduled before.
+    fn schedule_repaint(
+        &self,
+        delay: Option<Duration>,
+        window: &Window,
+        scheduler: &mut Scheduler,
+    ) {
+        let timer_id = TimerId::new(Topic::Overlay, window.id());
+        scheduler.unschedule(timer_id);
+        if let Some(delay) = delay.filter(|delay| *delay < MAX_REPAINT_DELAY) {
+            let event = Event::new(EventType::OverlayRepaint, window.id());
+            scheduler.schedule(event, delay, false, timer_id);
+        }
+    }
+
     /// Clean up after the last visible layer disappeared.
-    fn hide(&mut self, window: &mut Window, scheduler: &mut Scheduler) {
+    fn hide(&mut self) {
         self.drawn_layers = 0;
         self.out_of_sync = true;
         self.stacking.clear();
         self.clear_focus();
-        scheduler.unschedule(TimerId::new(Topic::Overlay, window.id()));
 
         if let Some(runtime) = &mut self.runtime {
             // Keep releases, so egui does not believe keys or buttons are still held next time.

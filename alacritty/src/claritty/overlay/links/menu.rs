@@ -3,13 +3,14 @@
 use egui::epaint::Shadow;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    Align2, Color32, CornerRadius, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, Id, Key, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
+    pos2, vec2,
 };
 
 use crate::claritty::overlay::links::command::{Editor, quote};
 use crate::claritty::overlay::links::entity::Position;
 use crate::claritty::overlay::links::resolve::{EntryCount, Kind, Target};
-use crate::claritty::overlay::{FrameInfo, OverlayAction};
+use crate::claritty::overlay::{FrameInfo, OverlayAction, Theme};
 
 /// Program opening files and directories with whatever the desktop has set up for them.
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -27,7 +28,10 @@ const PADDING: f32 = 6.;
 const ITEM_PADDING: f32 = 8.;
 
 /// Distance to the link and to the edges of the window.
-const MARGIN: f32 = 3.;
+pub const MARGIN: f32 = 3.;
+
+/// Size of secondary text, relative to the font of the terminal.
+pub const SMALL: f32 = 0.85;
 
 /// Most lines the path is wrapped to.
 const MAX_PATH_ROWS: usize = 3;
@@ -136,11 +140,7 @@ impl Header {
     ) -> Self {
         let mut facts = match target.kind {
             Kind::Directory => match entries {
-                Some(EntryCount { count: 1, .. }) => "directory · 1 entry".into(),
-                Some(EntryCount { count, more: false }) => format!("directory · {count} entries"),
-                Some(EntryCount { count, more: true }) => {
-                    format!("directory · over {count} entries")
-                },
+                Some(entries) => format!("directory · {}", format_entries(entries)),
                 None => "directory".into(),
             },
             Kind::File { size, .. } => format!("file · {}", format_size(size)),
@@ -156,7 +156,7 @@ impl Header {
     }
 }
 
-fn abbreviate_home(path: &str, home: Option<&str>) -> String {
+pub fn abbreviate_home(path: &str, home: Option<&str>) -> String {
     let home = home.map(|home| home.trim_end_matches('/')).filter(|home| !home.is_empty());
     match home.and_then(|home| path.strip_prefix(home)) {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
@@ -164,7 +164,15 @@ fn abbreviate_home(path: &str, home: Option<&str>) -> String {
     }
 }
 
-fn format_size(bytes: u64) -> String {
+pub fn format_entries(entries: EntryCount) -> String {
+    match entries {
+        EntryCount { count: 1, .. } => "1 entry".into(),
+        EntryCount { count, more: false } => format!("{count} entries"),
+        EntryCount { count, more: true } => format!("over {count} entries"),
+    }
+}
+
+pub fn format_size(bytes: u64) -> String {
     let mut size = bytes as f64;
     let mut unit = "bytes";
     for next in ["KiB", "MiB", "GiB", "TiB"] {
@@ -198,7 +206,7 @@ pub fn show(
     let cell = frame.cell_size();
     let font = theme.monospace.clone();
     let mut small = font.clone();
-    small.size *= 0.85;
+    small.size *= SMALL;
 
     let mut chosen = keyboard(ctx, items, selected);
 
@@ -215,7 +223,7 @@ pub fn show(
         .map(|((_, label), key)| label.chars().count() + key.len() + 3)
         .max()
         .unwrap_or_default() as f32;
-    let header_chars = (header.path.chars().count() as f32 * 0.85).ceil();
+    let header_chars = (header.path.chars().count() as f32 * SMALL).ceil();
     let width = item_chars.max(header_chars).clamp(WIDTH.0, WIDTH.1) * cell.x
         + 2. * (PADDING + ITEM_PADDING);
     let width = width.min(screen.width() - 2. * MARGIN);
@@ -249,20 +257,7 @@ pub fn show(
             let (rect, _) = ui.allocate_exact_size(size, Sense::click());
             let painter = ui.painter().with_clip_rect(screen);
 
-            let shadow = Shadow {
-                offset: [0, 5],
-                blur: 14,
-                spread: 0,
-                color: Color32::from_black_alpha(110),
-            };
-            painter.add(shadow.as_shape(rect, CornerRadius::same(6)));
-            painter.rect(
-                rect,
-                CornerRadius::same(6),
-                theme.shade(0.06),
-                Stroke::new(1., accent),
-                StrokeKind::Inside,
-            );
+            paint_frame(&painter, rect, theme);
 
             // Header.
             let left = rect.left() + PADDING + ITEM_PADDING;
@@ -318,6 +313,16 @@ pub fn show(
     chosen
 }
 
+/// Background, border and shadow of what belongs to a link.
+pub fn paint_frame(painter: &Painter, rect: Rect, theme: &Theme) {
+    let radius = CornerRadius::same(6);
+    let shadow =
+        Shadow { offset: [0, 5], blur: 14, spread: 0, color: Color32::from_black_alpha(110) };
+    painter.add(shadow.as_shape(rect, radius));
+    let border = Stroke::new(1., theme.blue());
+    painter.rect(rect, radius, theme.shade(0.06), border, StrokeKind::Inside);
+}
+
 /// Move the selection with the keyboard, returns the item chosen with it.
 fn keyboard(ctx: &egui::Context, items: &[(Item, String)], selected: &mut usize) -> Option<Item> {
     let count = items.len();
@@ -347,8 +352,8 @@ fn keyboard(ctx: &egui::Context, items: &[(Item, String)], selected: &mut usize)
     chosen
 }
 
-/// Where the menu goes: below the link if it fits there, otherwise above, inside of the window.
-fn place(first: Rect, last: Rect, size: Vec2, screen: Rect) -> Pos2 {
+/// Where a menu or card goes: below the link if it fits there, otherwise above, inside of the window.
+pub fn place(first: Rect, last: Rect, size: Vec2, screen: Rect) -> Pos2 {
     let below = last.bottom() + MARGIN;
     let above = first.top() - MARGIN - size.y;
     let (x, y) = if below + size.y + MARGIN > screen.bottom() && above >= screen.top() {

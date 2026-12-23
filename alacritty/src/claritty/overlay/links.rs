@@ -10,7 +10,12 @@
 //! - **[Entities](entity)** are what they find. [`resolve`] checks them against the file system in
 //!   other threads, [`command`] writes the command lines put at the prompt. All safety rules are
 //!   here.
-//! - **Presentation** is this layer, and [`menu`] which draws the menu.
+//! - **Presentation** is this layer: the link under the pointer, its [`menu`], and the [`card`]
+//!   with its [`details`] which shows when the pointer rests on it.
+//!
+//! The card takes one frame to show and one to hide, and none in between. It waits for the
+//! pointer to stay on the same link for a while, and goes away with anything the user does. After
+//! that, or if something else scrolled below the pointer, the pointer has to move first.
 //!
 //! Only paths on this machine can be checked, so output of shells on other hosts has no links.
 //! Those are recognised by the host they report, if they have the shell integration. If not, all
@@ -19,7 +24,9 @@
 //! they happen to exist in the local directory it was started in.
 
 use std::ops::RangeInclusive;
+use std::time::{Duration, Instant, SystemTime};
 
+use egui::Rect;
 use log::debug;
 use winit::event::MouseButton;
 
@@ -36,8 +43,10 @@ use crate::claritty::overlay::{
 use crate::config::UiConfig;
 use crate::event::EventProxy;
 
+mod card;
 mod command;
 mod config;
+mod details;
 mod entity;
 mod helpers;
 mod menu;
@@ -46,12 +55,18 @@ mod row;
 
 pub use config::Links;
 
+use card::Card;
 use command::Editor;
+use details::Details;
 use entity::{Entity, Expect, Position};
 use helpers::{Item, generic};
 use menu::{Header, Item as MenuItem};
 use resolve::{Kind, Query, Resolver, Target};
 use row::Row;
+
+/// An answer that takes longer than this after the pointer stopped is no reason to show a card:
+/// more likely the text just appeared below the pointer.
+const MAX_CARD_DELAY: Duration = Duration::from_secs(1);
 
 pub struct LinksLayer {
     config: Links,
@@ -70,6 +85,16 @@ pub struct LinksLayer {
     /// Link under the pointer.
     hover: Option<Link>,
     menu: Option<Menu>,
+
+    /// When the pointer moved to where it is now, link or not. `None` once the user did
+    /// something else.
+    arrived: Option<Instant>,
+    /// Pointer and scroll position as of the last frame.
+    looked_at: Option<(Point<usize>, usize)>,
+    /// Shown for the link under the pointer.
+    card: Option<Details>,
+    /// When to look again whether to show it.
+    card_wait: Option<Instant>,
 }
 
 /// Text in the terminal that is an existing path.
@@ -106,6 +131,10 @@ impl LinksLayer {
             at_prompt: false,
             hover: None,
             menu: None,
+            arrived: None,
+            looked_at: None,
+            card: None,
+            card_wait: None,
         }
     }
 
@@ -193,8 +222,7 @@ impl LinksLayer {
         let resizing =
             (terminal.columns(), terminal.screen_lines()) != (frame.columns, frame.screen_lines);
         if !self.config.enabled || resizing {
-            self.hover = None;
-            self.menu = None;
+            self.hide();
             return;
         }
 
@@ -212,10 +240,75 @@ impl LinksLayer {
             self.menu = None;
         }
 
-        self.hover = self.find_link(terminal, frame);
+        let link = self.find_link(terminal, frame);
+        let looked_at = frame.pointer.map(|pointer| (pointer, frame.display_offset));
+        let previous = std::mem::replace(&mut self.looked_at, looked_at);
+        self.check_arrival(previous, link.as_ref());
+        self.hover = link;
+        self.update_card();
+
         if frame.pointer.is_none() {
             self.resolver.cancel();
         }
+    }
+
+    /// Forget when the pointer arrived if it was not the pointer that moved.
+    fn check_arrival(&mut self, previous: Option<(Point<usize>, usize)>, link: Option<&Link>) {
+        let Some((pointer, offset)) = self.looked_at else {
+            self.arrived = None;
+            return;
+        };
+        let Some((old_pointer, old_offset)) = previous else { return };
+
+        let scrolled = offset != old_offset;
+        let replaced = pointer == old_pointer
+            && match (&self.hover, link) {
+                (Some(old), Some(new)) => (&old.cells, &old.text) != (&new.cells, &new.text),
+                (Some(_), None) => true,
+                (None, Some(_)) => {
+                    let limit = self.config.hover_delay().max(MAX_CARD_DELAY);
+                    self.arrived.is_some_and(|arrived| arrived.elapsed() > limit)
+                },
+                (None, None) => false,
+            };
+        if scrolled || replaced {
+            self.arrived = None;
+        }
+    }
+
+    /// When the card of the link under the pointer has to show.
+    fn card_due(&self) -> Option<Instant> {
+        let possible = self.config.hover_card && self.menu.is_none() && !self.pointer.dragging;
+        self.hover.as_ref().filter(|_| possible)?;
+        Some(self.arrived? + self.config.hover_delay())
+    }
+
+    /// Show the card if it is time.
+    fn update_card(&mut self) {
+        (self.card, self.card_wait) = (None, None);
+        let Some((due, link)) = self.card_due().zip(self.hover.as_ref()) else { return };
+
+        // Compare the time first: details arriving from now on wake up the overlay if it is due.
+        let waiting = Instant::now() < due;
+        // Ask right away, so they are there in time.
+        let details = self.resolver.details(link.target.path.as_ref(), due);
+        if waiting {
+            self.card_wait = Some(due);
+        } else {
+            self.card = details;
+        }
+    }
+
+    /// The user turned to something else. Returns whether there was a card.
+    fn dismiss_card(&mut self) -> bool {
+        (self.arrived, self.card_wait) = (None, None);
+        self.card.take().is_some()
+    }
+
+    fn hide(&mut self) {
+        self.hover = None;
+        self.menu = None;
+        self.dismiss_card();
     }
 
     fn open_menu(&mut self, link: Link) {
@@ -223,6 +316,7 @@ impl LinksLayer {
         if link.target.kind == Kind::Directory {
             self.resolver.count_entries(link.target.path.as_ref());
         }
+        self.dismiss_card();
         self.menu = Some(Menu { link, selected: 0 });
     }
 }
@@ -233,11 +327,22 @@ impl OverlayLayer for LinksLayer {
     }
 
     fn visible(&self) -> bool {
-        self.menu.is_some()
+        self.menu.is_some() || self.card.is_some()
+    }
+
+    fn wake_after(&self) -> Option<Duration> {
+        self.card_wait.map(|due| due.saturating_duration_since(Instant::now()))
     }
 
     fn ui(&mut self, ctx: &egui::Context, frame: &FrameInfo, actions: &mut Vec<OverlayAction>) {
-        let Some(Menu { link, selected }) = &mut self.menu else { return };
+        let Some(Menu { link, selected }) = &mut self.menu else {
+            if let Some((link, details)) = self.hover.as_ref().zip(self.card.as_ref()) {
+                let path = &link.target.path;
+                let card = Card::new(path, details, self.home.as_deref(), SystemTime::now());
+                card.show(ctx, frame, link.rects(frame));
+            }
+            return;
+        };
         let Link { target, position, .. } = &*link;
 
         let entries = self.resolver.entries(target.path.as_ref());
@@ -247,18 +352,7 @@ impl OverlayLayer for LinksLayer {
             .map(|item| (item, item.label(target, *position)))
             .collect();
 
-        let (start, end) = (link.visible.start(), link.visible.end());
-        let (first, last) = if start.line == end.line {
-            let rect = frame.span_rect(start.line, start.column.0, end.column.0 + 1);
-            (rect, rect)
-        } else {
-            (
-                frame.span_rect(start.line, start.column.0, frame.columns),
-                frame.span_rect(end.line, 0, end.column.0 + 1),
-            )
-        };
-
-        if let Some(item) = menu::show(ctx, frame, (first, last), header, &items, selected) {
+        if let Some(item) = menu::show(ctx, frame, link.rects(frame), header, &items, selected) {
             actions.push(item.action(target, *position, &self.editor));
             actions.push(OverlayAction::Close);
         }
@@ -281,20 +375,30 @@ impl OverlayLayer for LinksLayer {
         let old = std::mem::replace(&mut self.pointer, *pointer);
         if pointer.dragging {
             // If this selects text, that causes frames.
-            return false;
+            return self.dismiss_card();
         }
 
         // Look again on every row of a link: the pinned header may cover one of them.
-        let on_link = self.hover.as_ref().zip(pointer.cell).is_some_and(|(link, cell)| {
+        let within_link = self.hover.as_ref().zip(pointer.cell).is_some_and(|(link, cell)| {
             link.visible.contains(&cell) && old.cell.is_some_and(|old| old.line == cell.line)
         });
+        let arrives = moved && !(within_link && self.arrived.is_some());
+        if arrives {
+            self.arrived = pointer.cell.map(|_| Instant::now());
+        }
+        let on_link = within_link && !(arrives && self.config.hover_card);
         let is_tracking = self.is_tracking();
         was_tracking != is_tracking || is_tracking && (pointer.cursor_hidden || (moved && !on_link))
     }
 
     fn on_grid_press(&mut self, _press: &GridPress, _actions: &mut Vec<OverlayAction>) -> bool {
         self.menu = None;
+        self.dismiss_card();
         false
+    }
+
+    fn on_terminal_input(&mut self) -> bool {
+        self.dismiss_card()
     }
 
     fn on_grid_click(&mut self, click: &GridPress, actions: &mut Vec<OverlayAction>) -> bool {
@@ -325,8 +429,9 @@ impl OverlayLayer for LinksLayer {
         self.config = config.links.clone();
         self.editor = editor(config);
         if !self.config.enabled {
-            self.hover = None;
-            self.menu = None;
+            self.hide();
+        } else if !self.config.hover_card {
+            self.dismiss_card();
         }
     }
 
@@ -336,6 +441,19 @@ impl OverlayLayer for LinksLayer {
 }
 
 impl Link {
+    /// Where its first and its last row are on the screen.
+    fn rects(&self, frame: &FrameInfo) -> (Rect, Rect) {
+        let (start, end) = (self.visible.start(), self.visible.end());
+        if start.line == end.line {
+            let rect = frame.span_rect(start.line, start.column.0, end.column.0 + 1);
+            return (rect, rect);
+        }
+        (
+            frame.span_rect(start.line, start.column.0, frame.columns),
+            frame.span_rect(end.line, 0, end.column.0 + 1),
+        )
+    }
+
     /// Whether it is still at the same place on the screen.
     fn is_current<T>(&self, terminal: &Term<T>, frame: &FrameInfo) -> bool {
         self.display_offset == frame.display_offset

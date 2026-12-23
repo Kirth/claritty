@@ -43,6 +43,15 @@ pub fn handle_window_event<T: EventListener, A: ActionContext<T>>(
     }
 
     let consumed = route_event(processor, event);
+    if !consumed && is_terminal_input(event) {
+        let mut redraw = false;
+        for layer in &mut processor.ctx.display().overlay.layers {
+            redraw |= layer.on_terminal_input();
+        }
+        if redraw {
+            processor.ctx.mark_dirty();
+        }
+    }
 
     if matches!(
         event,
@@ -54,6 +63,38 @@ pub fn handle_window_event<T: EventListener, A: ActionContext<T>>(
     }
 
     consumed
+}
+
+/// Whether an event is one that [`OverlayLayer::on_terminal_input`] reports.
+///
+/// [`OverlayLayer::on_terminal_input`]: super::OverlayLayer::on_terminal_input
+fn is_terminal_input(event: &WindowEvent) -> bool {
+    match event {
+        WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. } => {
+            key.state == ElementState::Pressed && !is_modifier(&key.logical_key)
+        },
+        WindowEvent::MouseWheel { .. } => true,
+        _ => false,
+    }
+}
+
+fn is_modifier(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::CapsLock
+                | NamedKey::Control
+                | NamedKey::Fn
+                | NamedKey::FnLock
+                | NamedKey::Hyper
+                | NamedKey::Meta
+                | NamedKey::NumLock
+                | NamedKey::Shift
+                | NamedKey::Super
+        )
+    )
 }
 
 /// Give the pointer back to the terminal if what it was over is gone, without it having moved.

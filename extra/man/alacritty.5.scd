@@ -834,6 +834,20 @@ hold _Shift_ to use links.
 	Default: _$VISUAL_ or _$EDITOR_ from the environment of Alacritty, otherwise
 	_${EDITOR:-vi}_ is left to the shell
 
+*hover_card* = _true_ | _false_
+
+	Show a card with the kind, size, modification time, permissions and owner of a
+	link while the pointer rests on it. Pressing a key, scrolling or clicking hides
+	it until the pointer moves again.
+
+	Default: _true_
+
+*hover_delay* = _<integer>_
+
+	Milliseconds the pointer has to stay on a link before the card shows.
+
+	Default: _350_
+
 	Example:
 		*[links]*++
 editor = _"myeditor --line {line} {path}"_

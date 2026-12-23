@@ -1,5 +1,7 @@
 //! `[links]` config section.
 
+use std::time::Duration;
+
 use serde::Serialize;
 
 use alacritty_config_derive::ConfigDeserialize;
@@ -18,10 +20,29 @@ pub struct Links {
 
     /// Editor command, or a template with `{path}`, `{line}` and `{column}`.
     pub editor: Option<String>,
+
+    /// Show a card with details while the pointer rests on a path.
+    pub hover_card: bool,
+
+    /// Milliseconds before the card shows.
+    pub hover_delay: u64,
+}
+
+impl Links {
+    /// Time the pointer has to rest on a path before the card shows, at most a minute.
+    pub fn hover_delay(&self) -> Duration {
+        Duration::from_millis(self.hover_delay.min(60_000))
+    }
 }
 
 impl Default for Links {
     fn default() -> Self {
-        Self { enabled: true, mods: Default::default(), editor: None }
+        Self {
+            enabled: true,
+            mods: Default::default(),
+            editor: None,
+            hover_card: true,
+            hover_delay: 350,
+        }
     }
 }

@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, Metadata};
+use std::hash::Hash;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -16,6 +17,7 @@ use log::warn;
 use parking_lot::{Condvar, Mutex};
 
 use crate::claritty::overlay::OverlayWaker;
+use crate::claritty::overlay::links::details::Details;
 use crate::claritty::overlay::links::entity::Expect;
 
 /// How long an answer is used before it is checked again.
@@ -95,6 +97,11 @@ struct State {
     counted: Option<(PathBuf, Option<EntryCount>)>,
     next_count: Option<PathBuf>,
 
+    /// Details for hover cards, `None` for a path that is gone.
+    details: HashMap<PathBuf, (Instant, Option<Details>)>,
+    next_details: Option<(PathBuf, Instant)>,
+    running_details: Vec<PathBuf>,
+
     workers: usize,
     idle: usize,
     closed: bool,
@@ -103,6 +110,7 @@ struct State {
 enum Job {
     Find(Query),
     Count(PathBuf),
+    Details(PathBuf, Instant),
 }
 
 impl Resolver {
@@ -128,7 +136,27 @@ impl Resolver {
 
     /// Forget about a lookup that no worker started yet.
     pub fn cancel(&self) {
-        self.shared.state.lock().next_query = None;
+        let mut state = self.shared.state.lock();
+        state.next_query = None;
+        state.next_details = None;
+    }
+
+    /// Details of an existing path, `None` while they are not known.
+    ///
+    /// They are needed from `due` on. Arriving before that, they do not wake up the overlay. Old
+    /// ones are returned while they are read again.
+    pub fn details(&self, path: &Path, due: Instant) -> Option<Details> {
+        let mut state = self.shared.state.lock();
+        let known = state.details.get(path);
+        let fresh = known.is_some_and(|(since, _)| since.elapsed() < LIFETIME);
+        let details = known.and_then(|(_, details)| details.clone());
+
+        let waiting = state.next_details.as_ref().is_some_and(|(next, _)| next == path);
+        if !fresh && !waiting && !state.running_details.iter().any(|running| running == path) {
+            state.next_details = Some((path.into(), due));
+            self.start_work(&mut state);
+        }
+        details
     }
 
     /// Start counting the entries of a directory.
@@ -187,6 +215,13 @@ impl Shared {
                         _ => false,
                     }
                 },
+                Job::Details(path, due) => {
+                    let details = Details::read(&path);
+                    let mut state = self.state.lock();
+                    let changed = state.store_details(path, details);
+                    // Checked with the lock held: a frame before `due` finds them.
+                    changed && Instant::now() >= due
+                },
             };
             if changed && let Some(waker) = &waker {
                 waker.wake();
@@ -207,6 +242,10 @@ impl Shared {
                 if let Some(directory) = state.next_count.take() {
                     return Some(Job::Count(directory));
                 }
+                if let Some((path, due)) = state.next_details.take() {
+                    state.running_details.push(path.clone());
+                    return Some(Job::Details(path, due));
+                }
             }
             if state.closed || waited {
                 state.workers -= 1;
@@ -225,16 +264,30 @@ impl State {
     fn store(&mut self, query: Query, answer: Answer) -> bool {
         self.running.retain(|running| *running != query);
 
-        if self.answers.len() >= MAX_ANSWERS && !self.answers.contains_key(&query) {
-            let oldest = self.answers.iter().min_by_key(|(_, (since, _))| *since);
-            if let Some(oldest) = oldest.map(|(query, _)| query.clone()) {
-                self.answers.remove(&oldest);
-            }
-        }
-
-        let previous = self.answers.insert(query, (Instant::now(), answer.clone()));
-        previous.is_none_or(|(_, previous)| previous != answer)
+        remember(&mut self.answers, query, answer)
     }
+
+    fn store_details(&mut self, path: PathBuf, details: Option<Details>) -> bool {
+        self.running_details.retain(|running| *running != path);
+        remember(&mut self.details, path, details)
+    }
+}
+
+/// Add to a bounded cache, returns whether the value is news.
+fn remember<K: Clone + Eq + Hash, V: Clone + PartialEq>(
+    cache: &mut HashMap<K, (Instant, V)>,
+    key: K,
+    value: V,
+) -> bool {
+    if cache.len() >= MAX_ANSWERS && !cache.contains_key(&key) {
+        let oldest = cache.iter().min_by_key(|(_, (since, _))| *since);
+        if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
+            cache.remove(&oldest);
+        }
+    }
+
+    let previous = cache.insert(key, (Instant::now(), value.clone()));
+    previous.is_none_or(|(_, previous)| previous != value)
 }
 
 /// Find the first path that exists.
@@ -315,7 +368,8 @@ fn is_executable(_: &Metadata) -> bool {
     false
 }
 
-fn count_entries(directory: &Path) -> Option<EntryCount> {
+/// Count the entries of a directory, giving up at some point.
+pub fn count_entries(directory: &Path) -> Option<EntryCount> {
     let count = fs::read_dir(directory).ok()?.take(MAX_ENTRIES + 1).count();
     Some(EntryCount { count: count.min(MAX_ENTRIES), more: count > MAX_ENTRIES })
 }
@@ -404,6 +458,26 @@ mod tests {
         assert!(wait(&query(Some(dir.path()), &["gone"])).is_none());
         assert!(resolver.shared.state.lock().running.is_empty());
         assert_eq!(resolver.shared.state.lock().workers, 1);
+    }
+
+    #[test]
+    fn details_arrive_from_worker() {
+        let dir = tree();
+        let resolver = Resolver::default();
+        let wait = |path: &Path| {
+            assert_eq!(resolver.details(path, Instant::now()), None);
+            for _ in 0..500 {
+                if resolver.shared.state.lock().details.contains_key(path) {
+                    return resolver.details(path, Instant::now());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no answer");
+        };
+        assert_eq!(wait(&dir.path().join("src")).unwrap().entries.unwrap().count, 2);
+        assert_eq!(wait(&dir.path().join("gone")), None);
+        let state = resolver.shared.state.lock();
+        assert!(state.running_details.is_empty() && state.next_details.is_none());
     }
 
     #[test]

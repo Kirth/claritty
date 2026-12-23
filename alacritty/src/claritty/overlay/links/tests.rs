@@ -402,4 +402,107 @@ fn configuration() {
     assert!(!config.enabled);
     assert_eq!(config.mods.0, ModifiersState::CONTROL | ModifiersState::SHIFT);
     assert_eq!(config.editor.as_deref(), Some("hx"));
+    assert!(config.hover_card);
+    let config: Links = toml::from_str("hover_card = false\nhover_delay = 100").unwrap();
+    assert!(!config.hover_card);
+    assert_eq!(config.hover_delay(), Duration::from_millis(100));
+}
+
+/// Hover until the card shows, and check that a frame is asked for at the right time.
+fn wait_for_card(fixture: &mut Fixture, line: usize, column: usize) {
+    fixture.point(&PointerState {
+        cell: Some(Point::new(line, Column(column))),
+        ..Default::default()
+    });
+    assert!(fixture.hover(line, column).is_some());
+    assert!(!fixture.layer.visible());
+    let wait = fixture.layer.wake_after().expect("no frame for the card");
+    assert!(wait <= fixture.layer.config.hover_delay());
+
+    let frame = fixture.frame(Some((line, column)));
+    for _ in 0..500 {
+        fixture.layer.update(&fixture.terminal, &frame);
+        if fixture.layer.visible() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(fixture.layer.visible() && fixture.layer.menu.is_none());
+    assert!(!fixture.layer.captures_keyboard());
+    assert_eq!(fixture.layer.wake_after(), None);
+}
+
+#[test]
+fn card() {
+    let mut fixture = Fixture::new();
+    fixture.layer.config.hover_delay = 60;
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, "a.txt sub\r\nx a.txt\r\n");
+    let at = |line, column| PointerState {
+        cell: Some(Point::new(line, Column(column))),
+        ..Default::default()
+    };
+    let update = |fixture: &mut Fixture, line, column| {
+        let frame = fixture.frame(Some((line, column)));
+        fixture.layer.update(&fixture.terminal, &frame);
+        fixture.layer.visible()
+    };
+
+    // It stays while the pointer moves on the link, without frames.
+    wait_for_card(&mut fixture, 1, 0);
+    assert_eq!(fixture.layer.card.as_ref().unwrap().size, Some(3));
+    assert!(!fixture.point(&at(1, 2)));
+    assert!(update(&mut fixture, 1, 2));
+
+    // Another link starts over.
+    assert!(fixture.point(&at(1, 7)));
+    assert!(!update(&mut fixture, 1, 7));
+    wait_for_card(&mut fixture, 1, 8);
+
+    // Input hides it until the pointer moves again.
+    assert!(fixture.layer.on_terminal_input());
+    assert!(!fixture.layer.on_terminal_input());
+    assert!(!update(&mut fixture, 1, 8) && fixture.layer.wake_after().is_none());
+    assert!(fixture.point(&at(1, 7)));
+    assert!(!update(&mut fixture, 1, 7) && fixture.layer.wake_after().is_some());
+
+    // So do dragging and the menu.
+    wait_for_card(&mut fixture, 1, 0);
+    assert!(fixture.point(&PointerState { dragging: true, ..at(1, 1) }));
+    assert!(!fixture.layer.visible());
+    wait_for_card(&mut fixture, 1, 6);
+    fixture.click(1, 6, ModifiersState::empty());
+    assert!(fixture.layer.menu.is_some() && fixture.layer.card.is_none());
+    assert!(fixture.layer.on_escape(&mut Vec::new()));
+    assert!(!update(&mut fixture, 1, 6) && fixture.layer.wake_after().is_none());
+
+    // Something else below a pointer that did not move.
+    wait_for_card(&mut fixture, 1, 0);
+    fixture.print("\x1b[2;1Hsub  ");
+    assert!(!update(&mut fixture, 1, 0));
+    assert!(fixture.hover(1, 0).is_some());
+    assert_eq!(fixture.layer.wake_after(), None);
+
+    // Turned off.
+    let mut config = UiConfig::default();
+    config.links.hover_card = false;
+    fixture.layer.config_changed(&config);
+    assert!(!fixture.point(&at(1, 1)));
+    fixture.point(&at(2, 2));
+    assert!(fixture.hover(2, 2).is_some());
+    assert_eq!(fixture.layer.wake_after(), None);
+}
+
+#[test]
+fn no_card_for_text_appearing_below_the_pointer() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, "");
+    fixture.point(&PointerState { cell: Some(Point::new(1, Column(0))), ..Default::default() });
+    assert_eq!(fixture.hover(1, 0), None);
+    fixture.layer.arrived = Instant::now().checked_sub(Duration::from_secs(5));
+    fixture.print("a.txt\r\n");
+    assert!(fixture.hover(1, 0).is_some());
+    assert!(!fixture.layer.visible());
+    assert_eq!(fixture.layer.wake_after(), None);
 }
