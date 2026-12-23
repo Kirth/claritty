@@ -1,0 +1,530 @@
+$ find
+.
+./broken
+./docs
+./docs/arrow -> x
+./docs/q"q\b
+./docs/new?line
+./docs/café.txt
+./docs/a b.txt
+./locked
+find: ‘./locked’: Permission denied
+./link.rs
+./src
+./src/bin
+./src/bin/tool.rs
+./src/long-directory-name
+./src/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+./src/main.rs
+./my files
+./my files/sub dir
+./my files/sub dir/y
+./my files/it's.txt
+./empty
+./run.sh
+$ find . -name "*.rs"
+find: ‘./locked’: Permission denied
+./link.rs
+./src/bin/tool.rs
+./src/main.rs
+$ find src docs -type f
+src/bin/tool.rs
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+src/main.rs
+docs/arrow -> x
+docs/q"q\b
+docs/new?line
+docs/café.txt
+docs/a b.txt
+$ find src/ -type f
+src/bin/tool.rs
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+src/main.rs
+$ find ./src "my files"
+./src
+./src/bin
+./src/bin/tool.rs
+./src/long-directory-name
+./src/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+./src/main.rs
+my files
+my files/sub dir
+my files/sub dir/y
+my files/it's.txt
+$ cd src && find ..
+..
+../broken
+../docs
+../docs/arrow -> x
+../docs/q"q\b
+../docs/new?line
+../docs/café.txt
+../docs/a b.txt
+../locked
+find: ‘../locked’: Permission denied
+../link.rs
+../src
+../src/bin
+../src/bin/tool.rs
+../src/long-directory-name
+../src/long-directory-name/long-directory-name
+../src/long-directory-name/long-directory-name/long-directory-name
+../src/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+../src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+../src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+../src/main.rs
+../my files
+../my files/sub dir
+../my files/sub dir/y
+../my files/it's.txt
+../empty
+../run.sh
+$ find /tmp/claritty-fixture/demo/src -name main.rs
+/tmp/claritty-fixture/demo/src/main.rs
+$ find ~/demo/docs
+/tmp/claritty-fixture/demo/docs
+/tmp/claritty-fixture/demo/docs/arrow -> x
+/tmp/claritty-fixture/demo/docs/q"q\b
+/tmp/claritty-fixture/demo/docs/new?line
+/tmp/claritty-fixture/demo/docs/café.txt
+/tmp/claritty-fixture/demo/docs/a b.txt
+$ find -L . -type f -print
+./docs/arrow -> x
+./docs/q"q\b
+./docs/new?line
+./docs/café.txt
+./docs/a b.txt
+find: ‘./locked’: Permission denied
+./link.rs
+./src/bin/tool.rs
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+./src/main.rs
+./my files/sub dir/y
+./my files/it's.txt
+./run.sh
+$ find . | sort
+find: ‘./locked’: Permission denied
+.
+./broken
+./docs
+./docs/a b.txt
+./docs/arrow -> x
+./docs/café.txt
+./docs/new
+./docs/q"q\b
+./empty
+./link.rs
+./locked
+./my files
+./my files/it's.txt
+./my files/sub dir
+./my files/sub dir/y
+./run.sh
+./src
+./src/bin
+./src/bin/tool.rs
+./src/long-directory-name
+./src/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+./src/main.rs
+line
+$ find . -maxdepth 1 | head -3
+.
+./broken
+./docs
+$ find nope src
+find: ‘nope’: No such file or directory
+src
+src/bin
+src/bin/tool.rs
+src/long-directory-name
+src/long-directory-name/long-directory-name
+src/long-directory-name/long-directory-name/long-directory-name
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+src/main.rs
+$ find . -ls
+  2130433      4 drwxr-xr-x   8 me       me           4096 Dec 23 23:22 .
+  2130474      0 lrwxrwxrwx   1 me       me              4 Dec 23 23:22 ./broken -> gone
+  2130463      4 drwxr-xr-x   2 me       me           4096 Dec 23 23:22 ./docs
+  2130477      0 -rw-r--r--   1 me       me              0 Dec 23 23:22 ./docs/arrow\ ->\ x
+  2130478      0 -rw-r--r--   1 me       me              0 Dec 23 23:22 ./docs/q\"q\\b
+  2130476      0 -rw-r--r--   1 me       me              0 Dec 23 23:22 ./docs/new\nline
+  2130470      4 -rw-r--r--   1 me       me              2 Dec 23 23:22 ./docs/caf\303\251.txt
+  2130469      4 -rw-r--r--   1 me       me              2 Dec 23 23:22 ./docs/a\ b.txt
+  2130479      4 d---------   2 me       me           4096 Dec 23 23:22 ./locked
+find: ‘./locked’: Permission denied
+  2130473      0 lrwxrwxrwx   1 me       me             11 Dec 23 23:22 ./link.rs -> src/main.rs
+  2130461      4 drwxr-xr-x   4 me       me           4096 Dec 23 23:22 ./src
+  2130462      4 drwxr-xr-x   2 me       me           4096 Dec 23 23:22 ./src/bin
+  2130468      4 -rw-r--r--   1 me       me              2 Dec 23 23:22 ./src/bin/tool.rs
+  2130481      4 drwxr-xr-x   3 me       me           4096 Dec 23 23:22 ./src/long-directory-name
+  2130482      4 drwxr-xr-x   3 me       me           4096 Dec 23 23:22 ./src/long-directory-name/long-directory-name
+  2130483      4 drwxr-xr-x   3 me       me           4096 Dec 23 23:22 ./src/long-directory-name/long-directory-name/long-directory-name
+  2130484      4 drwxr-xr-x   3 me       me           4096 Dec 23 23:22 ./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+  2130485      4 drwxr-xr-x   2 me       me           4096 Dec 23 23:22 ./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+  2130486      0 -rw-r--r--   1 me       me              0 Dec 23 23:22 ./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+  2130467      4 -rw-r--r--   1 me       me              2 Dec 23 23:22 ./src/main.rs
+  2130464      4 drwxr-xr-x   3 me       me           4096 Dec 23 23:22 ./my\ files
+  2130465      4 drwxr-xr-x   2 me       me           4096 Dec 23 23:22 ./my\ files/sub\ dir
+  2130472      4 -rw-r--r--   1 me       me              2 Dec 23 23:22 ./my\ files/sub\ dir/y
+  2130471      4 -rw-r--r--   1 me       me              2 Dec 23 23:22 ./my\ files/it's.txt
+  2130466      4 drwxr-xr-x   2 me       me           4096 Dec 23 23:22 ./empty
+  2130475      4 -rwxr-xr-x   1 me       me             10 Dec 23 23:22 ./run.sh
+$ fd
+broken
+docs/
+docs/a b.txt
+docs/arrow -> x
+docs/café.txt
+docs/new\x0Aline
+docs/q"q\b
+empty/
+link.rs
+locked/
+my files/
+my files/it's.txt
+my files/sub dir/
+my files/sub dir/y
+run.sh
+src/
+src/bin/
+src/bin/tool.rs
+src/long-directory-name/
+src/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+src/main.rs
+$ fd -e rs
+link.rs
+src/bin/tool.rs
+src/main.rs
+$ fd . src
+src/bin/
+src/bin/tool.rs
+src/long-directory-name/
+src/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+src/main.rs
+$ fd main src/
+src/main.rs
+$ fd . ./src
+./src/bin/
+./src/bin/tool.rs
+./src/long-directory-name/
+./src/long-directory-name/long-directory-name/
+./src/long-directory-name/long-directory-name/long-directory-name/
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+./src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+./src/main.rs
+$ fd -a main
+/tmp/claritty-fixture/demo/src/main.rs
+$ fd -l tool
+-rw-r--r-- 1 me me 2 Dec 23 23:22 ./src/bin/tool.rs
+$ fd -l . docs
+-rw-r--r-- 1 me me 2 Dec 23 23:22 'docs/a b.txt'
+-rw-r--r-- 1 me me 0 Dec 23 23:22 'docs/arrow -> x'
+-rw-r--r-- 1 me me 2 Dec 23 23:22  docs/café.txt
+-rw-r--r-- 1 me me 0 Dec 23 23:22 'docs/new'$'\n''line'
+-rw-r--r-- 1 me me 0 Dec 23 23:22 'docs/q"q\b'
+$ fd -l . docs | cat
+-rw-r--r-- 1 me me 2 Dec 23 23:22 docs/a b.txt
+-rw-r--r-- 1 me me 0 Dec 23 23:22 docs/arrow -> x
+-rw-r--r-- 1 me me 2 Dec 23 23:22 docs/café.txt
+-rw-r--r-- 1 me me 0 Dec 23 23:22 docs/new?line
+-rw-r--r-- 1 me me 0 Dec 23 23:22 docs/q"q\b
+$ fd | cat
+broken
+docs/
+docs/a b.txt
+docs/arrow -> x
+docs/café.txt
+docs/new
+line
+docs/q"q\b
+empty/
+link.rs
+locked/
+my files/
+my files/it's.txt
+my files/sub dir/
+my files/sub dir/y
+run.sh
+src/
+src/bin/
+src/bin/tool.rs
+src/long-directory-name/
+src/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+src/main.rs
+$ cd src && fd . ..
+../broken
+../docs/
+../docs/a b.txt
+../docs/arrow -> x
+../docs/café.txt
+../docs/new\x0Aline
+../docs/q"q\b
+../empty/
+../link.rs
+../locked/
+../my files/
+../my files/it's.txt
+../my files/sub dir/
+../my files/sub dir/y
+../run.sh
+../src/
+../src/bin/
+../src/bin/tool.rs
+../src/long-directory-name/
+../src/long-directory-name/long-directory-name/
+../src/long-directory-name/long-directory-name/long-directory-name/
+../src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+../src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+../src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+../src/main.rs
+$ fd --strip-cwd-prefix main
+src/main.rs
+$ fd -t d
+docs/
+empty/
+locked/
+my files/
+my files/sub dir/
+src/
+src/bin/
+src/long-directory-name/
+src/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/
+$ fd . nope
+[fd error]: Search path "nope" is not a directory.
+[fd error]: No valid search paths given.
+$ fd . /tmp/claritty-fixture/demo/docs
+/tmp/claritty-fixture/demo/docs/a b.txt
+/tmp/claritty-fixture/demo/docs/arrow -> x
+/tmp/claritty-fixture/demo/docs/café.txt
+/tmp/claritty-fixture/demo/docs/new\x0Aline
+/tmp/claritty-fixture/demo/docs/q"q\b
+$ fd -l nothing-there
+$ tree
+.
+├── broken -> gone
+├── docs
+│   ├── a b.txt
+│   ├── arrow -> x
+│   ├── café.txt
+│   ├── new\012line
+│   └── q"q\b
+├── empty
+├── link.rs -> src/main.rs
+├── locked  [error opening dir]
+├── my files
+│   ├── it's.txt
+│   └── sub dir
+│       └── y
+├── run.sh
+└── src
+    ├── bin
+    │   └── tool.rs
+    ├── long-directory-name
+    │   └── long-directory-name
+    │       └── long-directory-name
+    │           └── long-directory-name
+    │               └── long-directory-name
+    │                   └── file.txt
+    └── main.rs
+
+13 directories, 13 files
+$ tree -a src docs
+src
+├── bin
+│   └── tool.rs
+├── long-directory-name
+│   └── long-directory-name
+│       └── long-directory-name
+│           └── long-directory-name
+│               └── long-directory-name
+│                   └── file.txt
+└── main.rs
+docs
+├── a b.txt
+├── arrow -> x
+├── café.txt
+├── new\012line
+└── q"q\b
+
+8 directories, 8 files
+$ tree -f src
+src
+├── src/bin
+│   └── src/bin/tool.rs
+├── src/long-directory-name
+│   └── src/long-directory-name/long-directory-name
+│       └── src/long-directory-name/long-directory-name/long-directory-name
+│           └── src/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+│               └── src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+│                   └── src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+└── src/main.rs
+
+7 directories, 3 files
+$ tree -L 1
+.
+├── broken -> gone
+├── docs
+├── empty
+├── link.rs -> src/main.rs
+├── locked
+├── my files
+├── run.sh
+└── src
+
+6 directories, 3 files
+$ tree -F
+./
+├── broken -> gone
+├── docs/
+│   ├── a b.txt
+│   ├── arrow -> x
+│   ├── café.txt
+│   ├── new\012line
+│   └── q"q\b
+├── empty/
+├── link.rs -> src/main.rs
+├── locked/  [error opening dir]
+├── my files/
+│   ├── it's.txt
+│   └── sub dir/
+│       └── y
+├── run.sh*
+└── src/
+    ├── bin/
+    │   └── tool.rs
+    ├── long-directory-name/
+    │   └── long-directory-name/
+    │       └── long-directory-name/
+    │           └── long-directory-name/
+    │               └── long-directory-name/
+    │                   └── file.txt
+    └── main.rs
+
+13 directories, 13 files
+$ tree -d
+.
+├── docs
+├── empty
+├── locked  [error opening dir]
+├── my files
+│   └── sub dir
+└── src
+    ├── bin
+    └── long-directory-name
+        └── long-directory-name
+            └── long-directory-name
+                └── long-directory-name
+                    └── long-directory-name
+
+13 directories
+$ tree "my files"
+my files
+├── it's.txt
+└── sub dir
+    └── y
+
+2 directories, 2 files
+$ tree -if src
+src
+src/bin
+src/bin/tool.rs
+src/long-directory-name
+src/long-directory-name/long-directory-name
+src/long-directory-name/long-directory-name/long-directory-name
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name
+src/long-directory-name/long-directory-name/long-directory-name/long-directory-name/long-directory-name/file.txt
+src/main.rs
+
+7 directories, 3 files
+$ tree src | cat
+src
+├── bin
+│   └── tool.rs
+├── long-directory-name
+│   └── long-directory-name
+│       └── long-directory-name
+│           └── long-directory-name
+│               └── long-directory-name
+│                   └── file.txt
+└── main.rs
+
+7 directories, 3 files
+$ tree -Q docs
+"docs"
+├── "a b.txt"
+├── "arrow -> x"
+├── "café.txt"
+├── "new\012line"
+└── "q"q\b"
+
+1 directory, 5 files
+$ tree -N docs
+docs
+├── a b.txt
+├── arrow -> x
+├── café.txt
+├── new
+line
+└── q"q\b
+
+1 directory, 5 files
+$ tree /tmp/claritty-fixture/demo/src/bin
+/tmp/claritty-fixture/demo/src/bin
+└── tool.rs
+
+1 directory, 1 file
+$ tree nope
+nope  [error opening dir]
+
+0 directories, 0 files
+$ cd src && tree ../docs
+../docs
+├── a b.txt
+├── arrow -> x
+├── café.txt
+├── new\012line
+└── q"q\b
+
+1 directory, 5 files
+$ tree --noreport src
+src
+├── bin
+│   └── tool.rs
+├── long-directory-name
+│   └── long-directory-name
+│       └── long-directory-name
+│           └── long-directory-name
+│               └── long-directory-name
+│                   └── file.txt
+└── main.rs
