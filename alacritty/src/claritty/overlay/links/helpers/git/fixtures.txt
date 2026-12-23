@@ -1,0 +1,790 @@
+$ git status
+On branch main
+Changes to be committed:
+  (use "git restore --staged <file>..." to unstage)
+	renamed:    docs/guide.md -> docs/manual.md
+	new file:   src/fresh.rs
+	renamed:    old/name.rs -> src/new/name.rs
+
+Changes not staged for commit:
+  (use "git add/rm <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   blob.bin
+	modified:   "docs/caf\303\251.txt"
+	deleted:    docs/gone.md
+	modified:   docs/my notes.txt
+	modified:   src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+	modified:   src/lib.rs
+	modified:   src/main.rs
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	extra/
+	"src/q\"x.txt"
+	"src/\303\274nt.rs"
+	un tracked.txt
+
+$ cd src && git status
+On branch main
+Changes to be committed:
+  (use "git restore --staged <file>..." to unstage)
+	renamed:    ../docs/guide.md -> ../docs/manual.md
+	new file:   fresh.rs
+	renamed:    ../old/name.rs -> new/name.rs
+
+Changes not staged for commit:
+  (use "git add/rm <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   ../blob.bin
+	modified:   "../docs/caf\303\251.txt"
+	deleted:    ../docs/gone.md
+	modified:   ../docs/my notes.txt
+	modified:   a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+	modified:   lib.rs
+	modified:   main.rs
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	../extra/
+	"q\"x.txt"
+	"\303\274nt.rs"
+	../un tracked.txt
+
+$ git status -s
+ M blob.bin
+ M "docs/caf\303\251.txt"
+ D docs/gone.md
+R  docs/guide.md -> docs/manual.md
+ M "docs/my notes.txt"
+ M src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+A  src/fresh.rs
+ M src/lib.rs
+ M src/main.rs
+R  old/name.rs -> src/new/name.rs
+?? extra/
+?? "src/q\"x.txt"
+?? "src/\303\274nt.rs"
+?? "un tracked.txt"
+$ cd src && git status -s
+ M ../blob.bin
+ M "../docs/caf\303\251.txt"
+ D ../docs/gone.md
+R  ../docs/guide.md -> ../docs/manual.md
+ M "../docs/my notes.txt"
+ M a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+A  fresh.rs
+ M lib.rs
+ M main.rs
+R  ../old/name.rs -> new/name.rs
+?? ../extra/
+?? "q\"x.txt"
+?? "\303\274nt.rs"
+?? "../un tracked.txt"
+$ cd src && git status --porcelain
+ M blob.bin
+ M "docs/caf\303\251.txt"
+ D docs/gone.md
+R  docs/guide.md -> docs/manual.md
+ M "docs/my notes.txt"
+ M src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+A  src/fresh.rs
+ M src/lib.rs
+ M src/main.rs
+R  old/name.rs -> src/new/name.rs
+?? extra/
+?? "src/q\"x.txt"
+?? "src/\303\274nt.rs"
+?? "un tracked.txt"
+$ git -c core.quotePath=false status -s
+ M blob.bin
+ M docs/café.txt
+ D docs/gone.md
+R  docs/guide.md -> docs/manual.md
+ M "docs/my notes.txt"
+ M src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+A  src/fresh.rs
+ M src/lib.rs
+ M src/main.rs
+R  old/name.rs -> src/new/name.rs
+?? extra/
+?? "src/q\"x.txt"
+?? src/ünt.rs
+?? "un tracked.txt"
+$ git status -sb
+## main
+ M blob.bin
+ M "docs/caf\303\251.txt"
+ D docs/gone.md
+R  docs/guide.md -> docs/manual.md
+ M "docs/my notes.txt"
+ M src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+A  src/fresh.rs
+ M src/lib.rs
+ M src/main.rs
+R  old/name.rs -> src/new/name.rs
+?? extra/
+?? "src/q\"x.txt"
+?? "src/\303\274nt.rs"
+?? "un tracked.txt"
+$ git diff --stat
+ blob.bin                                                    | Bin 3 -> 3 bytes
+ "docs/caf\303\251.txt"                                      |   1 +
+ docs/gone.md                                                |   1 -
+ docs/my notes.txt                                           |   1 +
+ .../nested/directory/with/long/names/for/everything/file.rs |   1 +
+ src/lib.rs                                                  |   1 +
+ src/main.rs                                                 |   4 ++--
+ 7 files changed, 6 insertions(+), 3 deletions(-)
+$ cd src && git diff --stat
+ blob.bin                                                    | Bin 3 -> 3 bytes
+ "docs/caf\303\251.txt"                                      |   1 +
+ docs/gone.md                                                |   1 -
+ docs/my notes.txt                                           |   1 +
+ .../nested/directory/with/long/names/for/everything/file.rs |   1 +
+ src/lib.rs                                                  |   1 +
+ src/main.rs                                                 |   4 ++--
+ 7 files changed, 6 insertions(+), 3 deletions(-)
+$ git diff HEAD --stat
+ blob.bin                                                    | Bin 3 -> 3 bytes
+ "docs/caf\303\251.txt"                                      |   1 +
+ docs/gone.md                                                |   1 -
+ docs/{guide.md => manual.md}                                |   0
+ docs/my notes.txt                                           |   1 +
+ .../nested/directory/with/long/names/for/everything/file.rs |   1 +
+ src/fresh.rs                                                |   1 +
+ src/lib.rs                                                  |   1 +
+ src/main.rs                                                 |   4 ++--
+ {old => src/new}/name.rs                                    |   0
+ 10 files changed, 7 insertions(+), 3 deletions(-)
+$ git diff HEAD --stat -M
+ blob.bin                                                    | Bin 3 -> 3 bytes
+ "docs/caf\303\251.txt"                                      |   1 +
+ docs/gone.md                                                |   1 -
+ docs/{guide.md => manual.md}                                |   0
+ docs/my notes.txt                                           |   1 +
+ .../nested/directory/with/long/names/for/everything/file.rs |   1 +
+ src/fresh.rs                                                |   1 +
+ src/lib.rs                                                  |   1 +
+ src/main.rs                                                 |   4 ++--
+ {old => src/new}/name.rs                                    |   0
+ 10 files changed, 7 insertions(+), 3 deletions(-)
+$ cd src && git diff --stat --relative
+ .../deeply/nested/directory/with/long/names/for/everything/file.rs    | 1 +
+ lib.rs                                                                | 1 +
+ main.rs                                                               | 4 ++--
+ 3 files changed, 4 insertions(+), 2 deletions(-)
+$ git diff --numstat HEAD
+-	-	blob.bin
+1	0	"docs/caf\303\251.txt"
+0	1	docs/gone.md
+0	0	docs/{guide.md => manual.md}
+1	0	docs/my notes.txt
+1	0	src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+1	0	src/fresh.rs
+1	0	src/lib.rs
+2	2	src/main.rs
+0	0	{old => src/new}/name.rs
+$ git diff --name-status HEAD
+M	blob.bin
+M	"docs/caf\303\251.txt"
+D	docs/gone.md
+R100	docs/guide.md	docs/manual.md
+M	docs/my notes.txt
+M	src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+A	src/fresh.rs
+M	src/lib.rs
+M	src/main.rs
+R100	old/name.rs	src/new/name.rs
+$ git diff --name-only HEAD
+blob.bin
+"docs/caf\303\251.txt"
+docs/gone.md
+docs/manual.md
+docs/my notes.txt
+src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+src/fresh.rs
+src/lib.rs
+src/main.rs
+src/new/name.rs
+$ cd src && git diff --name-only
+blob.bin
+"docs/caf\303\251.txt"
+docs/gone.md
+docs/my notes.txt
+src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+src/lib.rs
+src/main.rs
+$ git diff
+diff --git a/blob.bin b/blob.bin
+index 20b5be9..97cc663 100644
+Binary files a/blob.bin and b/blob.bin differ
+diff --git "a/docs/caf\303\251.txt" "b/docs/caf\303\251.txt"
+index 7898192..422c2b7 100644
+--- "a/docs/caf\303\251.txt"
++++ "b/docs/caf\303\251.txt"
+@@ -1 +1,2 @@
+ a
++b
+diff --git a/docs/gone.md b/docs/gone.md
+deleted file mode 100644
+index 286c5f5..0000000
+--- a/docs/gone.md
++++ /dev/null
+@@ -1 +0,0 @@
+-gone
+diff --git a/docs/my notes.txt b/docs/my notes.txt
+index 7898192..422c2b7 100644
+--- a/docs/my notes.txt	
++++ b/docs/my notes.txt	
+@@ -1 +1,2 @@
+ a
++b
+diff --git a/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs b/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+index 7898192..422c2b7 100644
+--- a/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
++++ b/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+@@ -1 +1,2 @@
+ a
++b
+diff --git a/src/lib.rs b/src/lib.rs
+index 0719398..064d80e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,3 +7,4 @@
+ 7
+ 8
+ 9
++++ b/src/lib.rs
+diff --git a/src/main.rs b/src/main.rs
+index 1c99002..1b9797b 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,6 +1,6 @@
+ 1
+ 2
+-3
++three
+ 4
+ 5
+ 6
+@@ -27,7 +27,7 @@
+ 27
+ 28
+ 29
+-30
++thirty
+ 31
+ 32
+ 33
+$ git diff -M HEAD
+diff --git a/blob.bin b/blob.bin
+index 20b5be9..97cc663 100644
+Binary files a/blob.bin and b/blob.bin differ
+diff --git "a/docs/caf\303\251.txt" "b/docs/caf\303\251.txt"
+index 7898192..422c2b7 100644
+--- "a/docs/caf\303\251.txt"
++++ "b/docs/caf\303\251.txt"
+@@ -1 +1,2 @@
+ a
++b
+diff --git a/docs/gone.md b/docs/gone.md
+deleted file mode 100644
+index 286c5f5..0000000
+--- a/docs/gone.md
++++ /dev/null
+@@ -1 +0,0 @@
+-gone
+diff --git a/docs/guide.md b/docs/manual.md
+similarity index 100%
+rename from docs/guide.md
+rename to docs/manual.md
+diff --git a/docs/my notes.txt b/docs/my notes.txt
+index 7898192..422c2b7 100644
+--- a/docs/my notes.txt	
++++ b/docs/my notes.txt	
+@@ -1 +1,2 @@
+ a
++b
+diff --git a/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs b/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+index 7898192..422c2b7 100644
+--- a/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
++++ b/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+@@ -1 +1,2 @@
+ a
++b
+diff --git a/src/fresh.rs b/src/fresh.rs
+new file mode 100644
+index 0000000..8ba3a16
+--- /dev/null
++++ b/src/fresh.rs
+@@ -0,0 +1 @@
++n
+diff --git a/src/lib.rs b/src/lib.rs
+index 0719398..064d80e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,3 +7,4 @@
+ 7
+ 8
+ 9
++++ b/src/lib.rs
+diff --git a/src/main.rs b/src/main.rs
+index 1c99002..1b9797b 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,6 +1,6 @@
+ 1
+ 2
+-3
++three
+ 4
+ 5
+ 6
+@@ -27,7 +27,7 @@
+ 27
+ 28
+ 29
+-30
++thirty
+ 31
+ 32
+ 33
+diff --git a/old/name.rs b/src/new/name.rs
+similarity index 100%
+rename from old/name.rs
+rename to src/new/name.rs
+$ cd src && git diff --relative main.rs
+diff --git a/main.rs b/main.rs
+index 1c99002..1b9797b 100644
+--- a/main.rs
++++ b/main.rs
+@@ -1,6 +1,6 @@
+ 1
+ 2
+-3
++three
+ 4
+ 5
+ 6
+@@ -27,7 +27,7 @@
+ 27
+ 28
+ 29
+-30
++thirty
+ 31
+ 32
+ 33
+$ git diff --no-prefix src/main.rs
+diff --git src/main.rs src/main.rs
+index 1c99002..1b9797b 100644
+--- src/main.rs
++++ src/main.rs
+@@ -1,6 +1,6 @@
+ 1
+ 2
+-3
++three
+ 4
+ 5
+ 6
+@@ -27,7 +27,7 @@
+ 27
+ 28
+ 29
+-30
++thirty
+ 31
+ 32
+ 33
+$ git ls-files
+blob.bin
+"docs/caf\303\251.txt"
+docs/gone.md
+docs/manual.md
+docs/my notes.txt
+src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+src/bin/tool.rs
+src/fresh.rs
+src/lib.rs
+src/main.rs
+src/new/name.rs
+$ cd src && git ls-files
+a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+bin/tool.rs
+fresh.rs
+lib.rs
+main.rs
+new/name.rs
+$ cd src && git ls-files --full-name
+src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+src/bin/tool.rs
+src/fresh.rs
+src/lib.rs
+src/main.rs
+src/new/name.rs
+$ git ls-files -o
+extra/x
+"src/q\"x.txt"
+"src/\303\274nt.rs"
+un tracked.txt
+$ cd src && git ls-files ..
+../blob.bin
+"../docs/caf\303\251.txt"
+../docs/gone.md
+../docs/manual.md
+../docs/my notes.txt
+a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+bin/tool.rs
+fresh.rs
+lib.rs
+main.rs
+new/name.rs
+$ git grep -n three
+src/main.rs:3:three
+$ git grep three
+src/main.rs:three
+$ cd src && git grep -n b
+a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs:2:b
+lib.rs:10:++ b/src/lib.rs
+$ cd src && git grep -n --full-name b
+src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs:2:b
+src/lib.rs:10:++ b/src/lib.rs
+$ git grep -n -C1 three
+src/main.rs-2-2
+src/main.rs:3:three
+src/main.rs-4-4
+$ git grep -c b
+"docs/caf\303\251.txt":1
+docs/my notes.txt:1
+src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs:1
+src/lib.rs:1
+$ git grep -l b
+"docs/caf\303\251.txt"
+docs/my notes.txt
+src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+src/lib.rs
+$ git grep -n b HEAD
+Binary file HEAD:blob.bin matches
+$ git grep -n --heading --break b
+"docs/caf\303\251.txt"
+2:b
+
+docs/my notes.txt
+2:b
+
+src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+2:b
+
+src/lib.rs
+10:++ b/src/lib.rs
+$ git grep -n --column three
+src/main.rs:3:1:three
+$ git grep -n c
+Binary file blob.bin matches
+src/lib.rs:10:++ b/src/lib.rs
+$ git grep -h three
+three
+$ git stash show
+ blob.bin                                                    | Bin 3 -> 3 bytes
+ "docs/caf\303\251.txt"                                      |   1 +
+ docs/gone.md                                                |   1 -
+ docs/{guide.md => manual.md}                                |   0
+ docs/my notes.txt                                           |   1 +
+ .../nested/directory/with/long/names/for/everything/file.rs |   1 +
+ src/fresh.rs                                                |   1 +
+ src/lib.rs                                                  |   1 +
+ src/main.rs                                                 |   4 ++--
+ {old => src/new}/name.rs                                    |   0
+ 10 files changed, 7 insertions(+), 3 deletions(-)
+$ git stash show --stat
+ blob.bin                                                    | Bin 3 -> 3 bytes
+ "docs/caf\303\251.txt"                                      |   1 +
+ docs/gone.md                                                |   1 -
+ docs/{guide.md => manual.md}                                |   0
+ docs/my notes.txt                                           |   1 +
+ .../nested/directory/with/long/names/for/everything/file.rs |   1 +
+ src/fresh.rs                                                |   1 +
+ src/lib.rs                                                  |   1 +
+ src/main.rs                                                 |   4 ++--
+ {old => src/new}/name.rs                                    |   0
+ 10 files changed, 7 insertions(+), 3 deletions(-)
+$ git stash show -p stash@{0} --
+diff --git a/blob.bin b/blob.bin
+index 20b5be9..97cc663 100644
+Binary files a/blob.bin and b/blob.bin differ
+diff --git "a/docs/caf\303\251.txt" "b/docs/caf\303\251.txt"
+index 7898192..422c2b7 100644
+--- "a/docs/caf\303\251.txt"
++++ "b/docs/caf\303\251.txt"
+@@ -1 +1,2 @@
+ a
++b
+diff --git a/docs/gone.md b/docs/gone.md
+deleted file mode 100644
+index 286c5f5..0000000
+--- a/docs/gone.md
++++ /dev/null
+@@ -1 +0,0 @@
+-gone
+diff --git a/docs/guide.md b/docs/manual.md
+similarity index 100%
+rename from docs/guide.md
+rename to docs/manual.md
+diff --git a/docs/my notes.txt b/docs/my notes.txt
+index 7898192..422c2b7 100644
+--- a/docs/my notes.txt	
++++ b/docs/my notes.txt	
+@@ -1 +1,2 @@
+ a
++b
+diff --git a/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs b/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+index 7898192..422c2b7 100644
+--- a/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
++++ b/src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+@@ -1 +1,2 @@
+ a
++b
+diff --git a/src/fresh.rs b/src/fresh.rs
+new file mode 100644
+index 0000000..8ba3a16
+--- /dev/null
++++ b/src/fresh.rs
+@@ -0,0 +1 @@
++n
+diff --git a/src/lib.rs b/src/lib.rs
+index 0719398..064d80e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,3 +7,4 @@
+ 7
+ 8
+ 9
++++ b/src/lib.rs
+diff --git a/src/main.rs b/src/main.rs
+index 1c99002..1b9797b 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,6 +1,6 @@
+ 1
+ 2
+-3
++three
+ 4
+ 5
+ 6
+@@ -27,7 +27,7 @@
+ 27
+ 28
+ 29
+-30
++thirty
+ 31
+ 32
+ 33
+diff --git a/old/name.rs b/src/new/name.rs
+similarity index 100%
+rename from old/name.rs
+rename to src/new/name.rs
+$ git show --stat
+commit 3a1a79e9e977a53615996d0e13b28ec749513b4b (HEAD -> main)
+Author: me <me@x>
+Date:   Fri Jan 2 03:04:05 2026 +0000
+
+    Second commit
+    
+    src/lib.rs | 3 +++
+
+ blob.bin                                                    | Bin 3 -> 3 bytes
+ "docs/caf\303\251.txt"                                      |   1 +
+ docs/gone.md                                                |   1 -
+ docs/{guide.md => manual.md}                                |   0
+ docs/my notes.txt                                           |   1 +
+ extra/x                                                     |   1 +
+ .../nested/directory/with/long/names/for/everything/file.rs |   1 +
+ src/fresh.rs                                                |   1 +
+ src/lib.rs                                                  |   1 +
+ src/main.rs                                                 |   4 ++--
+ {old => src/new}/name.rs                                    |   0
+ "src/q\"x.txt"                                              |   1 +
+ "src/\303\274nt.rs"                                         |   1 +
+ un tracked.txt                                              |   1 +
+ 14 files changed, 11 insertions(+), 3 deletions(-)
+$ git log --stat
+commit 3a1a79e9e977a53615996d0e13b28ec749513b4b (HEAD -> main)
+Author: me <me@x>
+Date:   Fri Jan 2 03:04:05 2026 +0000
+
+    Second commit
+    
+    src/lib.rs | 3 +++
+
+ blob.bin                                                    | Bin 3 -> 3 bytes
+ "docs/caf\303\251.txt"                                      |   1 +
+ docs/gone.md                                                |   1 -
+ docs/{guide.md => manual.md}                                |   0
+ docs/my notes.txt                                           |   1 +
+ extra/x                                                     |   1 +
+ .../nested/directory/with/long/names/for/everything/file.rs |   1 +
+ src/fresh.rs                                                |   1 +
+ src/lib.rs                                                  |   1 +
+ src/main.rs                                                 |   4 ++--
+ {old => src/new}/name.rs                                    |   0
+ "src/q\"x.txt"                                              |   1 +
+ "src/\303\274nt.rs"                                         |   1 +
+ un tracked.txt                                              |   1 +
+ 14 files changed, 11 insertions(+), 3 deletions(-)
+
+commit e23c3d3142c413ec1fbe46289fb65286c7fdfdb8
+Author: me <me@x>
+Date:   Fri Jan 2 03:04:05 2026 +0000
+
+    First commit
+
+ blob.bin                                           | Bin 0 -> 3 bytes
+ "docs/caf\303\251.txt"                             |   1 +
+ docs/gone.md                                       |   1 +
+ docs/guide.md                                      |  30 ++++++++++++++++
+ docs/my notes.txt                                  |   1 +
+ old/name.rs                                        |  20 +++++++++++
+ .../with/long/names/for/everything/file.rs         |   1 +
+ src/bin/tool.rs                                    |   1 +
+ src/lib.rs                                         |   9 +++++
+ src/main.rs                                        |  40 +++++++++++++++++++++
+ 10 files changed, 104 insertions(+)
+$ git log --stat --oneline
+3a1a79e (HEAD -> main) Second commit
+ blob.bin                                                    | Bin 3 -> 3 bytes
+ "docs/caf\303\251.txt"                                      |   1 +
+ docs/gone.md                                                |   1 -
+ docs/{guide.md => manual.md}                                |   0
+ docs/my notes.txt                                           |   1 +
+ extra/x                                                     |   1 +
+ .../nested/directory/with/long/names/for/everything/file.rs |   1 +
+ src/fresh.rs                                                |   1 +
+ src/lib.rs                                                  |   1 +
+ src/main.rs                                                 |   4 ++--
+ {old => src/new}/name.rs                                    |   0
+ "src/q\"x.txt"                                              |   1 +
+ "src/\303\274nt.rs"                                         |   1 +
+ un tracked.txt                                              |   1 +
+ 14 files changed, 11 insertions(+), 3 deletions(-)
+e23c3d3 First commit
+ blob.bin                                           | Bin 0 -> 3 bytes
+ "docs/caf\303\251.txt"                             |   1 +
+ docs/gone.md                                       |   1 +
+ docs/guide.md                                      |  30 ++++++++++++++++
+ docs/my notes.txt                                  |   1 +
+ old/name.rs                                        |  20 +++++++++++
+ .../with/long/names/for/everything/file.rs         |   1 +
+ src/bin/tool.rs                                    |   1 +
+ src/lib.rs                                         |   9 +++++
+ src/main.rs                                        |  40 +++++++++++++++++++++
+ 10 files changed, 104 insertions(+)
+$ cd src && git show --stat
+commit 3a1a79e9e977a53615996d0e13b28ec749513b4b (HEAD -> main)
+Author: me <me@x>
+Date:   Fri Jan 2 03:04:05 2026 +0000
+
+    Second commit
+    
+    src/lib.rs | 3 +++
+
+ blob.bin                                                    | Bin 3 -> 3 bytes
+ "docs/caf\303\251.txt"                                      |   1 +
+ docs/gone.md                                                |   1 -
+ docs/{guide.md => manual.md}                                |   0
+ docs/my notes.txt                                           |   1 +
+ extra/x                                                     |   1 +
+ .../nested/directory/with/long/names/for/everything/file.rs |   1 +
+ src/fresh.rs                                                |   1 +
+ src/lib.rs                                                  |   1 +
+ src/main.rs                                                 |   4 ++--
+ {old => src/new}/name.rs                                    |   0
+ "src/q\"x.txt"                                              |   1 +
+ "src/\303\274nt.rs"                                         |   1 +
+ un tracked.txt                                              |   1 +
+ 14 files changed, 11 insertions(+), 3 deletions(-)
+$ git show --name-only
+commit 3a1a79e9e977a53615996d0e13b28ec749513b4b (HEAD -> main)
+Author: me <me@x>
+Date:   Fri Jan 2 03:04:05 2026 +0000
+
+    Second commit
+    
+    src/lib.rs | 3 +++
+
+blob.bin
+"docs/caf\303\251.txt"
+docs/gone.md
+docs/manual.md
+docs/my notes.txt
+extra/x
+src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+src/fresh.rs
+src/lib.rs
+src/main.rs
+src/new/name.rs
+"src/q\"x.txt"
+"src/\303\274nt.rs"
+un tracked.txt
+$ git status # conflict
+On branch other
+You have unmerged paths.
+  (fix conflicts and run "git commit")
+  (use "git merge --abort" to abort the merge)
+
+Changes to be committed:
+	modified:   blob.bin
+	modified:   "docs/caf\303\251.txt"
+	deleted:    docs/gone.md
+	renamed:    docs/guide.md -> docs/manual.md
+	modified:   docs/my notes.txt
+	new file:   extra/x
+	modified:   src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+	new file:   src/fresh.rs
+	modified:   src/main.rs
+	renamed:    old/name.rs -> src/new/name.rs
+	new file:   "src/q\"x.txt"
+	new file:   "src/\303\274nt.rs"
+	new file:   un tracked.txt
+
+Unmerged paths:
+  (use "git add <file>..." to mark resolution)
+	both modified:   src/lib.rs
+
+$ git status -s # conflict
+M  blob.bin
+M  "docs/caf\303\251.txt"
+D  docs/gone.md
+R  docs/guide.md -> docs/manual.md
+M  "docs/my notes.txt"
+A  extra/x
+M  src/a/rather/deeply/nested/directory/with/long/names/for/everything/file.rs
+A  src/fresh.rs
+UU src/lib.rs
+M  src/main.rs
+R  old/name.rs -> src/new/name.rs
+A  "src/q\"x.txt"
+A  "src/\303\274nt.rs"
+A  "un tracked.txt"
+$ git diff # conflict
+diff --cc src/lib.rs
+index d7f758c,064d80e..0000000
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@@ -1,1 -1,10 +1,14 @@@
+++<<<<<<< HEAD
+ +zz
+++=======
++ 1
++ 2
++ 3
++ 4
++ 5
++ 6
++ 7
++ 8
++ 9
++ ++ b/src/lib.rs
+++>>>>>>> main

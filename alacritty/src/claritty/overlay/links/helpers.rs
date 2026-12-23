@@ -16,6 +16,7 @@ use std::ops::Range;
 use super::entity::Entity;
 
 pub mod generic;
+mod git;
 mod grep;
 mod ls;
 mod options;
@@ -27,7 +28,7 @@ mod text;
 pub use shell::ParsedCommand;
 
 /// All helpers for specific commands. The first one that matches is used.
-static HELPERS: &[&dyn Helper] = &[&ls::Ls, &grep::Grep];
+static HELPERS: &[&dyn Helper] = &[&ls::Ls, &git::Git, &grep::Grep];
 
 /// Knows how to read the output of a command.
 pub trait Helper: Sync {
