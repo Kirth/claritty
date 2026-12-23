@@ -670,8 +670,8 @@ written.
 
 Changes to *enabled* and *max_output_bytes* apply immediately, also per window with
 *alacritty msg config*. The other options apply to all windows and take effect when
-the configuration file is reloaded or they are changed with *alacritty msg config -w
--1*.
+the configuration file is reloaded or they are changed with
+*alacritty msg config -w -1*.
 
 *enabled* = _true_ | _false_
 
