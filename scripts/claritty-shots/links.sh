@@ -34,6 +34,9 @@ hold() {
 hover() { mouse_move_cell "$1" "$2"; sleep_ms 450; }
 click_link() { hover "$1" "$2"; be_button_down 1; be_button_up 1; }
 
+# insert_link COL LINE: put the path of a file at the prompt, with its menu.
+insert_link() { click_link "$1" "$2"; sleep_ms 200; key i; }
+
 # find_output TEXT COMMAND: column at which TEXT starts in the first line of output containing it.
 # Sets COL and ROW, the line within the output.
 find_output() {
