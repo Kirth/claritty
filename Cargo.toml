@@ -5,6 +5,7 @@ members = [
     "alacritty_config",
     "alacritty_config_derive",
     "claritty_core",
+    "claritty_store",
 ]
 resolver = "2"
 

@@ -1,0 +1,19 @@
+[package]
+name = "claritty_store"
+version = "0.1.0"
+license = "Apache-2.0"
+description = "Persistent, searchable, redacted command history for Claritty"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+claritty_core = { path = "../claritty_core" }
+log = "0.4"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
