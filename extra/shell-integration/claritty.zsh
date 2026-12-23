@@ -1,0 +1,87 @@
+# Claritty shell integration for zsh.
+#
+# Reports prompts, commands, exit statuses and the working directory to the terminal with
+# OSC 133 and OSC 7. Claritty loads this file automatically for the zsh it starts. To use it
+# elsewhere (on a remote host over ssh, inside tmux), source it from ~/.zshrc:
+#
+#     [[ -r ~/.claritty.zsh ]] && source ~/.claritty.zsh
+#
+# Loading it more than once is harmless. Set CLARITTY_SHELL_INTEGRATION=0 to disable it.
+
+[[ -o interactive ]] || return 0
+[[ ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 ]] || return 0
+(( ! ${+_claritty_loaded} )) || return 0
+builtin typeset -g _claritty_loaded=1
+
+# 0: no prompt shown yet, 1: at the prompt, 2: a command is running.
+builtin typeset -gi _claritty_state=0
+builtin typeset -g _claritty_mark_a=$'%{\e]133;A\a%}' _claritty_mark_b=$'%{\e]133;B\a%}'
+
+# Percent-encode $1 into REPLY: everything but unreserved characters and `/`, byte by byte.
+function _claritty_encode {
+    builtin emulate -L zsh -o extended_glob -o no_multibyte
+    REPLY=${1//(#m)[^A-Za-z0-9\/._~-]/%${(l:2::0:)$(( [##16] #MATCH ))}}
+}
+
+function _claritty_report_cwd {
+    builtin emulate -L zsh
+    builtin local REPLY
+    _claritty_encode "$PWD"
+    builtin print -rn -- $'\e]7;file://'"${HOST}${REPLY}"$'\a'
+}
+
+function _claritty_precmd {
+    builtin local ret=$? percent=0
+    [[ -o prompt_percent ]] && percent=1
+    builtin emulate -L zsh
+
+    if (( _claritty_state == 2 )); then
+        builtin print -rn -- $'\e]133;D;'"$ret"$'\a'
+    elif (( _claritty_state == 1 )); then
+        # The prompt is redrawn without a command having run (empty line, Ctrl+C).
+        builtin print -rn -- $'\e]133;D\a'
+    fi
+    _claritty_state=1
+
+    _claritty_report_cwd
+
+    # The prompt start and end marks live in PS1, so they land after PROMPT_SP and on the row
+    # the prompt is drawn on. Prompt themes rebuild PS1 in their own precmd, which runs before
+    # this one, so the marks are added back when they are missing.
+    if (( percent )) && [[ $PS1 != *$_claritty_mark_b* ]]; then
+        PS1=$_claritty_mark_a$PS1$_claritty_mark_b
+    fi
+
+    # Stay the last precmd hook: this one has to see the PS1 that prompt themes leave behind.
+    # zsh restores $? for every precmd function, so being last does not cost the exit status,
+    # and it iterates over a copy of the array, so rearranging it here is safe.
+    if [[ ${precmd_functions[-1]-} != _claritty_precmd ]]; then
+        precmd_functions=(${precmd_functions:#_claritty_precmd} _claritty_precmd)
+        # The hooks added after this one still run after it this time (usually the first
+        # prompt) and may drop the marks from PS1. Announce the prompt here as well; seeing
+        # its start twice is harmless.
+        builtin print -rn -- $'\e]133;A\a'
+    fi
+}
+
+function _claritty_preexec {
+    builtin emulate -L zsh
+    builtin local REPLY
+    # $1 is the line as typed; it is empty when the history mechanism is off, $3 is not.
+    _claritty_encode "${1:-$3}"
+    builtin print -rn -- $'\e]133;C;cmdline_url='"$REPLY"$'\a'
+    _claritty_state=2
+
+    # Stay the last preexec hook, so the output mark is sent right before the command runs.
+    if [[ ${preexec_functions[-1]-} != _claritty_preexec ]]; then
+        preexec_functions=(${preexec_functions:#_claritty_preexec} _claritty_preexec)
+    fi
+}
+
+() {
+    builtin emulate -L zsh
+    builtin typeset -ga precmd_functions preexec_functions chpwd_functions
+    precmd_functions=(${precmd_functions:#_claritty_precmd} _claritty_precmd)
+    preexec_functions=(${preexec_functions:#_claritty_preexec} _claritty_preexec)
+    chpwd_functions=(${chpwd_functions:#_claritty_report_cwd} _claritty_report_cwd)
+}
