@@ -12,6 +12,7 @@ use toml::Value;
 
 use alacritty_terminal::tty::Options as PtyOptions;
 
+use crate::claritty::history_cli::HistoryOptions;
 use crate::config::UiConfig;
 use crate::config::ui_config::Program;
 use crate::config::window::{Class, Identity};
@@ -236,6 +237,7 @@ pub enum Subcommands {
     #[cfg(unix)]
     Msg(MessageOptions),
     Migrate(MigrateOptions),
+    History(HistoryOptions),
 }
 
 /// Send a message to the Alacritty socket.

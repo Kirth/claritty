@@ -26,6 +26,7 @@ version = "0.2.4-dev"
 ahash = { version = "0.8.6", features = ["no-rng"] }
 bitflags = "2.2.1"
 clap = { version = "4.2.7", features = ["derive", "env"] }
+claritty_store = { path = "../claritty_store" }
 copypasta = { version = "0.10.1", default-features = false }
 crossfont = "0.8.1"
 glutin = { version = "0.32.2", default-features = false, features = ["egl", "wgl"] }
@@ -49,7 +50,9 @@ winit = { version = "0.30.9", default-features = false, features = ["rwh_06", "s
 gl_generator = "0.14.0"
 
 [dev-dependencies]
+claritty_core = { path = "../claritty_core" }
 clap_complete = "4.2.3"
+tempfile = "3"
 
 [target.'cfg(not(windows))'.dependencies]
 xdg = "3.0.0"

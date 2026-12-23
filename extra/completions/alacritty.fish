@@ -42,6 +42,7 @@ complete -c alacritty -n "__fish_alacritty_needs_command" -s h -l help -d 'Print
 complete -c alacritty -n "__fish_alacritty_needs_command" -s V -l version -d 'Print version'
 complete -c alacritty -n "__fish_alacritty_needs_command" -f -a "msg" -d 'Send a message to the Alacritty socket'
 complete -c alacritty -n "__fish_alacritty_needs_command" -f -a "migrate" -d 'Migrate the configuration file'
+complete -c alacritty -n "__fish_alacritty_needs_command" -f -a "history" -d 'Search the command history recorded by Claritty'
 complete -c alacritty -n "__fish_alacritty_needs_command" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c alacritty -n "__fish_alacritty_using_subcommand msg; and not __fish_seen_subcommand_from create-window config get-config help" -s s -l socket -d 'IPC socket connection path override' -r -F
 complete -c alacritty -n "__fish_alacritty_using_subcommand msg; and not __fish_seen_subcommand_from create-window config get-config help" -s h -l help -d 'Print help'
@@ -71,9 +72,32 @@ complete -c alacritty -n "__fish_alacritty_using_subcommand migrate" -s i -l ski
 complete -c alacritty -n "__fish_alacritty_using_subcommand migrate" -l skip-renames -d 'Do not move renamed fields to their new location'
 complete -c alacritty -n "__fish_alacritty_using_subcommand migrate" -s s -l silent -d 'Do not output to STDOUT'
 complete -c alacritty -n "__fish_alacritty_using_subcommand migrate" -s h -l help -d 'Print help'
-complete -c alacritty -n "__fish_alacritty_using_subcommand help; and not __fish_seen_subcommand_from msg migrate help" -f -a "msg" -d 'Send a message to the Alacritty socket'
-complete -c alacritty -n "__fish_alacritty_using_subcommand help; and not __fish_seen_subcommand_from msg migrate help" -f -a "migrate" -d 'Migrate the configuration file'
-complete -c alacritty -n "__fish_alacritty_using_subcommand help; and not __fish_seen_subcommand_from msg migrate help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l cwd -d 'Only commands run in this directory or below it' -r -f -a "(__fish_complete_directories)"
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l host -d 'Only commands run on this host' -r
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l branch -d 'Only commands run on this git branch' -r
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l since -d 'Only commands from the last DURATION, e.g. `90s`, `30m`, `2h`, `7d`, `2w`' -r
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l limit -d 'Maximum number of results, 0 for all' -r
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l output -d 'Print the recorded output of the command with this ID' -r
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l db -d 'History database to use instead of the default' -r -F
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l failed -d 'Only commands that failed (non-zero exit status)'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l succeeded -d 'Only commands that succeeded (exit status 0)'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l here -d 'Only commands run in the current directory or below it'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l exact -d 'With --cwd/--here: match the directory exactly, not its subdirectories'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l json -d 'Print one JSON object per line'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -s h -l help -d 'Print help'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -a "purge" -d 'Delete recorded history'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and __fish_seen_subcommand_from purge" -l before -d 'Only delete commands older than DURATION, everything when omitted' -r
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and __fish_seen_subcommand_from purge" -l db -d 'History database to use instead of the default' -r -F
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and __fish_seen_subcommand_from purge" -s y -l yes -d 'Do not ask for confirmation'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and __fish_seen_subcommand_from purge" -s h -l help -d 'Print help'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and __fish_seen_subcommand_from help" -f -a "purge" -d 'Delete recorded history'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c alacritty -n "__fish_alacritty_using_subcommand help; and not __fish_seen_subcommand_from msg migrate history help" -f -a "msg" -d 'Send a message to the Alacritty socket'
+complete -c alacritty -n "__fish_alacritty_using_subcommand help; and not __fish_seen_subcommand_from msg migrate history help" -f -a "migrate" -d 'Migrate the configuration file'
+complete -c alacritty -n "__fish_alacritty_using_subcommand help; and not __fish_seen_subcommand_from msg migrate history help" -f -a "history" -d 'Search the command history recorded by Claritty'
+complete -c alacritty -n "__fish_alacritty_using_subcommand help; and not __fish_seen_subcommand_from msg migrate history help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c alacritty -n "__fish_alacritty_using_subcommand help; and __fish_seen_subcommand_from msg" -f -a "create-window" -d 'Create a new window in the same Alacritty process'
 complete -c alacritty -n "__fish_alacritty_using_subcommand help; and __fish_seen_subcommand_from msg" -f -a "config" -d 'Update the Alacritty configuration'
 complete -c alacritty -n "__fish_alacritty_using_subcommand help; and __fish_seen_subcommand_from msg" -f -a "get-config" -d 'Read runtime Alacritty configuration'
+complete -c alacritty -n "__fish_alacritty_using_subcommand help; and __fish_seen_subcommand_from history" -f -a "purge" -d 'Delete recorded history'

@@ -146,6 +146,71 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(history)
+_arguments "${_arguments_options[@]}" : \
+'(--here)--cwd=[Only commands run in this directory or below it]:PATH:_files -/' \
+'--host=[Only commands run on this host]:HOST:_default' \
+'--branch=[Only commands run on this git branch]:BRANCH:_default' \
+'--since=[Only commands from the last DURATION, e.g. \`90s\`, \`30m\`, \`2h\`, \`7d\`, \`2w\`]:DURATION:_default' \
+'--limit=[Maximum number of results, 0 for all]:LIMIT:_default' \
+'--output=[Print the recorded output of the command with this ID]:ID:_default' \
+'--db=[History database to use instead of the default]:PATH:_files' \
+'(--succeeded)--failed[Only commands that failed (non-zero exit status)]' \
+'--succeeded[Only commands that succeeded (exit status 0)]' \
+'--here[Only commands run in the current directory or below it]' \
+'--exact[With --cwd/--here\: match the directory exactly, not its subdirectories]' \
+'--json[Print one JSON object per line]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::text -- Words that must all occur in the command line:_default' \
+":: :_alacritty__history_commands" \
+"*::: :->history" \
+&& ret=0
+
+    case $state in
+    (history)
+        words=($line[2] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:alacritty-history-command-$line[2]:"
+        case $line[2] in
+            (purge)
+_arguments "${_arguments_options[@]}" : \
+'--before=[Only delete commands older than DURATION, everything when omitted]:DURATION:_default' \
+'--db=[History database to use instead of the default]:PATH:_files' \
+'-y[Do not ask for confirmation]' \
+'--yes[Do not ask for confirmation]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_alacritty__history__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:alacritty-history-help-command-$line[1]:"
+        case $line[1] in
+            (purge)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 ":: :_alacritty__help_commands" \
@@ -190,6 +255,26 @@ esac
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(history)
+_arguments "${_arguments_options[@]}" : \
+":: :_alacritty__help__history_commands" \
+"*::: :->history" \
+&& ret=0
+
+    case $state in
+    (history)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:alacritty-help-history-command-$line[1]:"
+        case $line[1] in
+            (purge)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -208,6 +293,7 @@ _alacritty_commands() {
     local commands; commands=(
 'msg:Send a message to the Alacritty socket' \
 'migrate:Migrate the configuration file' \
+'history:Search the command history recorded by Claritty' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'alacritty commands' commands "$@"
@@ -217,6 +303,7 @@ _alacritty__help_commands() {
     local commands; commands=(
 'msg:Send a message to the Alacritty socket' \
 'migrate:Migrate the configuration file' \
+'history:Search the command history recorded by Claritty' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'alacritty help commands' commands "$@"
@@ -225,6 +312,18 @@ _alacritty__help_commands() {
 _alacritty__help__help_commands() {
     local commands; commands=()
     _describe -t commands 'alacritty help help commands' commands "$@"
+}
+(( $+functions[_alacritty__help__history_commands] )) ||
+_alacritty__help__history_commands() {
+    local commands; commands=(
+'purge:Delete recorded history' \
+    )
+    _describe -t commands 'alacritty help history commands' commands "$@"
+}
+(( $+functions[_alacritty__help__history__purge_commands] )) ||
+_alacritty__help__history__purge_commands() {
+    local commands; commands=()
+    _describe -t commands 'alacritty help history purge commands' commands "$@"
 }
 (( $+functions[_alacritty__help__migrate_commands] )) ||
 _alacritty__help__migrate_commands() {
@@ -254,6 +353,37 @@ _alacritty__help__msg__create-window_commands() {
 _alacritty__help__msg__get-config_commands() {
     local commands; commands=()
     _describe -t commands 'alacritty help msg get-config commands' commands "$@"
+}
+(( $+functions[_alacritty__history_commands] )) ||
+_alacritty__history_commands() {
+    local commands; commands=(
+'purge:Delete recorded history' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'alacritty history commands' commands "$@"
+}
+(( $+functions[_alacritty__history__help_commands] )) ||
+_alacritty__history__help_commands() {
+    local commands; commands=(
+'purge:Delete recorded history' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'alacritty history help commands' commands "$@"
+}
+(( $+functions[_alacritty__history__help__help_commands] )) ||
+_alacritty__history__help__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'alacritty history help help commands' commands "$@"
+}
+(( $+functions[_alacritty__history__help__purge_commands] )) ||
+_alacritty__history__help__purge_commands() {
+    local commands; commands=()
+    _describe -t commands 'alacritty history help purge commands' commands "$@"
+}
+(( $+functions[_alacritty__history__purge_commands] )) ||
+_alacritty__history__purge_commands() {
+    local commands; commands=()
+    _describe -t commands 'alacritty history purge commands' commands "$@"
 }
 (( $+functions[_alacritty__migrate_commands] )) ||
 _alacritty__migrate_commands() {

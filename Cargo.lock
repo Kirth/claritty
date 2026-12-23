@@ -41,6 +41,8 @@ dependencies = [
  "bitflags 2.9.4",
  "clap",
  "clap_complete",
+ "claritty_core",
+ "claritty_store",
  "copypasta",
  "crossfont",
  "dirs",
