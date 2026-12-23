@@ -69,7 +69,7 @@ impl Item {
                 vec![Self::Edit, Self::Open, Self::CopyPath, Self::InsertPath]
             },
             Kind::File { .. } => vec![Self::Open, Self::Edit, Self::CopyPath, Self::InsertPath],
-            Kind::Special => vec![Self::CopyPath, Self::InsertPath],
+            Kind::Special | Kind::BrokenLink => vec![Self::CopyPath, Self::InsertPath],
         };
         items.retain(|item| at_prompt || !item.needs_prompt());
         items
@@ -145,6 +145,7 @@ impl Header {
             },
             Kind::File { size, .. } => format!("file · {}", format_size(size)),
             Kind::Special => "special file".into(),
+            Kind::BrokenLink => "broken symlink".into(),
         };
         if let Some(Position { line, column }) = position {
             facts += &format!(" · line {line}");
@@ -394,7 +395,7 @@ mod tests {
         assert_eq!(first("/a.desktop", file(false), None, true), Item::Edit);
         assert_eq!(first("/a", Kind::Special, None, true), Item::CopyPath);
 
-        for kind in [Kind::Directory, file(true), Kind::Special] {
+        for kind in [Kind::Directory, file(true), Kind::Special, Kind::BrokenLink] {
             let items = Item::for_target(&target("/a", kind), at, false);
             assert!(!items.is_empty() && items.iter().all(|item| !item.needs_prompt()));
         }

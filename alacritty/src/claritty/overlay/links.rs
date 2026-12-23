@@ -7,6 +7,7 @@
 //! There are three parts to it:
 //!
 //! - **[Helpers](helpers)** read text: they propose what the text under the pointer may stand for.
+//!   The [`reader`] picks the one for the command, and gives it no more text than necessary.
 //! - **[Entities](entity)** are what they find. [`resolve`] checks them against the file system in
 //!   other threads, [`command`] writes the command lines put at the prompt. All safety rules are
 //!   here.
@@ -19,9 +20,9 @@
 //!
 //! Only paths on this machine can be checked, so output of shells on other hosts has no links.
 //! Those are recognised by the host they report, if they have the shell integration. If not, all
-//! there is to go by is the [command](is_remote_shell) which started them here. A remote shell
-//! hidden in an alias, function or script is not recognised: names in its output are links if
-//! they happen to exist in the local directory it was started in.
+//! there is to go by is the [command](is_remote_shell) which started them here, with its alias
+//! expanded. A remote shell hidden in a function or script is not recognised: names in its output
+//! are links if they happen to exist in the local directory it was started in.
 
 use std::ops::RangeInclusive;
 use std::time::{Duration, Instant, SystemTime};
@@ -50,6 +51,7 @@ mod details;
 mod entity;
 mod helpers;
 mod menu;
+mod reader;
 mod resolve;
 mod row;
 
@@ -61,6 +63,7 @@ use details::Details;
 use entity::{Entity, Expect, Position};
 use helpers::{Item, generic};
 use menu::{Header, Item as MenuItem};
+use reader::Reader;
 use resolve::{Kind, Query, Resolver, Target};
 use row::Row;
 
@@ -73,6 +76,7 @@ pub struct LinksLayer {
     editor: Editor,
     local_host: Option<String>,
     home: Option<String>,
+    reader: Reader,
     resolver: Resolver,
 
     /// The pointer as of its last event.
@@ -125,6 +129,7 @@ impl LinksLayer {
             editor: editor(config),
             local_host: local_hostname(),
             home: home::home_dir().and_then(|home| home.into_os_string().into_string().ok()),
+            reader: Reader::default(),
             resolver: Resolver::default(),
             pointer: PointerState::default(),
             selecting: false,
@@ -147,7 +152,7 @@ impl LinksLayer {
     }
 
     /// Find the link under the pointer. Bounded by the size of a few rows.
-    fn find_link<T>(&self, terminal: &Term<T>, frame: &FrameInfo) -> Option<Link> {
+    fn find_link<T>(&mut self, terminal: &Term<T>, frame: &FrameInfo) -> Option<Link> {
         let pointer = frame.pointer.filter(|_| self.is_tracking() && !frame.pointer_covered)?;
         let point = frame.viewport_to_grid(pointer);
         let row = Row::read(terminal, point);
@@ -155,7 +160,8 @@ impl LinksLayer {
 
         let blocks = terminal.blocks();
         // Blocks are on the primary screen. The other one belongs to what is running.
-        let block = if terminal.mode().contains(TermMode::ALT_SCREEN) {
+        let is_alt_screen = terminal.mode().contains(TermMode::ALT_SCREEN);
+        let block = if is_alt_screen {
             blocks.active()
         } else {
             // What is left below the cursor may come from the running program as well.
@@ -163,12 +169,12 @@ impl LinksLayer {
             let running = || blocks.active().filter(|_| below_cursor);
             terminal.block_at(point.line).and_then(|id| terminal.block(id)).or_else(running)
         };
-        if block.and_then(|block| block.command.as_deref()).is_some_and(is_remote_shell) {
+        if block.is_some_and(|block| self.reader.is_remote(terminal, block)) {
             return None;
         }
 
         let mut base = None;
-        let readings = match terminal.grid()[point].hyperlink() {
+        let mut readings = match terminal.grid()[point].hyperlink() {
             // Of the links an application made, only those to files here are ours.
             Some(hyperlink) => {
                 vec![hyperlink_item(terminal, &row, index, &hyperlink, self.local_host.as_deref())?]
@@ -187,9 +193,12 @@ impl LinksLayer {
                     return None;
                 }
                 base = directory.cloned();
-                generic::candidates(&row.text, index)
+                let block = block.filter(|_| self.config.helpers && !is_alt_screen);
+                let items = block.and_then(|block| self.reader.items(terminal, block, &row, index));
+                items.unwrap_or_else(|| generic::candidates(&row.text, index))
             },
         };
+        readings.retain(|item| item.entity.is_plausible());
         if readings.is_empty() {
             return None;
         }

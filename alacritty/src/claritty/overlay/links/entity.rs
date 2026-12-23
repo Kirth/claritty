@@ -40,6 +40,10 @@ pub struct Position {
 pub enum Expect {
     /// Anything that exists.
     Existing,
+    /// An entry in a directory. A symbolic link does not have to lead anywhere.
+    Listed,
+    /// The same, but not a directory.
+    ListedFile,
 }
 
 impl Entity {

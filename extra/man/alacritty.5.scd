@@ -795,8 +795,11 @@ starting from the directory of the command that printed them. This needs the
 shell integration, and only works for shells on this machine.
 
 Output of _ssh_, _mosh_, _telnet_ and _exec_ of _docker_, _podman_ and _kubectl_ has
-no links. Another remote shell, or one of these started by an alias or script, is
+no links. Another remote shell, or one of these started by a function or script, is
 only recognised if it has the shell integration as well.
+
+The output of _ls_ is understood in particular: names in it are looked for in the
+directory that was listed, also if an alias like _ll_ stands for it.
 
 Clicking a link opens a menu. Clicking it with _Control_ held does the first
 thing in that menu: _cd_ to a directory, open a file, or edit it at the line
@@ -833,6 +836,13 @@ hold _Shift_ to use links.
 
 	Default: _$VISUAL_ or _$EDITOR_ from the environment of Alacritty, otherwise
 	_${EDITOR:-vi}_ is left to the shell
+
+*helpers* = _true_ | _false_
+
+	Use what is known about the output of specific commands, currently _ls_. If
+	this is _false_ all output is read the same way.
+
+	Default: _true_
 
 *hover_card* = _true_ | _false_
 

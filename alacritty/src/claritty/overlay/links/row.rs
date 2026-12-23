@@ -55,6 +55,11 @@ impl Row {
         row
     }
 
+    /// First and last row the line is on, as far as it was read.
+    pub fn rows(&self) -> (Line, Line) {
+        (self.cells[0].line, self.cells[self.cells.len() - 1].line)
+    }
+
     /// Index of the character at a point.
     pub fn index(&self, point: Point) -> Option<usize> {
         // The second half of a wide character belongs to the first one.

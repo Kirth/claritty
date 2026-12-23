@@ -183,9 +183,9 @@ fn format_age(age: Duration) -> String {
 
     let seconds = age.as_secs();
     let (count, unit) = match seconds {
-        ..MINUTE => return "just now".into(),
-        ..HOUR => (seconds / MINUTE, "minute"),
-        ..DAY => (seconds / HOUR, "hour"),
+        _ if seconds < MINUTE => return "just now".into(),
+        _ if seconds < HOUR => (seconds / MINUTE, "minute"),
+        _ if seconds < DAY => (seconds / HOUR, "hour"),
         // Months and years of average length.
         _ if seconds < 60 * DAY => (seconds / DAY, "day"),
         _ if seconds < 730 * DAY => (seconds * 100 / (3044 * DAY), "month"),

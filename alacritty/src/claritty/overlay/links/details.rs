@@ -51,7 +51,7 @@ impl Details {
         let is_file = matches!(kind, FileKind::File | FileKind::Executable);
         Some(Self {
             kind,
-            size: is_file.then(|| metadata.len()),
+            size: is_file.then_some(metadata.len()),
             entries: (kind == FileKind::Directory).then(|| count_entries(path)).flatten(),
             modified: metadata.modified().ok(),
             // The permissions of a link itself mean nothing.

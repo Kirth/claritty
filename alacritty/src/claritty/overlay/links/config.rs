@@ -21,6 +21,9 @@ pub struct Links {
     /// Editor command, or a template with `{path}`, `{line}` and `{column}`.
     pub editor: Option<String>,
 
+    /// Use what is known about the output of specific commands.
+    pub helpers: bool,
+
     /// Show a card with details while the pointer rests on a path.
     pub hover_card: bool,
 
@@ -41,6 +44,7 @@ impl Default for Links {
             enabled: true,
             mods: Default::default(),
             editor: None,
+            helpers: true,
             hover_card: true,
             hover_delay: 350,
         }

@@ -61,6 +61,8 @@ pub enum Kind {
     },
     /// Devices, sockets and pipes.
     Special,
+    /// A symbolic link that leads nowhere.
+    BrokenLink,
 }
 
 /// The first path of a query that exists, and its index.
@@ -292,11 +294,18 @@ fn remember<K: Clone + Eq + Hash, V: Clone + PartialEq>(
 
 /// Find the first path that exists.
 fn find(query: &Query, home: Option<&Path>) -> Answer {
-    query.paths.iter().enumerate().find_map(|(index, (path, _))| {
+    query.paths.iter().enumerate().find_map(|(index, (path, expect))| {
         let path = absolute(path, query.base.as_deref(), home)?;
-        let metadata = fs::metadata(&path).ok()?;
-        let path = simplify(path, &metadata).into_os_string().into_string().ok()?;
-        Some((index, Target { path, kind: Kind::new(&metadata) }))
+        let (path, kind) = match fs::metadata(&path) {
+            Ok(metadata) if *expect == Expect::ListedFile && metadata.is_dir() => return None,
+            Ok(metadata) => (simplify(path, &metadata), Kind::new(&metadata)),
+            Err(_) if *expect != Expect::Existing => {
+                fs::symlink_metadata(&path).ok().filter(Metadata::is_symlink)?;
+                (path.components().collect(), Kind::BrokenLink)
+            },
+            Err(_) => return None,
+        };
+        Some((index, Target { path: path.into_os_string().into_string().ok()?, kind }))
     })
 }
 
@@ -415,6 +424,24 @@ mod tests {
         assert_eq!(find(None, &["src", "~/src"]), None);
         assert_eq!(find(Some(Path::new("relative")), &["src"]), None);
         assert!(find(None, &[root]).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expectations() {
+        let dir = tree();
+        std::os::unix::fs::symlink("gone", dir.path().join("broken")).unwrap();
+        let find = |path: &str, expect| {
+            let paths = vec![(path.to_owned(), expect)];
+            let answer = find(&Query { base: Some(dir.path().into()), paths }, None);
+            answer.map(|(_, target)| target.kind)
+        };
+        assert_eq!(find("src", Expect::Listed), Some(Kind::Directory));
+        assert_eq!(find("src", Expect::ListedFile), None);
+        assert_eq!(find("broken", Expect::Existing), None);
+        assert_eq!(find("./broken", Expect::Listed), Some(Kind::BrokenLink));
+        assert_eq!(find("./broken", Expect::ListedFile), Some(Kind::BrokenLink));
+        assert_eq!(find("gone", Expect::Listed), None);
     }
 
     #[cfg(unix)]

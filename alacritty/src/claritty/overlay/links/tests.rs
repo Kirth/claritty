@@ -58,6 +58,16 @@ impl Fixture {
         self.print(&format!("x\r\n\x1b]133;C\x07{output}\x1b]133;D;0\x07"));
     }
 
+    /// The same with a command line, and what the shell says its alias stands for.
+    fn run_command(&mut self, command: &str, alias: Option<&str>, output: &str) {
+        let directory = self.dir.path().to_str().unwrap().to_owned();
+        let encode = |text: &str| text.replace('%', "%25").replace(' ', "%20");
+        let alias = alias.map(|alias| format!(";alias_url={}", encode(alias))).unwrap_or_default();
+        self.print(&format!("\x1b]7;file://box{directory}\x07{PROMPT}{command}\r\n"));
+        self.print(&format!("\x1b]133;C;cmdline_url={}{alias}\x07", encode(command)));
+        self.print(&format!("{output}\x1b]133;D;0\x07"));
+    }
+
     fn frame(&self, pointer: Option<(usize, usize)>) -> FrameInfo {
         let offset = self.terminal.grid().display_offset();
         let mut frame = FrameInfo::new(&self.size, 1., offset, Theme::default());
@@ -263,7 +273,7 @@ fn no_links_in_remote_shells() {
     };
     // With an explicit link to a file, which says nothing about the host.
     let link = format!("\x1b]8;;file://{top}/a.txt\x07link\x1b]8;;\x07");
-    let output = format!("a.txt {link}\r\n");
+    let output = format!("a.txt  {link}\r\n");
 
     fixture.print(&format!("{}{output}\x1b]133;D;0\x07", start("ssh%20other")));
     fixture.print(&format!("{}{output}\x1b]133;D;0\x07", start("ls")));
@@ -505,4 +515,100 @@ fn no_card_for_text_appearing_below_the_pointer() {
     assert!(fixture.hover(1, 0).is_some());
     assert!(!fixture.layer.visible());
     assert_eq!(fixture.layer.wake_after(), None);
+}
+
+/// Names are in the directory that was listed, not the one the command ran in.
+#[test]
+fn names_in_listings() {
+    let mut fixture = Fixture::new();
+    fs::write(fixture.dir.path().join("sub/a.txt"), "other").unwrap();
+    fixture.run_command("ls sub", None, "a.txt  b.txt\r\n");
+    fixture.run_command("ls . sub", None, ".:\r\na.txt  sub\r\n\r\nsub:\r\na.txt  b.txt\r\n");
+    fixture.print(PROMPT);
+
+    assert_eq!(fixture.hover(1, 0).as_deref(), Some("/sub/a.txt"));
+    assert_eq!(fixture.hover(1, 5), None);
+    assert_eq!(fixture.hover(1, 7).as_deref(), Some("/sub/b.txt"));
+    // The command itself is not part of the output.
+    assert_eq!(fixture.hover(2, 7).as_deref(), Some("/sub"));
+
+    assert_eq!(fixture.hover(3, 0).as_deref(), Some(""));
+    assert_eq!(fixture.hover(4, 0).as_deref(), Some("/a.txt"));
+    assert_eq!(fixture.hover(4, 7).as_deref(), Some("/sub"));
+    assert_eq!(fixture.hover(6, 0).as_deref(), Some("/sub"));
+    // The same text in another paragraph.
+    fixture.print("\x1b[8;1Ha.txt  sub  ");
+    assert_eq!(fixture.hover(7, 0).as_deref(), Some("/sub/a.txt"));
+    assert_eq!(fixture.hover(4, 0).as_deref(), Some("/a.txt"));
+
+    // The default helper starts at the working directory everywhere.
+    fixture.layer.config.helpers = false;
+    assert_eq!(fixture.hover(1, 0).as_deref(), Some("/a.txt"));
+    assert_eq!(fixture.hover(7, 0).as_deref(), Some("/a.txt"));
+}
+
+#[test]
+fn listings_by_aliases() {
+    let mut fixture = Fixture::new();
+    fixture.run_command("l sub", None, "b.txt\r\n");
+    fixture.run_command("l sub", Some("ls -1"), "b.txt\r\n");
+    fixture.run_command("l sub", None, "b.txt\r\n");
+    fixture.run_command("web", Some("ssh web"), "a.txt\r\n");
+    fixture.print(PROMPT);
+
+    assert_eq!(fixture.hover(1, 0), None);
+    assert_eq!(fixture.hover(3, 0).as_deref(), Some("/sub/b.txt"));
+    // Known from the command before.
+    assert_eq!(fixture.hover(5, 0).as_deref(), Some("/sub/b.txt"));
+    assert_eq!(fixture.hover(7, 0), None);
+}
+
+/// Without the header there is no telling where the names are, so there are no links.
+#[test]
+fn listing_with_lost_header() {
+    let mut fixture = Fixture::new();
+    fixture.terminal.set_options(TermConfig { scrolling_history: 5, ..Default::default() });
+    let lines = "a.txt\r\n".repeat(20);
+    fixture.run_command("ls -1R", None, &format!(".:\r\n{lines}\r\n./sub:\r\nb.txt\r\n"));
+    fixture.print(PROMPT);
+
+    assert_eq!(fixture.hover(2, 0), None);
+    assert_eq!(fixture.hover(8, 0).as_deref(), Some("/sub/b.txt"));
+}
+
+/// Prints how long looking at a line takes in a large listing. Run it with `--release`.
+#[test]
+#[ignore = "measurement"]
+fn measure_large_listing() {
+    use std::time::Instant;
+
+    let mut fixture = Fixture::new();
+    fixture.size = SizeInfo::new(2000., 1000., 10., 20., 0., 0., false);
+    fixture.terminal = Term::new(
+        TermConfig { scrolling_history: 100_000, ..Default::default() },
+        &fixture.size,
+        VoidListener,
+    );
+    let names: String = (0..8).map(|column| format!("some-file-{column:03}.txt  ")).collect();
+    let short = format!("./sub:\r\n{}\r\n", format!("{names}\r\n").repeat(18));
+    let long = format!("./sub:\r\n{}\r\n", format!("{names}\r\n").repeat(6000));
+
+    for (name, directories, output) in [("short", 5000, short), ("over the limit", 16, long)] {
+        let start = Instant::now();
+        fixture.run_command("ls -R", None, &output.repeat(directories));
+        println!("{name}: printed in {:?}", start.elapsed());
+
+        let frames = 1000;
+        let mut measure = |what: &str, cell: &dyn Fn(usize) -> (usize, usize)| {
+            let start = Instant::now();
+            for index in 0..frames {
+                let frame = fixture.frame(Some(cell(index)));
+                fixture.layer.update(&fixture.terminal, &frame);
+            }
+            println!("{name}: {what}: {:?}", start.elapsed() / frames as u32);
+        };
+        measure("pointer outside", &|_| (45, 199));
+        measure("same line", &|_| (45, 0));
+        measure("another line each frame", &|index| (20 + index % 25, 0));
+    }
 }
