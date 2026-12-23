@@ -78,19 +78,35 @@ key ctrl+Return
 wait_for_prompt
 shot rerun                             # 15
 
+# With something typed already it only pastes, behind that.
+wait_for_input
+prompts=$(prompt_count)
+type_text 'echo typed '
+key ctrl+shift+r
+type_text 'grep println'
+shot typed-open                        # 16
+key ctrl+Return
+sleep_ms 300
+shot typed-pasted                      # 17
+[ "$(prompt_count)" = "$prompts" ] || fail "Ctrl+Enter ran a command behind typed text"
+PROMPTS_SEEN=$prompts
+key Return
+wait_for_prompt
+shot typed-run                         # 18
+
 # Delete asks first.
 wait_for_input
 sleep_ms 300
 key ctrl+shift+r
 type_text 'missing'
-shot before-delete                     # 16
+shot before-delete                     # 19
 key Delete
-shot confirm                           # 17
+shot confirm                           # 20
 key Escape
-shot kept                              # 18
-same 16-before-delete 18-kept
+shot kept                              # 21
+same 19-before-delete 21-kept
 key Delete Delete
-shot deleted                           # 19
+shot deleted                           # 22
 key Escape
 
 # Copies go to the clipboard of the terminal.
@@ -98,19 +114,21 @@ key ctrl+shift+r
 type_text 'for cargo'
 sleep_ms 300
 key ctrl+c
-shot copied                            # 20
+shot copied                            # 23
 key Escape ctrl+shift+v
-shot copy-pasted                       # 21
+shot copy-pasted                       # 24
 key ctrl+u
 
 # A click outside closes it, and does not reach the terminal.
 key ctrl+shift+r
 click_cell 0 33
-shot clicked-outside                   # 22
+shot clicked-outside                   # 25
 close_terminal
 
 grep -a 'History palette' "$STATE/alacritty.log" >&2
 history_expect 'map(select(.command | contains("missing"))) == []'
 history_expect 'map(select(.command | startswith("for i in"))) | length == 2'
 history_expect 'map(select(.command | startswith("grep"))) | length == 1'
+# What was on the line: the typed text with the pasted command behind it.
+history_expect 'map(select(.command == "echo typed grep -n println main.rs")) | length == 1'
 ! grep -qF 'other directory' "$STATE/alacritty.log" || fail "command text is in the log"
