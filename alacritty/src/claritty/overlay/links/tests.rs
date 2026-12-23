@@ -280,6 +280,22 @@ fn no_links_in_remote_shells() {
 }
 
 #[test]
+fn no_links_below_the_cursor_of_remote_shells() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_str().unwrap().to_owned();
+    fixture.print(&format!("\x1b]7;file://box{top}\x07{PROMPT}x\r\n"));
+    fixture.print("\x1b]133;C;cmdline_url=ssh%20other\x07a.txt\r\na.txt\r\na.txt\x1b[2A\r");
+
+    // How far the output went is not known anymore after this.
+    fixture.terminal.resize(SizeInfo::new(400., 220., 10., 20., 0., 0., false));
+    fixture.terminal.resize(fixture.size);
+
+    for line in 1..=3 {
+        assert_eq!(fixture.hover(line, 0), None, "line {line}");
+    }
+}
+
+#[test]
 fn remote_shells() {
     for command in [
         "ssh host",

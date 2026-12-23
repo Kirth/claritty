@@ -124,7 +124,10 @@ impl LinksLayer {
         let block = if terminal.mode().contains(TermMode::ALT_SCREEN) {
             blocks.active()
         } else {
-            terminal.block_at(point.line).and_then(|id| terminal.block(id))
+            // What is left below the cursor may come from the running program as well.
+            let below_cursor = point.line >= terminal.grid().cursor.point.line;
+            let running = || blocks.active().filter(|_| below_cursor);
+            terminal.block_at(point.line).and_then(|id| terminal.block(id)).or_else(running)
         };
         if block.and_then(|block| block.command.as_deref()).is_some_and(is_remote_shell) {
             return None;
