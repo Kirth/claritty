@@ -19,6 +19,19 @@
       ];
       # Linked at build time by crossfont.
       fontLibs = pkgs: with pkgs; [ fontconfig freetype expat ];
+      # Headless screenshot harness (scripts/claritty-shots): display servers,
+      # input injection, screen capture, image tools and the pinned font.
+      shotTools = pkgs: with pkgs; [
+        xvfb
+        xdotool
+        xwininfo
+        sway
+        grim
+        wtype
+        jq
+        imagemagick
+        dejavu_fonts
+      ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
@@ -38,13 +51,20 @@
               git
               pkg-config
               cmake
-              python3
+              # pywayland: the screenshot harness's virtual pointer (vpointer.py).
+              (python3.withPackages (ps: [ ps.pywayland ]))
               scdoc
               # Shells the integration scripts are tested against.
               bash
               zsh
               fish
-            ] ++ windowing ++ fonts;
+            ] ++ windowing ++ fonts ++ shotTools pkgs;
+            # Font directory the screenshot harness pins its fontconfig to.
+            CLARITTY_SHOTS_FONT_DIR = "${pkgs.dejavu_fonts}/share/fonts";
+            # Protocol XML the harness generates its pywayland bindings from.
+            CLARITTY_SHOTS_WAYLAND_XML = "${pkgs.wayland-scanner}/share/wayland/wayland.xml";
+            CLARITTY_SHOTS_VPOINTER_XML =
+              "${pkgs.wlr-protocols}/share/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml";
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (windowing ++ fonts);
           };
         });
