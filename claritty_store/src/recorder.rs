@@ -47,7 +47,8 @@ pub struct RecorderHandle {
 impl Recorder {
     /// Open the database and start the writer thread.
     ///
-    /// With `config.enabled == false` nothing is opened and the handle discards commands.
+    /// With `config.enabled == false` nothing is opened and the handle discards commands. Invalid
+    /// redaction patterns are logged and skipped rather than keeping the history from working.
     pub fn start(config: &StoreConfig) -> Result<Self> {
         let pending = Arc::new(AtomicUsize::new(0));
         if !config.enabled {
@@ -55,7 +56,7 @@ impl Recorder {
             return Ok(Self { handle, thread: None });
         }
 
-        let redactor = Redactor::try_new(&config.redact)?;
+        let redactor = Redactor::new(&config.redact);
         let store = Store::open(&config.resolved_path())?;
         let (sender, receiver) = mpsc::channel();
         let worker = Worker {

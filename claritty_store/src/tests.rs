@@ -525,9 +525,21 @@ fn user_redaction_patterns_are_applied() {
     recorder.shutdown();
     let store = Store::open(&dir.path().join("history.db")).unwrap();
     assert_eq!(ids(&store.query(&Query::default()).unwrap()), ["ssh [REDACTED]"]);
+}
 
-    let bad = StoreConfig { redact: vec!["(".into()], ..config_in(dir.path()) };
-    assert!(matches!(Recorder::start(&bad), Err(StoreError::Pattern(_))));
+#[test]
+fn invalid_user_pattern_does_not_disable_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let redact = vec!["(".into(), r"corp-\d+".into()];
+    let config = StoreConfig { redact, ..config_in(dir.path()) };
+    let recorder = Recorder::start(&config).unwrap();
+    recorder.handle().record(new(record("ssh corp-12 password=hunter2", "/", Some(0), 1)));
+    recorder.shutdown();
+    let store = Store::open(&dir.path().join("history.db")).unwrap();
+    assert_eq!(
+        ids(&store.query(&Query::default()).unwrap()),
+        ["ssh [REDACTED] password=[REDACTED]"]
+    );
 }
 
 #[test]
