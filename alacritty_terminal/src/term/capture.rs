@@ -182,6 +182,11 @@ impl Capture {
         }
         let cell = &mut self.line[index];
         if cell.zero_width == 0 {
+            // Keys are not reused within a line, so there are none left at some point.
+            if self.next_zero_width == u32::MAX {
+                self.zero_width_exhausted = true;
+                return;
+            }
             cell.zero_width = self.next_zero_width;
             self.next_zero_width += 1;
         }
@@ -689,18 +694,34 @@ mod tests {
 
         // Looking at all of them for every further one takes minutes.
         let start = std::time::Instant::now();
-        for _ in 0..3_000_000 {
+        for i in 0..3_000_000 {
             capture.zero_width(0, '\u{301}');
+            if i % 1024 == 0 {
+                assert!(start.elapsed() < std::time::Duration::from_secs(10), "{i}");
+            }
         }
         assert!(capture.zero_width_exhausted);
         assert!(capture.zero_width.len() <= MAX_ZERO_WIDTH);
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
 
         // The next line has room again.
         capture.linefeed();
         write_str(&mut capture, &mut 0, "e");
         capture.zero_width(0, '\u{301}');
         assert!(capture.finish().text.ends_with("e\u{301}"));
+    }
+
+    #[test]
+    fn zero_width_keys_run_out() {
+        let mut capture = Capture::new(1000, 0);
+        capture.next_zero_width = u32::MAX - 1;
+        for column in 0..3 {
+            capture.write(column, 'e', 1);
+            capture.zero_width(column, '\u{301}');
+        }
+        capture.linefeed();
+        capture.write(0, 'e', 1);
+        capture.zero_width(0, '\u{301}');
+        assert_eq!(capture.finish().text, "e\u{301}ee\ne\u{301}");
     }
 
     #[test]
