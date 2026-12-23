@@ -728,6 +728,54 @@ fn listing_with_lost_header() {
     assert_eq!(fixture.hover(8, 0).as_deref(), Some("/sub/b.txt"));
 }
 
+/// Paths that start at the top of a repository, wherever the command ran.
+#[test]
+fn paths_in_repositories() {
+    let mut fixture = Fixture::new();
+    fs::create_dir(fixture.dir.path().join(".git")).unwrap();
+    fs::write(fixture.dir.path().join(".git/HEAD"), "").unwrap();
+    fs::create_dir(fixture.dir.path().join("sub/sub")).unwrap();
+    fs::write(fixture.dir.path().join("sub/a.txt"), "other").unwrap();
+    let patch =
+        "diff --git a/a.txt b/a.txt\r\n--- a/a.txt\r\n+++ b/a.txt\r\n@@ -7 +7 @@\r\n-a\r\n+b\r\n";
+    fixture.run_command("cd sub && git diff", None, patch);
+    fixture.print(PROMPT);
+
+    assert_eq!(fixture.hover(1, 13).as_deref(), Some("/a.txt"));
+    assert_eq!(fixture.hover(3, 6).as_deref(), Some("/a.txt"));
+    assert_eq!(fixture.hover(4, 3).as_deref(), Some("/a.txt"));
+    assert_eq!(fixture.layer.hover.as_ref().unwrap().position.unwrap().line, 7);
+    assert_eq!(fixture.hover(5, 0), None);
+    // The items of a line depend on the one that names the file.
+    fixture.print("\x1b[2;1Hdiff --git a/gone  b/gone \x1b[8;1H");
+    assert_eq!(fixture.hover(4, 3), None);
+
+    fixture.print("\x1b[H\x1b[2J");
+    fixture.run_command("cd sub && git status -s", None, " M a.txt\r\n");
+    fixture.print(PROMPT);
+    assert_eq!(fixture.hover(1, 3).as_deref(), Some("/sub/a.txt"));
+    assert_eq!(fixture.layer.hover.as_ref().unwrap().status, Some("modified"));
+}
+
+/// Items that go over several rows, and lines a helper leaves to the default one.
+#[test]
+fn wrapped_and_foreign_lines() {
+    let mut fixture = Fixture::new();
+    let name = "a name that is much longer than one of the rows here.txt";
+    fs::write(fixture.dir.path().join(name), "").unwrap();
+    let output = format!("{name}:12:x\r\n");
+    fixture.run_command("grep -rn x", None, &output);
+    fixture.run_command("cargo run", None, "see a.txt\r\n   Compiling a.txt\r\n");
+    fixture.print(PROMPT);
+
+    let path = format!("/{name}");
+    assert_eq!(fixture.hover(1, 30), Some(path.clone()));
+    assert_eq!(fixture.hover(2, 15), Some(path));
+    assert_eq!(fixture.hover(2, 20), None);
+    assert_eq!(fixture.hover(4, 5).as_deref(), Some("/a.txt"));
+    assert_eq!(fixture.hover(5, 15), None);
+}
+
 /// Prints how long looking at a line takes in a large listing. Run it with `--release`.
 #[test]
 #[ignore = "measurement"]

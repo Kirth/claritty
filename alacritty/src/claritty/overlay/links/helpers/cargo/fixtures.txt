@@ -1,0 +1,485 @@
+$ cargo build
+     Locking 1 package to highest compatible version
+   Compiling dep v0.2.0 (/tmp/claritty-fixture/dep)
+warning: unused variable: `unused`
+ --> /tmp/claritty-fixture/dep/src/lib.rs:2:9
+  |
+2 |     let unused = 1;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling demo v0.1.0 (/tmp/claritty-fixture/demo)
+warning: `dep` (lib) generated 1 warning (run `cargo fix --lib -p dep` to apply 1 suggestion)
+warning: unused variable: `unused`
+ --> src/lib.rs:2:9
+  |
+2 |     let unused = 3;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `demo` (lib) generated 1 warning (run `cargo fix --lib -p demo` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.54s
+$ cd member && cargo build
+   Compiling member v0.1.0 (/tmp/claritty-fixture/demo/member)
+warning: unused macro definition: `bad`
+ --> member/src/lib.rs:1:14
+  |
+1 | macro_rules! bad { () => { let x: u32 = "a"; } }
+  |              ^^^
+  |
+  = note: `#[warn(unused_macros)]` (part of `#[warn(unused)]`) on by default
+
+warning: unexpected `cfg` condition value: `nope`
+ --> member/src/lib.rs:4:11
+  |
+4 |     #[cfg(feature = "nope")]
+  |           ^^^^^^^^^^^^^^^^ help: remove the condition
+  |
+  = note: no expected values for `feature`
+  = help: consider adding `nope` as a feature in `Cargo.toml`
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+  = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: unused variable: `y`
+ --> member/src/lib.rs:3:9
+  |
+3 |     let y = 1;
+  |         ^ help: if this is intentional, prefix it with an underscore: `_y`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `member` (lib) generated 3 warnings (run `cargo fix --lib -p member` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+$ touch src/lib.rs member/src/lib.rs; cargo test --no-fail-fast
+warning: unused variable: `unused`
+ --> /tmp/claritty-fixture/dep/src/lib.rs:2:9
+  |
+2 |     let unused = 1;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dep` (lib) generated 1 warning (run `cargo fix --lib -p dep` to apply 1 suggestion)
+   Compiling demo v0.1.0 (/tmp/claritty-fixture/demo)
+warning: unused variable: `unused`
+ --> src/lib.rs:2:9
+  |
+2 |     let unused = 3;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `demo` (lib) generated 1 warning (run `cargo fix --lib -p demo` to apply 1 suggestion)
+warning: `demo` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.40s
+     Running unittests src/lib.rs (target/debug/deps/demo-4add83a682e34dde)
+
+running 3 tests
+test tests::fails ... FAILED
+test tests::in_dep ... FAILED
+test tests::in_std ... FAILED
+
+failures:
+
+---- tests::fails stdout ----
+
+thread 'tests::fails' (3969052) panicked at src/lib.rs:13:9:
+assertion `left == right` failed
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::in_dep stdout ----
+
+thread 'tests::in_dep' (3969053) panicked at /tmp/claritty-fixture/dep/src/lib.rs:3:7:
+called `Option::unwrap()` on a `None` value
+
+---- tests::in_std stdout ----
+
+thread 'tests::in_std' (3969054) panicked at src/lib.rs:22:18:
+index out of bounds: the len is 0 but the index is 0
+
+
+failures:
+    tests::fails
+    tests::in_dep
+    tests::in_std
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+     Running unittests src/main.rs (target/debug/deps/demo-892d7775032b9a4a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/it.rs (target/debug/deps/it-608173b9e669e458)
+
+running 1 test
+test it ... FAILED
+
+failures:
+
+---- it stdout ----
+
+thread 'it' (3969057) panicked at tests/it.rs:3:5:
+no
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    it
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test it`
+   Doc-tests demo
+
+running 1 test
+test src/lib.rs - doc (line 5) ... FAILED
+
+failures:
+
+---- src/lib.rs - doc (line 5) stdout ----
+Test executable failed (exit status: 101).
+
+stderr:
+
+thread 'main' (3969076) panicked at src/lib.rs:5:1:
+assertion `left == right` failed
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+
+failures:
+    src/lib.rs - doc (line 5)
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+error: doctest failed, to rerun pass `--doc`
+error: 3 targets failed:
+    `--lib`
+    `--test it`
+    `--doc`
+$ cd member && cargo test
+   Compiling member v0.1.0 (/tmp/claritty-fixture/demo/member)
+warning: unused macro definition: `bad`
+ --> member/src/lib.rs:1:14
+  |
+1 | macro_rules! bad { () => { let x: u32 = "a"; } }
+  |              ^^^
+  |
+  = note: `#[warn(unused_macros)]` (part of `#[warn(unused)]`) on by default
+
+warning: unexpected `cfg` condition value: `nope`
+ --> member/src/lib.rs:4:11
+  |
+4 |     #[cfg(feature = "nope")]
+  |           ^^^^^^^^^^^^^^^^ help: remove the condition
+  |
+  = note: no expected values for `feature`
+  = help: consider adding `nope` as a feature in `Cargo.toml`
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+  = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: unused variable: `y`
+ --> member/src/lib.rs:3:9
+  |
+3 |     let y = 1;
+  |         ^ help: if this is intentional, prefix it with an underscore: `_y`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `member` (lib) generated 3 warnings (2 duplicates) (run `cargo fix --lib -p member` to apply 1 suggestion)
+warning: `member` (lib test) generated 3 warnings (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running unittests src/lib.rs (/tmp/claritty-fixture/demo/target/debug/deps/member-3019bb391cea5f61)
+
+running 1 test
+test member_fails ... FAILED
+
+failures:
+
+---- member_fails stdout ----
+
+thread 'member_fails' (3969124) panicked at member/src/lib.rs:9:21:
+member
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    member_fails
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+$ cargo test --test it
+warning: unused variable: `unused`
+ --> /tmp/claritty-fixture/dep/src/lib.rs:2:9
+  |
+2 |     let unused = 1;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dep` (lib) generated 1 warning (run `cargo fix --lib -p dep` to apply 1 suggestion)
+warning: unused variable: `unused`
+ --> src/lib.rs:2:9
+  |
+2 |     let unused = 3;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `demo` (lib) generated 1 warning (run `cargo fix --lib -p demo` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running tests/it.rs (target/debug/deps/it-608173b9e669e458)
+
+running 1 test
+test it ... FAILED
+
+failures:
+
+---- it stdout ----
+
+thread 'it' (3969129) panicked at tests/it.rs:3:5:
+no
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    it
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test it`
+$ cargo run
+warning: unused variable: `unused`
+ --> /tmp/claritty-fixture/dep/src/lib.rs:2:9
+  |
+2 |     let unused = 1;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dep` (lib) generated 1 warning (run `cargo fix --lib -p dep` to apply 1 suggestion)
+warning: unused variable: `unused`
+ --> src/lib.rs:2:9
+  |
+2 |     let unused = 3;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `demo` (lib) generated 1 warning (run `cargo fix --lib -p demo` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running `target/debug/demo`
+see src/lib.rs
+
+thread 'main' (3969130) panicked at src/main.rs:3:5:
+oh no
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+$ cargo test -p member 2>&1 | cat
+warning: unused macro definition: `bad`
+ --> member/src/lib.rs:1:14
+  |
+1 | macro_rules! bad { () => { let x: u32 = "a"; } }
+  |              ^^^
+  |
+  = note: `#[warn(unused_macros)]` (part of `#[warn(unused)]`) on by default
+
+warning: unexpected `cfg` condition value: `nope`
+ --> member/src/lib.rs:4:11
+  |
+4 |     #[cfg(feature = "nope")]
+  |           ^^^^^^^^^^^^^^^^ help: remove the condition
+  |
+  = note: no expected values for `feature`
+  = help: consider adding `nope` as a feature in `Cargo.toml`
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+  = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: unused variable: `y`
+ --> member/src/lib.rs:3:9
+  |
+3 |     let y = 1;
+  |         ^ help: if this is intentional, prefix it with an underscore: `_y`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `member` (lib) generated 3 warnings (run `cargo fix --lib -p member` to apply 1 suggestion)
+warning: `member` (lib test) generated 3 warnings (3 duplicates)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (target/debug/deps/member-3019bb391cea5f61)
+
+running 1 test
+test member_fails ... FAILED
+
+failures:
+
+---- member_fails stdout ----
+
+thread 'member_fails' (3969139) panicked at member/src/lib.rs:9:21:
+member
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    member_fails
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p member --lib`
+$ cargo doc
+    Checking dep v0.2.0 (/tmp/claritty-fixture/dep)
+ Documenting dep v0.2.0 (/tmp/claritty-fixture/dep)
+warning: unused variable: `unused`
+ --> /tmp/claritty-fixture/dep/src/lib.rs:2:9
+  |
+2 |     let unused = 1;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dep` (lib) generated 1 warning (run `cargo fix --lib -p dep` to apply 1 suggestion)
+ Documenting demo v0.1.0 (/tmp/claritty-fixture/demo)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.48s
+   Generated /tmp/claritty-fixture/demo/target/doc/demo/index.html
+$ touch src/lib.rs; cargo clippy
+warning: unused variable: `unused`
+ --> /tmp/claritty-fixture/dep/src/lib.rs:2:9
+  |
+2 |     let unused = 1;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dep` (lib) generated 1 warning (run `cargo clippy --fix --lib -p dep -- ` to apply 1 suggestion)
+    Checking demo v0.1.0 (/tmp/claritty-fixture/demo)
+warning: unused variable: `unused`
+ --> src/lib.rs:2:9
+  |
+2 |     let unused = 3;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `demo` (lib) generated 1 warning (run `cargo clippy --fix --lib -p demo -- ` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.35s
+$ touch src/lib.rs; cargo check --message-format short
+warning: unused variable: `unused`
+ --> /tmp/claritty-fixture/dep/src/lib.rs:2:9
+  |
+2 |     let unused = 1;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dep` (lib) generated 1 warning (run `cargo fix --lib -p dep` to apply 1 suggestion)
+    Checking demo v0.1.0 (/tmp/claritty-fixture/demo)
+src/lib.rs:2:9: warning: unused variable: `unused`: help: if this is intentional, prefix it with an underscore: `_unused`
+warning: `demo` (lib) generated 1 warning (run `cargo fix --lib -p demo` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.26s
+$ cargo build --workspace
+warning: unused variable: `unused`
+ --> /tmp/claritty-fixture/dep/src/lib.rs:2:9
+  |
+2 |     let unused = 1;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dep` (lib) generated 1 warning (run `cargo fix --lib -p dep` to apply 1 suggestion)
+   Compiling demo v0.1.0 (/tmp/claritty-fixture/demo)
+   Compiling member v0.1.0 (/tmp/claritty-fixture/demo/member)
+warning: unused variable: `unused`
+ --> src/lib.rs:2:9
+  |
+2 |     let unused = 3;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `demo` (lib) generated 1 warning (run `cargo fix --lib -p demo` to apply 1 suggestion)
+error[E0308]: mismatched types
+ --> member/src/lib.rs:1:41
+  |
+1 | macro_rules! bad { () => { let x: u32 = "a"; } }
+  |                                   ---   ^^^ expected `u32`, found `&str`
+  |                                   |
+  |                                   expected due to this
+...
+4 |     bad!();
+  |     ------ in this macro invocation
+  |
+  = note: this error originates in the macro `bad` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0425]: cannot find function `missing` in this scope
+ --> member/src/lib.rs:6:5
+  |
+6 |     missing()
+  |     ^^^^^^^ not found in this scope
+
+Some errors have detailed explanations: E0308, E0425.
+For more information about an error, try `rustc --explain E0308`.
+error: could not compile `member` (lib) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+$ cd member && cargo check
+    Checking member v0.1.0 (/tmp/claritty-fixture/demo/member)
+error[E0308]: mismatched types
+ --> member/src/lib.rs:1:41
+  |
+1 | macro_rules! bad { () => { let x: u32 = "a"; } }
+  |                                   ---   ^^^ expected `u32`, found `&str`
+  |                                   |
+  |                                   expected due to this
+...
+4 |     bad!();
+  |     ------ in this macro invocation
+  |
+  = note: this error originates in the macro `bad` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0425]: cannot find function `missing` in this scope
+ --> member/src/lib.rs:6:5
+  |
+6 |     missing()
+  |     ^^^^^^^ not found in this scope
+
+Some errors have detailed explanations: E0308, E0425.
+For more information about an error, try `rustc --explain E0308`.
+error: could not compile `member` (lib) due to 2 previous errors
+$ rustc "my src/a b.rs"
+error: invalid character ' ' in crate name: `a b`
+  |
+  = note: crate names may only contain alphanumeric characters or underscores
+  = help: you might have meant to use `--crate-name=a_b`
+
+error: aborting due to 1 previous error
+
+$ cd src && rustc ../my\ src/a\ b.rs
+error: invalid character ' ' in crate name: `a b`
+  |
+  = note: crate names may only contain alphanumeric characters or underscores
+  = help: you might have meant to use `--crate-name=a_b`
+
+error: aborting due to 1 previous error
+
+$ cargo build # broken manifest
+error: string values must be quoted, expected literal string
+ --> member/Cargo.toml:5:5
+  |
+5 | x = 
+  |     ^
+error: failed to load manifest for workspace member `/tmp/claritty-fixture/demo/member`
+referenced by workspace at `/tmp/claritty-fixture/demo/Cargo.toml`
+$ cd member && cargo build # broken manifest
+error: string values must be quoted, expected literal string
+ --> Cargo.toml:5:5
+  |
+5 | x = 
+  |     ^
