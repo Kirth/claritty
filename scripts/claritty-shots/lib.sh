@@ -187,3 +187,38 @@ check_not_blank() {
 # sleep_ms N: an explicit pause, for things that have no observable condition
 # (e.g. a hover effect after mouse motion). Prefer the wait_* helpers.
 sleep_ms() { sleep "$(awk "BEGIN { print $1 / 1000 }")"; }
+
+# ----------------------------------------------------------- command history
+
+# Used by the history*.sh scenarios, which check the database besides taking shots.
+#
+# Wait until the shell accepts input at its current prompt: PROMPT_COMMAND (which
+# wait_for_prompt watches) runs before the prompt is printed. Needs the shell
+# integration, whose `OSC 133;B` ends the prompt.
+wait_for_input() { wait_for_text $'\e]133;B' "$(prompt_count)"; }
+
+# End the shell and wait for the terminal to exit, which writes out the history.
+close_terminal() {
+  log "close_terminal"
+  wait_for_input
+  be_type 'exit'
+  be_key Return
+  local deadline=$(( $(date +%s) + TIMEOUT ))
+  while kill -0 "$ALACRITTY_PID" 2>/dev/null; do
+    [ "$(date +%s)" -lt "$deadline" ] || fail "the terminal did not exit"
+    sleep 0.02
+  done
+  wait "$ALACRITTY_PID" || fail "the terminal exited with status $?"
+  ALACRITTY_PID=
+}
+
+# `alacritty history` on the private database of this run.
+claritty_history() { env -i HOME="$HOME_DIR" "$bin" history "$@"; }
+
+# history_expect FILTER [JQ_ARGS...]: the jq filter must hold for the array of
+# all recorded commands, oldest first.
+history_expect() {
+  local filter=$1; shift
+  claritty_history --json --limit 0 | jq -se "$@" "sort_by(.id) | $filter" >/dev/null \
+    || fail "history check failed: $filter"
+}

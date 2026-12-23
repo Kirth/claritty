@@ -85,7 +85,7 @@ run_one() (
 
   cleanup() {
     local status=$?
-    if [ "$status" -ne 0 ] && [ -n "${CELL_W:-}" ] && be_capture "$STATE/failure.ppm" 2>/dev/null; then
+    if [ "$status" -ne 0 ] && [ -n "${CELL_W:-}" ] && [ -n "${ALACRITTY_PID:-}" ] && be_capture "$STATE/failure.ppm" 2>/dev/null; then
       magick "$STATE/failure.ppm" "$OUT_DIR/failure.png" \
         && echo "---- last frame saved to $OUT_DIR/failure.png" >&2
     fi
