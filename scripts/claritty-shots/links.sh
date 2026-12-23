@@ -76,3 +76,59 @@ cwd_is() {
   run_in_term 'pwd > "$HOME/cwd"'
   [ "$(cat "$HOME_DIR/cwd")" = "$1" ] || fail "the shell is in $(cat "$HOME_DIR/cwd"), not in $1"
 }
+
+# in_demo COMMAND...: run something in ~/demo without the configuration of whoever runs this.
+in_demo() {
+  (cd "$demo" && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+    GIT_AUTHOR_NAME=demo GIT_AUTHOR_EMAIL=demo@example.org \
+    GIT_COMMITTER_NAME=demo GIT_COMMITTER_EMAIL=demo@example.org "$@")
+}
+
+# repository: make ~/demo a git repository with everything in it committed.
+repository() {
+  in_demo git init -q -b main
+  in_demo git add -A
+  in_demo git commit -q -m 'First commit'
+}
+
+# show COMMAND [IN]: run it on an empty screen, in ~/demo/IN. Then `at TEXT` finds text in its
+# output, for which it runs again. So the output has to be the same in a pipeline, or SHOWN has to be
+# changed to a command that prints it.
+show() {
+  run_in_term "cd '$demo/${2:-}'"
+  run_in_term 'clear'
+  run_in_term "$1"
+  SHOWN="cd '$demo/${2:-}' && $1"
+}
+at() { find_output "$1" "export GIT_CONFIG_GLOBAL=/dev/null COLUMNS=$GRID_COLS; { $SHOWN; } 2>&1 | expand | fold -w $GRID_COLS"; }
+
+# inserts TEXT PATH [OFFSET]: the link at some text of the last `show` leads to a path.
+inserts() {
+  at "$1"
+  insert_link $((COL + ${3:-1})) "$ROW"
+  pasted "'$2'"
+  nothing_ran
+  key ctrl+c
+  wait_for_prompt
+}
+
+# edits TEXT ARGUMENTS PATH: what a double click there leaves at the prompt, with nvim as the editor.
+edits() {
+  at "$1"
+  double_click_link $((COL + 1)) "$ROW"
+  pasted "nvim $2 '$3'"
+  nothing_ran
+  key ctrl+c
+  wait_for_prompt
+}
+
+# no_link NAME TEXT: hovering the text changes nothing. Takes two shots.
+no_link() {
+  local none
+  at "$2"
+  hover 95 28
+  shot "$1-none"; none=$(printf '%02d' "$SHOT_NO")-$1-none
+  hover $((COL + 1)) "$ROW"
+  shot "$1"
+  same "$none" "$(printf '%02d' "$SHOT_NO")-$1"
+}

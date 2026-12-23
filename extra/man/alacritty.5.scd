@@ -798,8 +798,16 @@ Output of _ssh_, _mosh_, _telnet_ and _exec_ of _docker_, _podman_ and _kubectl_
 no links. Another remote shell, or one of these started by a function or script, is
 only recognised if it has the shell integration as well.
 
-The output of _ls_ is understood in particular: names in it are looked for in the
-directory that was listed, also if an alias like _ll_ stands for it.
+The output of some commands is understood in particular, also if an alias like
+_ll_ stands for them:
+
+- _ls_: names are looked for in the directory that was listed.
+- _git_ (_status_, _diff_, _show_, _log_, _stash show_, _ls-files_, _grep_): paths
+  are relative to the top of the repository where git prints them that way.
+- _grep_, _rg_, _ag_, _ack_: line numbers below the name of a file are links to
+  that line.
+- _cargo_, _rustc_: paths are relative to the top of the workspace.
+- _find_, _fd_, _tree_.
 
 The right mouse button opens the menu of a link. A double click, or a click with
 _Control_ held, does the first thing in that menu: _cd_ to a directory, open a
@@ -858,7 +866,7 @@ hold _Shift_ to use links.
 
 *helpers* = _true_ | _false_
 
-	Use what is known about the output of specific commands, currently _ls_. If
+	Use what is known about the output of specific commands, see above. If
 	this is _false_ all output is read the same way.
 
 	Default: _true_

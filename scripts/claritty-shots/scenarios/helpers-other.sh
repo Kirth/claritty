@@ -16,7 +16,8 @@ pasted "$demo/README.md"
 key ctrl+c
 wait_for_prompt
 
-# A pipeline is not understood: names are looked for in the working directory.
+# What `ls` prints in a pipeline is not in columns, which is not understood: names are looked for in
+# the working directory.
 run_in_term 'clear'
 run_in_term 'ls src | cat'
 hover 60 20

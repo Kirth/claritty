@@ -58,6 +58,10 @@
               bash
               zsh
               fish
+              # Programs whose output link helpers read, for the scenarios.
+              ripgrep
+              fd
+              tree
             ] ++ windowing ++ fonts ++ shotTools pkgs;
             # Font directory the screenshot harness pins its fontconfig to.
             CLARITTY_SHOTS_FONT_DIR = "${pkgs.dejavu_fonts}/share/fonts";
