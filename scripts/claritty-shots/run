@@ -139,6 +139,13 @@ EOF
   GRID_COLS=100 GRID_LINES=30 PAD_X=8 PAD_Y=6
   size=$(sed -n 's/^#@size *//p' "$HERE/scenarios/$SCENARIO.sh" | head -n1)
   if [ -n "$size" ]; then GRID_COLS=${size%x*} GRID_LINES=${size#*x}; fi
+  # `#@scale 2` for a HiDPI window; only the X11 backend supports it.
+  SCALE=$(sed -n 's/^#@scale *//p' "$HERE/scenarios/$SCENARIO.sh" | head -n1)
+  SCALE=${SCALE:-1}
+  if [ "$SCALE" != 1 ]; then
+    [ "$BACKEND" = x11 ] || { log "skipped, #@scale needs x11"; exit 0; }
+    PAD_X=$((PAD_X * SCALE)) PAD_Y=$((PAD_Y * SCALE))
+  fi
   opts=(
     -o "window.dimensions.columns=$GRID_COLS" -o "window.dimensions.lines=$GRID_LINES"
     -o "terminal.shell={ program = \"bash\", args = [\"--noprofile\", \"--rcfile\", \"$HERE/shell/bashrc\", \"-i\"] }"

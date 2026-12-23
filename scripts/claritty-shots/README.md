@@ -68,6 +68,8 @@ Optional header lines, read before Alacritty starts:
 
     #@size 120x40                       grid size (default 100x30)
     #@option window.opacity=0.9         any `alacritty -o` option, repeatable
+    #@scale 2                           whole-number scale factor (X11 only, skipped on Wayland;
+                                        the window must still fit into 1600x1000 pixels)
 
 ### Helpers
 
@@ -113,8 +115,9 @@ words.
 - **Window and grid.** `alacritty.toml` fixes everything that affects pixels:
   100x30 grid, padding 8x6 without dynamic padding, no decorations, DejaVu Sans
   Mono 11 (cell 9x18 px), Alacritty's default palette spelled out, a
-  non-blinking block cursor, `TERM=xterm-256color`. Cell coordinates are turned
-  into pixels from the live window geometry: width = cols x cell + 2 x padding.
+  non-blinking block cursor (text fields of the overlay follow it),
+  `TERM=xterm-256color`. Cell coordinates are turned into pixels from the live
+  window geometry: width = cols x cell + 2 x padding.
 - **Fonts.** A private `fonts.conf` lists only the Nix-provided DejaVu
   directory (`$CLARITTY_SHOTS_FONT_DIR` from `flake.nix`), so the host's fonts
   never matter.

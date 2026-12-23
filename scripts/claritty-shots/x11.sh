@@ -21,7 +21,7 @@ _x_ready() {
 be_stop() { [ -z "${SERVER_PID:-}" ] || { kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null; }; }
 
 # The environment variables Alacritty needs to reach this display.
-be_env() { echo "DISPLAY=$DISPLAY" "WINIT_X11_SCALE_FACTOR=1"; }
+be_env() { echo "DISPLAY=$DISPLAY" "WINIT_X11_SCALE_FACTOR=$SCALE"; }
 
 be_wait_window() {
   wait_until "the Alacritty window" _x_find_window
