@@ -22,10 +22,7 @@ pub fn git_context(cwd: &Path) -> Option<GitContext> {
         let dot_git = dir.join(".git");
         let git_dir = match fs::metadata(&dot_git) {
             Ok(meta) if meta.is_dir() => dot_git,
-            Ok(meta) if meta.is_file() => match resolve_git_file(dir, &dot_git) {
-                Some(git_dir) => git_dir,
-                None => return None,
-            },
+            Ok(meta) if meta.is_file() => resolve_git_file(dir, &dot_git)?,
             _ => continue,
         };
         return read_head(&git_dir);

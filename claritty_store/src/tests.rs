@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use claritty_core::{BlockId, CapturedOutput, CommandRecord};
@@ -20,7 +20,11 @@ fn record(command: &str, cwd: &str, exit: Option<i32>, started: u64) -> CommandR
         exit_code: exit,
         started_at: t(started),
         duration: Duration::from_millis(1500),
-        output: CapturedOutput { text: format!("out of {command}\n"), truncated_bytes: 0, total_lines: 1 },
+        output: CapturedOutput {
+            text: format!("out of {command}\n"),
+            truncated_bytes: 0,
+            total_lines: 1,
+        },
     }
 }
 
@@ -62,7 +66,8 @@ fn populated() -> (tempfile::TempDir, Store) {
 fn round_trip() {
     let (_dir, mut store) = temp_store();
     let mut rec = record("echo héllo", "/tmp/a b", Some(3), 1_700_000_000);
-    rec.output = CapturedOutput { text: "héllo\nworld\n".into(), truncated_bytes: 77, total_lines: 9000 };
+    rec.output =
+        CapturedOutput { text: "héllo\nworld\n".into(), truncated_bytes: 77, total_lines: 9000 };
     let git = GitContext { branch: Some("main".into()), commit: Some("deadbeef".into()) };
     let id = store
         .insert(&NewCommand { record: rec.clone(), session_id: "sess".into(), git: Some(git) })
@@ -131,7 +136,12 @@ fn search_follows_deletes() {
     let found = store.query(&Query { text: Some("deploy".into()), ..Default::default() }).unwrap();
     assert_eq!(found.len(), 1);
     store.delete(found[0].id).unwrap();
-    assert!(store.query(&Query { text: Some("deploy".into()), ..Default::default() }).unwrap().is_empty());
+    assert!(
+        store
+            .query(&Query { text: Some("deploy".into()), ..Default::default() })
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -166,15 +176,24 @@ fn host_branch_and_time_filters() {
     let (_dir, store) = populated();
     let run = |q: Query| ids(&store.query(&q).unwrap());
 
-    assert_eq!(run(Query { host: Some("build-02".into()), ..Default::default() }), ["sleep 1", "make deploy"]);
+    assert_eq!(
+        run(Query { host: Some("build-02".into()), ..Default::default() }),
+        ["sleep 1", "make deploy"]
+    );
     assert_eq!(
         run(Query { branch: Some("main".into()), ..Default::default() }),
         ["make deploy", "cargo test", "cargo build"]
     );
-    assert_eq!(run(Query { branch: Some("feature".into()), ..Default::default() }), ["cargo test --release"]);
+    assert_eq!(
+        run(Query { branch: Some("feature".into()), ..Default::default() }),
+        ["cargo test --release"]
+    );
 
     // `since` is inclusive, `until` exclusive.
-    assert_eq!(run(Query { since: Some(t(400)), ..Default::default() }), ["sleep 1", "make deploy", "ls"]);
+    assert_eq!(
+        run(Query { since: Some(t(400)), ..Default::default() }),
+        ["sleep 1", "make deploy", "ls"]
+    );
     assert_eq!(run(Query { until: Some(t(200)), ..Default::default() }), ["cargo build"]);
     assert_eq!(
         run(Query { since: Some(t(200)), until: Some(t(500)), ..Default::default() }),
@@ -201,7 +220,15 @@ fn combined_filters() {
 
     // Flip one condition at a time and the result is empty.
     assert!(run(Query { text: Some("make".into()), ..q.clone() }).is_empty());
-    assert!(run(Query { exit: ExitFilter::Succeeded, branch: Some("feature".into()), cwd: Some(CwdFilter::Exact("/srv/app".into())), ..q.clone() }).is_empty());
+    assert!(
+        run(Query {
+            exit: ExitFilter::Succeeded,
+            branch: Some("feature".into()),
+            cwd: Some(CwdFilter::Exact("/srv/app".into())),
+            ..q.clone()
+        })
+        .is_empty()
+    );
     assert!(run(Query { host: Some("build-02".into()), ..q.clone() }).is_empty());
     assert!(run(Query { since: Some(t(250)), ..q }).is_empty());
 }
@@ -271,11 +298,19 @@ fn delete_and_purge() {
     assert_eq!(store.count_before(t(300)).unwrap(), 2);
     assert_eq!(store.purge(Some(t(300))).unwrap(), 2);
     assert_eq!(store.count().unwrap(), 3);
-    assert_eq!(ids(&store.query(&Query::default()).unwrap()), ["make deploy", "ls", "cargo test --release"]);
+    assert_eq!(
+        ids(&store.query(&Query::default()).unwrap()),
+        ["make deploy", "ls", "cargo test --release"]
+    );
 
     assert_eq!(store.purge(None).unwrap(), 3);
     assert_eq!(store.count().unwrap(), 0);
-    assert!(store.query(&Query { text: Some("cargo".into()), ..Default::default() }).unwrap().is_empty());
+    assert!(
+        store
+            .query(&Query { text: Some("cargo".into()), ..Default::default() })
+            .unwrap()
+            .is_empty()
+    );
     // Still usable afterwards.
     store.insert(&new(record("again", "/", Some(0), 1))).unwrap();
     assert_eq!(store.count().unwrap(), 1);
@@ -313,7 +348,7 @@ fn permissions() {
     let path = nested.join("history.db");
     let mut store = Store::open(&path).unwrap();
     assert_eq!(mode(&nested), 0o700);
-    assert_eq!(mode(&nested.parent().unwrap()), 0o700);
+    assert_eq!(mode(nested.parent().unwrap()), 0o700);
     assert_eq!(mode(&path), 0o600);
 
     store.insert(&new(record("ls", "/", Some(0), 1))).unwrap();
@@ -331,7 +366,10 @@ fn permissions() {
     Store::open(&loose).unwrap();
     assert_eq!(mode(&loose), 0o600);
     // An existing parent directory is left alone.
-    assert_eq!(mode(dir.path()), std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777);
+    assert_eq!(
+        mode(dir.path()),
+        std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777
+    );
 }
 
 #[test]
@@ -376,7 +414,10 @@ fn read_only_open() {
 
     // An empty database was never initialised.
     rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TABLE x (a)").unwrap();
-    assert!(matches!(Store::open_read_only(&path), Err(StoreError::SchemaNotCurrent { found: 0, .. })));
+    assert!(matches!(
+        Store::open_read_only(&path),
+        Err(StoreError::SchemaNotCurrent { found: 0, .. })
+    ));
     std::fs::remove_file(&path).unwrap();
 
     let mut store = Store::open(&path).unwrap();
@@ -420,7 +461,9 @@ fn recorder_stores_redacted_records_with_git_context() {
     assert_eq!(rows[0].git_branch.as_deref(), Some("dev"));
     assert_eq!(rows[0].git_commit.as_deref(), Some(hash));
     assert_eq!(store.output(rows[0].id).unwrap().unwrap(), "token=[REDACTED]\nall good\n");
-    assert!(!std::fs::read(dir.path().join("history.db")).unwrap().windows(7).any(|w| w == b"hunter2"));
+    assert!(
+        !std::fs::read(dir.path().join("history.db")).unwrap().windows(7).any(|w| w == b"hunter2")
+    );
 }
 
 #[test]
@@ -571,7 +614,13 @@ fn reader_queries_while_writer_writes() {
                 let count = store.count().unwrap();
                 assert!(count >= max_seen, "count went backwards");
                 max_seen = count;
-                let rows = store.query(&Query { text: Some("cmd".into()), limit: Some(20), ..Default::default() }).unwrap();
+                let rows = store
+                    .query(&Query {
+                        text: Some("cmd".into()),
+                        limit: Some(20),
+                        ..Default::default()
+                    })
+                    .unwrap();
                 assert!(rows.len() <= 20);
                 for row in &rows {
                     store.output(row.id).unwrap();
@@ -597,7 +646,8 @@ fn reader_queries_while_writer_writes() {
 #[test]
 fn default_path_follows_xdg_state_home() {
     // Environment variables are process global, so keep every check in this one test.
-    let saved: Vec<_> = ["XDG_STATE_HOME", "HOME"].iter().map(|k| (*k, std::env::var_os(k))).collect();
+    let saved: Vec<_> =
+        ["XDG_STATE_HOME", "HOME"].iter().map(|k| (*k, std::env::var_os(k))).collect();
     // SAFETY: no other test in this crate reads these variables.
     unsafe {
         std::env::set_var("XDG_STATE_HOME", "/xdg/state");

@@ -215,7 +215,10 @@ mod tests {
     #[test]
     fn aws_access_key_id() {
         assert_eq!(out("key AKIAIOSFODNN7EXAMPLE here"), "key [REDACTED] here");
-        assert_eq!(cmd("export AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE"), "export AWS_ACCESS_KEY_ID=[REDACTED]");
+        assert_eq!(
+            cmd("export AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE"),
+            "export AWS_ACCESS_KEY_ID=[REDACTED]"
+        );
     }
 
     #[test]
@@ -239,7 +242,10 @@ mod tests {
         let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
         assert_eq!(out(&format!("clone with {token} ok")), "clone with [REDACTED] ok");
         let pat = format!("github_pat_{}", "x".repeat(30));
-        assert_eq!(cmd(&format!("gh auth login --with-token <<< {pat}")), "gh auth login --with-token <<< [REDACTED]");
+        assert_eq!(
+            cmd(&format!("gh auth login --with-token <<< {pat}")),
+            "gh auth login --with-token <<< [REDACTED]"
+        );
     }
 
     #[test]
@@ -267,7 +273,10 @@ mod tests {
             out("connecting to postgres://admin:hunter2@db.internal:5432/app"),
             "connecting to postgres://[REDACTED]@db.internal:5432/app"
         );
-        assert_eq!(cmd("git clone https://me:pw@host/repo"), "git clone https://[REDACTED]@host/repo");
+        assert_eq!(
+            cmd("git clone https://me:pw@host/repo"),
+            "git clone https://[REDACTED]@host/repo"
+        );
         // No password: nothing to hide.
         assert_eq!(out("ssh://git@github.com/x/y"), "ssh://git@github.com/x/y");
         assert_eq!(out("http://example.com:8080/a@b"), "http://example.com:8080/a@b");
@@ -278,7 +287,10 @@ mod tests {
         assert_eq!(cmd("mysql --password=hunter2 db"), "mysql --password=[REDACTED] db");
         assert_eq!(cmd("DB_PASSWORD=hunter2 ./run.sh"), "DB_PASSWORD=[REDACTED] ./run.sh");
         assert_eq!(cmd("export GITHUB_TOKEN='abc def'"), "export GITHUB_TOKEN=[REDACTED]");
-        assert_eq!(cmd("api_key=abc123 secret=s3 passwd=x"), "api_key=[REDACTED] secret=[REDACTED] passwd=[REDACTED]");
+        assert_eq!(
+            cmd("api_key=abc123 secret=s3 passwd=x"),
+            "api_key=[REDACTED] secret=[REDACTED] passwd=[REDACTED]"
+        );
         assert_eq!(out("password: hunter2\nuser: bob"), "password: [REDACTED]\nuser: bob");
         assert_eq!(out(r#"{"api_key": "abc123", "n": 1}"#), r#"{"api_key": [REDACTED], "n": 1}"#);
         assert_eq!(cmd("PASSWORD = \"a b\" ; echo hi"), "PASSWORD = [REDACTED] ; echo hi");
@@ -286,7 +298,10 @@ mod tests {
 
     #[test]
     fn secret_flags() {
-        assert_eq!(cmd("tool --password hunter2 --verbose"), "tool --password [REDACTED] --verbose");
+        assert_eq!(
+            cmd("tool --password hunter2 --verbose"),
+            "tool --password [REDACTED] --verbose"
+        );
         assert_eq!(cmd("tool --token \"a b c\" run"), "tool --token [REDACTED] run");
         assert_eq!(cmd("tool --password --verbose"), "tool --password --verbose");
         assert_eq!(cmd("mysql -u root -phunter2 mydb"), "mysql -u root -p[REDACTED] mydb");
@@ -295,14 +310,18 @@ mod tests {
         assert_eq!(cmd("sshpass -p hunter2 ssh host"), "sshpass -p [REDACTED] ssh host");
         assert_eq!(cmd("curl -u alice:secret https://x"), "curl -u [REDACTED] https://x");
         // Help texts in output are not touched by command-only rules.
-        assert_eq!(out("  --password PASSWORD  the password"), "  --password PASSWORD  the password");
+        assert_eq!(
+            out("  --password PASSWORD  the password"),
+            "  --password PASSWORD  the password"
+        );
     }
 
     #[test]
     fn pem_blocks() {
         let input = "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nabcd\n-----END RSA PRIVATE KEY-----\nafter";
         assert_eq!(out(input), "before\n[REDACTED]\nafter");
-        let openssh = "-----BEGIN OPENSSH PRIVATE KEY-----\nxxxx\n-----END OPENSSH PRIVATE KEY-----";
+        let openssh =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nxxxx\n-----END OPENSSH PRIVATE KEY-----";
         assert_eq!(out(openssh), "[REDACTED]");
         // Output that was cut off in the middle of a key.
         assert_eq!(out("x\n-----BEGIN PRIVATE KEY-----\nMIIE"), "x\n[REDACTED]");
