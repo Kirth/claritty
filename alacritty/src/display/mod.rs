@@ -36,7 +36,7 @@ use alacritty_terminal::term::{
 };
 use alacritty_terminal::vte::ansi::{CursorShape, NamedColor};
 
-use crate::claritty::overlay::Overlay;
+use crate::claritty::overlay::{CellRange, Overlay};
 use crate::config::UiConfig;
 use crate::config::debug::RendererPreference;
 use crate::config::font::Font;
@@ -388,6 +388,8 @@ pub struct Display {
 
     /// Claritty's egui overlay.
     pub overlay: Overlay,
+    /// Overlay link underlined in the last frame.
+    overlay_link: Option<CellRange>,
 
     // Mouse point position when highlighting hints.
     hint_mouse_point: Option<Point>,
@@ -534,6 +536,7 @@ impl Display {
             font_size,
             window,
             overlay: Overlay::new(config),
+            overlay_link: Default::default(),
             pending_renderer_update: Default::default(),
             vi_highlighted_hint_age: Default::default(),
             highlighted_hint_age: Default::default(),
@@ -824,6 +827,13 @@ impl Display {
         // Invalidate highlighted hints if grid has changed.
         self.validate_hint_highlights(display_offset);
 
+        // Links of the overlay are shown like hints.
+        let overlay_link = self.overlay.link().filter(|_| self.window.mouse_visible()).cloned();
+        if overlay_link != self.overlay_link {
+            self.damage_tracker.frame().mark_fully_damaged();
+            self.overlay_link.clone_from(&overlay_link);
+        }
+
         // Add damage from alacritty's UI elements overlapping terminal.
 
         let requires_full_damage = self.visual_bell.intensity() != 0.
@@ -875,6 +885,11 @@ impl Display {
                         damage_tracker.frame().damage_point(cell.point);
                         cell.flags.insert(Flags::UNDERLINE);
                     }
+                }
+
+                if overlay_link.as_ref().is_some_and(|link| link.contains(&cell.point)) {
+                    damage_tracker.frame().damage_point(cell.point);
+                    cell.flags.insert(Flags::UNDERLINE);
                 }
 
                 // Update underline/strikeout.

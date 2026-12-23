@@ -47,6 +47,8 @@ pub struct FrameInfo {
     /// Alacritty's search is open. Matches can be on any row, and the topmost row shows an
     /// indicator on the right.
     pub search_active: bool,
+    /// One of Alacritty's own hints (URLs, `OSC 8` links) is highlighted under the pointer.
+    pub terminal_hint: bool,
     /// Colors and fonts derived from the terminal configuration.
     pub theme: Theme,
 }
@@ -80,6 +82,7 @@ impl FrameInfo {
             display_offset,
             pointer: None,
             search_active: false,
+            terminal_hint: false,
             theme,
         }
     }

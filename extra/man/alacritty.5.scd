@@ -786,6 +786,54 @@ independently of them.
 
 	Default: _true_
 
+# LINKS
+
+This section documents the *[links]* table of the configuration file.
+
+Names of existing files and directories in the terminal are links, relative ones
+starting from the directory of the command that printed them. This needs the
+shell integration, and only works for shells on this machine.
+
+Clicking a link opens a menu. Clicking it with _Control_ held does the first
+thing in that menu: _cd_ to a directory, open a file, or edit it at the line
+given in the output. Programs are never opened that way, their default is to be
+edited. Commands are only put at the prompt, press _Enter_ to run them.
+
+URLs and other _hints_ take precedence. If an application captures the mouse,
+hold _Shift_ to use links.
+
+*enabled* = _true_ | _false_
+
+	Make paths clickable.
+
+	Default: _true_
+
+*mods* = _"<string>"_
+
+	Modifiers which have to be held for paths to become links, see
+	_keyboard.bindings_ for the available values. If this includes _Control_,
+	clicking always opens the menu.
+
+	Default: _"None"_
+
+*editor* = _"<string>"_
+
+	Command put at the prompt to edit a file. The path is added to it, and the
+	position in the way that editor expects it if Alacritty knows it, as
+	_+LINE_ otherwise.
+
+	If it contains _{path}_ it is a template instead, in which _{path}_,
+	_{line}_ and _{column}_ are replaced. The path is quoted already, so
+	_{path}_ must not be within quotes. Line and column are 1 if the output has
+	none.
+
+	Default: _$VISUAL_ or _$EDITOR_ from the environment of Alacritty, otherwise
+	_${EDITOR:-vi}_ is left to the shell
+
+	Example:
+		*[links]*++
+editor = _"myeditor --line {line} {path}"_
+
 # MOUSE
 
 This section documents the *[mouse]* table of the configuration file.

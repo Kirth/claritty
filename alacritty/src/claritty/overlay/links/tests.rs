@@ -1,0 +1,305 @@
+use super::*;
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use tempfile::TempDir;
+use winit::keyboard::ModifiersState;
+
+use alacritty_terminal::event::VoidListener;
+use alacritty_terminal::index::{Line, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::Config as TermConfig;
+use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+use crate::claritty::overlay::Theme;
+use crate::display::SizeInfo;
+
+const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
+
+/// A terminal with a links layer, of 40x10 cells.
+struct Fixture {
+    terminal: Term<VoidListener>,
+    parser: Processor<StdSyncHandler>,
+    layer: LinksLayer,
+    size: SizeInfo,
+    dir: TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("sub")).unwrap();
+        fs::write(dir.path().join("a.txt"), "top").unwrap();
+        fs::write(dir.path().join("sub/b.txt"), "sub").unwrap();
+
+        let size = SizeInfo::new(400., 200., 10., 20., 0., 0., false);
+        let mut layer = LinksLayer::new(&UiConfig::default());
+        layer.local_host = Some("Box.example.org".into());
+        layer.editor = Editor::Command("vi".into());
+        Self {
+            terminal: Term::new(TermConfig::default(), &size, VoidListener),
+            parser: Processor::new(),
+            layer,
+            size,
+            dir,
+        }
+    }
+
+    fn print(&mut self, text: &str) {
+        self.parser.advance(&mut self.terminal, text.as_bytes());
+    }
+
+    /// Prompt in a directory, and a command with its output.
+    fn run(&mut self, host: &str, directory: &Path, output: &str) {
+        let directory = directory.to_str().unwrap();
+        self.print(&format!("\x1b]7;file://{host}{directory}\x07{PROMPT}"));
+        self.print(&format!("x\r\n\x1b]133;C\x07{output}\x1b]133;D;0\x07"));
+    }
+
+    fn frame(&self, pointer: Option<(usize, usize)>) -> FrameInfo {
+        let offset = self.terminal.grid().display_offset();
+        let mut frame = FrameInfo::new(&self.size, 1., offset, Theme::default());
+        frame.pointer = pointer.map(|(line, column)| Point::new(line, Column(column)));
+        frame
+    }
+
+    /// Path below the pointer relative to the directory, once that is known.
+    fn hover(&mut self, line: usize, column: usize) -> Option<String> {
+        let mut frame = self.frame(Some((line, column)));
+        frame.terminal_hint =
+            self.terminal.grid()[Line(line as i32)][Column(column)].hyperlink().is_some();
+        for _ in 0..50 {
+            self.layer.update(&self.terminal, &frame);
+            if self.layer.hover.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let path = &self.layer.hover.as_ref()?.target.path;
+        Some(path.strip_prefix(self.dir.path().to_str().unwrap()).unwrap().into())
+    }
+
+    fn click(
+        &mut self,
+        line: usize,
+        column: usize,
+        modifiers: ModifiersState,
+    ) -> Vec<OverlayAction> {
+        let cell = Point::new(line, Column(column));
+        let click = GridPress {
+            button: MouseButton::Left,
+            modifiers,
+            cell,
+            point: self.frame(None).viewport_to_grid(cell),
+            position: egui::Pos2::ZERO,
+            mouse_mode: false,
+        };
+        let mut actions = Vec::new();
+        self.layer.on_grid_press(&click, &mut actions);
+        self.layer.on_grid_click(&click, &mut actions);
+        actions
+    }
+}
+
+#[test]
+fn paths_start_at_the_directory_of_their_command() {
+    let mut fixture = Fixture::new();
+    let (top, sub) = (fixture.dir.path().to_owned(), fixture.dir.path().join("sub"));
+    fixture.run("box", &top, "a.txt b.txt\r\n");
+    fixture.run("", &sub, "a.txt b.txt\r\n");
+    fixture.print(PROMPT);
+
+    assert_eq!(fixture.hover(1, 0).as_deref(), Some("/a.txt"));
+    assert_eq!(fixture.layer.link(), Some(&(Point::new(1, Column(0))..=Point::new(1, Column(4)))));
+    assert_eq!(fixture.hover(1, 6), None);
+    assert_eq!(fixture.hover(3, 0), None);
+    assert_eq!(fixture.hover(3, 6).as_deref(), Some("/sub/b.txt"));
+    assert_eq!(fixture.hover(3, 5), None);
+}
+
+#[test]
+fn no_links_for_other_hosts() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    fixture.run("elsewhere", &top, "a.txt\r\n");
+    assert_eq!(fixture.hover(1, 0), None);
+
+    assert!(is_local(None, None));
+    assert!(is_local(Some("localhost"), None));
+    assert!(is_local(Some("BOX"), Some("box.example.org")));
+    assert!(is_local(Some("box.lan"), Some("box")));
+    assert!(!is_local(Some("box2"), Some("box")));
+    assert!(!is_local(Some("box"), None));
+}
+
+#[test]
+fn wrapped_paths() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, &format!("{} sub/b.txt:12:3\r\n", "x".repeat(33)));
+    for (line, column) in [(1, 35), (2, 0), (2, 7)] {
+        assert_eq!(fixture.hover(line, column).as_deref(), Some("/sub/b.txt"));
+        let link = fixture.layer.hover.clone().unwrap();
+        assert_eq!(link.visible, Point::new(1, Column(34))..=Point::new(2, Column(7)));
+        assert_eq!(link.position, Some(Position { line: 12, column: Some(3) }));
+        assert_eq!(link.text, "sub/b.txt:12:3");
+    }
+    assert_eq!(fixture.hover(2, 8), None);
+}
+
+#[test]
+fn hyperlinks() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    let link = |uri: &str| format!("\x1b]8;;{uri}\x07a.txt\x1b]8;;\x07 ");
+    let file = format!("file://box{}/sub", top.display());
+    let remote = format!("file://elsewhere{}/sub", top.display());
+    let output = [link(&file), link("https://example.org"), link(&remote)].concat();
+    fixture.run("box", &top, &output);
+
+    // A file link has a path of its own, others stay with the terminal.
+    assert_eq!(fixture.hover(1, 1).as_deref(), Some("/sub"));
+    assert_eq!(fixture.layer.link(), Some(&(Point::new(1, Column(0))..=Point::new(1, Column(4)))));
+    assert_eq!(fixture.hover(1, 7), None);
+    assert_eq!(fixture.hover(1, 13), None);
+}
+
+#[test]
+fn clicks() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, "sub a.txt a.txt:3\r\n");
+    fixture.print(PROMPT);
+    let control = ModifiersState::CONTROL;
+
+    assert!(fixture.hover(1, 1).is_some());
+    let path = top.join("sub").display().to_string();
+    let actions = fixture.click(1, 1, control);
+    assert!(
+        matches!(&actions[..], [OverlayAction::Paste(text)] if *text == format!("cd '{path}'"))
+    );
+    assert!(!fixture.layer.visible());
+
+    assert!(fixture.click(1, 1, ModifiersState::empty()).is_empty());
+    assert!(fixture.layer.visible() && fixture.layer.captures_keyboard());
+    assert!(fixture.layer.on_escape(&mut Vec::new()));
+    assert!(!fixture.layer.visible());
+
+    assert!(fixture.hover(1, 5).is_some());
+    let actions = fixture.click(1, 5, control);
+    assert!(matches!(&actions[..], [OverlayAction::Spawn { .. }]));
+    // Not where the link is.
+    assert!(fixture.click(1, 1, control).is_empty());
+    assert!(!fixture.layer.visible());
+
+    assert!(fixture.hover(1, 11).is_some());
+    let expected = format!("vi +3 '{}'", top.join("a.txt").display());
+    let actions = fixture.click(1, 11, control);
+    assert!(matches!(&actions[..], [OverlayAction::Paste(text)] if *text == expected));
+
+    // While a command runs there is no prompt to put anything at: show the menu instead.
+    fixture.print("x\r\n\x1b]133;C\x07");
+    assert!(fixture.hover(1, 1).is_some());
+    assert!(fixture.click(1, 1, control).is_empty());
+    assert!(fixture.layer.visible());
+}
+
+#[test]
+fn menu_closes_when_its_link_is_gone() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, "a.txt\r\nother\r\n");
+    let open = |fixture: &mut Fixture| {
+        assert!(fixture.hover(1, 0).is_some());
+        fixture.click(1, 0, ModifiersState::empty());
+        assert!(fixture.layer.visible());
+    };
+    let update = |fixture: &mut Fixture| {
+        let frame = fixture.frame(None);
+        fixture.layer.update(&fixture.terminal, &frame);
+        fixture.layer.visible()
+    };
+
+    open(&mut fixture);
+    fixture.print("more output");
+    assert!(update(&mut fixture));
+    fixture.print("\x1b[2;1Hb");
+    assert!(!update(&mut fixture));
+
+    fixture.print("\x1b[2;1Ha");
+    open(&mut fixture);
+    fixture.print(&"\x1b[10;1H\n".repeat(3));
+    assert!(!update(&mut fixture));
+}
+
+#[test]
+fn tracking() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, "a.txt\r\n");
+    let state = |column, modifiers, mouse_mode| PointerState {
+        cell: Some(Point::new(1, Column(column))),
+        modifiers,
+        mouse_mode,
+        ..Default::default()
+    };
+    let none = ModifiersState::empty();
+    let shift = ModifiersState::SHIFT;
+
+    // Frames only when the pointer enters another cell outside of the link.
+    assert!(fixture.layer.on_pointer_change(&state(8, none, false)));
+    assert!(!fixture.layer.on_pointer_change(&state(8, shift, false)));
+    assert!(fixture.layer.on_pointer_change(&state(0, none, false)));
+    assert!(fixture.hover(1, 0).is_some());
+    assert!(!fixture.layer.on_pointer_change(&state(3, none, false)));
+    assert!(fixture.layer.on_pointer_change(&state(5, none, false)));
+    let dragging = PointerState { dragging: true, ..state(9, none, false) };
+    assert!(!fixture.layer.on_pointer_change(&dragging));
+
+    // With mouse reporting only while Shift is held.
+    fixture.print("\x1b[?1000h");
+    fixture.layer.on_pointer_change(&state(0, none, true));
+    assert_eq!(fixture.hover(1, 0), None);
+    assert!(!fixture.layer.on_pointer_change(&state(1, none, true)));
+    assert!(fixture.layer.on_pointer_change(&state(1, shift, true)));
+    assert!(fixture.hover(1, 0).is_some());
+    assert!(fixture.layer.on_pointer_change(&state(1, none, true)));
+    fixture.print("\x1b[?1000l");
+
+    // Not while text is selected.
+    fixture.layer.on_pointer_change(&state(0, none, false));
+    let mut selection =
+        Selection::new(SelectionType::Simple, Point::new(Line(1), Column(0)), Side::Left);
+    selection.update(Point::new(Line(1), Column(2)), Side::Right);
+    fixture.terminal.selection = Some(selection);
+    assert_eq!(fixture.hover(1, 0), None);
+    assert!(!fixture.layer.on_pointer_change(&state(2, none, false)));
+    fixture.terminal.selection = None;
+
+    // With the configured modifiers.
+    fixture.layer.config.mods.0 = ModifiersState::CONTROL;
+    assert_eq!(fixture.hover(1, 0), None);
+    fixture.layer.on_pointer_change(&state(0, ModifiersState::CONTROL, false));
+    assert!(fixture.hover(1, 0).is_some());
+    fixture.click(1, 0, ModifiersState::CONTROL);
+    assert!(fixture.layer.visible());
+
+    let mut config = UiConfig::default();
+    config.links.enabled = false;
+    fixture.layer.config_changed(&config);
+    assert!(!fixture.layer.visible() && fixture.layer.link().is_none());
+    assert_eq!(fixture.hover(1, 0), None);
+}
+
+#[test]
+fn configuration() {
+    let config: Links = toml::from_str("").unwrap();
+    assert_eq!(config, Links::default());
+    let config: Links =
+        toml::from_str("enabled = false\nmods = \"Control|Shift\"\neditor = \"hx\"").unwrap();
+    assert!(!config.enabled);
+    assert_eq!(config.mods.0, ModifiersState::CONTROL | ModifiersState::SHIFT);
+    assert_eq!(config.editor.as_deref(), Some("hx"));
+}

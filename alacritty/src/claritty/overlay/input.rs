@@ -11,8 +11,9 @@ use alacritty_terminal::index::Point;
 use alacritty_terminal::term::{ClipboardType, viewport_to_point};
 
 use crate::claritty::overlay::frame::cell_at_physical;
-use crate::claritty::overlay::{GridPress, Overlay, Runtime};
+use crate::claritty::overlay::{GridPress, Overlay, PointerState, Runtime};
 use crate::display::SizeInfo;
+use crate::event::ClickState;
 use crate::input::{ActionContext, Processor};
 
 /// Offer a window event to the overlay.
@@ -43,8 +44,13 @@ pub fn handle_window_event<T: EventListener, A: ActionContext<T>>(
 
     let consumed = route_event(processor, event);
 
-    if matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. }) {
-        update_hovered_cell(processor);
+    if matches!(
+        event,
+        WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::ModifiersChanged(_)
+    ) {
+        update_pointer_state(processor);
     }
 
     consumed
@@ -74,19 +80,28 @@ pub(super) fn replay_pointer<T: EventListener, A: ActionContext<T>>(
     processor.reset_mouse_cursor();
 }
 
-/// Redraw when the pointer moved to another cell and a layer cares.
-fn update_hovered_cell<T: EventListener, A: ActionContext<T>>(processor: &mut Processor<T, A>) {
+/// Tell layers about the pointer and redraw if one cares.
+fn update_pointer_state<T: EventListener, A: ActionContext<T>>(processor: &mut Processor<T, A>) {
     let size = processor.ctx.size_info();
-    let overlay = &mut processor.ctx.display().overlay;
+    let mouse_mode = processor.ctx.mouse_mode();
+    let dragging = terminal_button_down(processor);
+    let display = processor.ctx.display();
+    let cursor_hidden = !display.window.mouse_visible();
+    let overlay = &mut display.overlay;
+
     let cell = overlay.pointer_cell(&size);
-    if std::mem::replace(&mut overlay.hovered_cell, cell) == cell {
+    let modifiers = overlay.modifiers.state();
+    let state = PointerState { cell, modifiers, mouse_mode, dragging, cursor_hidden };
+    let old = std::mem::replace(&mut overlay.pointer_state, state);
+    if old == state {
         return;
     }
 
     // Tell every layer, even if one already wants a frame.
     let mut redraw = false;
     for layer in &mut overlay.layers {
-        redraw |= layer.pointer_moved(cell);
+        redraw |= old.cell != cell && layer.pointer_moved(cell);
+        redraw |= layer.on_pointer_change(&state);
     }
     if redraw {
         processor.ctx.mark_dirty();
@@ -330,7 +345,8 @@ fn is_activation(key: &Key) -> bool {
 
 /// Offer a mouse press on the terminal grid to the layers.
 ///
-/// Returns `true` if a layer consumed the press, or if this is the release of such a press.
+/// Returns `true` if a layer consumed the press, or if this is the release of such a press. The
+/// release of another press may complete a click, which is offered to the layers as well.
 fn grid_input<T: EventListener, A: ActionContext<T>>(
     processor: &mut Processor<T, A>,
     state: ElementState,
@@ -342,6 +358,9 @@ fn grid_input<T: EventListener, A: ActionContext<T>>(
         let grid_grab = &mut processor.ctx.display().overlay.grid_grab;
         let grabbed = *grid_grab & bit != 0;
         *grid_grab &= !bit;
+        if !grabbed && button == MouseButton::Left {
+            grid_click(processor);
+        }
         return grabbed;
     }
 
@@ -349,6 +368,45 @@ fn grid_input<T: EventListener, A: ActionContext<T>>(
         return false;
     }
 
+    let Some(press) = grid_press_at_pointer(processor, button) else { return false };
+    let overlay = &mut processor.ctx.display().overlay;
+    let was_visible = overlay.is_visible();
+    let consumed = overlay.grid_press(&press);
+    if consumed {
+        overlay.grid_grab |= bit;
+    }
+    if was_visible != overlay.is_visible() {
+        processor.ctx.mark_dirty();
+    }
+    consumed
+}
+
+/// Offer a click to the layers when the left button is released.
+///
+/// What counts as a click is up to the terminal, which handled the press and all motion since.
+fn grid_click<T: EventListener, A: ActionContext<T>>(processor: &mut Processor<T, A>) {
+    let mouse = processor.ctx.mouse();
+    let is_click = mouse.left_button_state == ElementState::Pressed
+        && mouse.click_state == ClickState::Click
+        && !mouse.block_hint_launcher;
+    // The terminal reports the release instead if Shift was let go.
+    let reported = processor.ctx.mouse_mode() && !processor.ctx.modifiers().state().shift_key();
+    if !is_click || reported {
+        return;
+    }
+
+    let Some(click) = grid_press_at_pointer(processor, MouseButton::Left) else { return };
+    if processor.ctx.display().overlay.grid_click(&click) {
+        processor.ctx.mouse_mut().block_hint_launcher = true;
+        processor.ctx.mark_dirty();
+    }
+}
+
+/// Describe a press at the pointer, `None` if it is not on a free cell of the grid.
+fn grid_press_at_pointer<T: EventListener, A: ActionContext<T>>(
+    processor: &mut Processor<T, A>,
+    button: MouseButton,
+) -> Option<GridPress> {
     let size = processor.ctx.size_info();
     let mouse_mode = processor.ctx.mouse_mode();
     let modifiers = processor.ctx.modifiers().state();
@@ -357,30 +415,23 @@ fn grid_input<T: EventListener, A: ActionContext<T>>(
     let scale_factor = display.window.scale_factor;
     let overlay = &mut display.overlay;
 
-    let Some(position) = overlay.pointer else { return false };
+    let position = overlay.pointer?;
     if overlay.pointer_grab != 0
         || (overlay.is_visible() && over_egui(overlay, position, scale_factor))
     {
-        return false;
+        return None;
     }
-    let Some(cell) = cell_at_physical(&size, position.x as f32, position.y as f32) else {
-        return false;
-    };
+    let cell = cell_at_physical(&size, position.x as f32, position.y as f32)?;
 
     let logical = position.to_logical::<f32>(scale_factor);
-    let press = GridPress {
+    Some(GridPress {
         button,
         modifiers,
         cell,
         point: viewport_to_point(display_offset, cell),
         position: egui::pos2(logical.x, logical.y),
         mouse_mode,
-    };
-    let consumed = overlay.grid_press(&press);
-    if consumed {
-        overlay.grid_grab |= bit;
-    }
-    consumed
+    })
 }
 
 fn cursor_moved<T: EventListener, A: ActionContext<T>>(

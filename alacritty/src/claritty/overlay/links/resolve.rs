@@ -1,0 +1,415 @@
+//! Checking which paths exist, away from the event loop.
+//!
+//! A file system can take forever to answer (NFS, automounts, FUSE), so it is only accessed from
+//! worker threads. There is one slot for the next lookup: a newer one replaces a waiting older
+//! one, whose answer nobody is interested in anymore. Workers start on demand, a few more when
+//! others are stuck, and end when they have been idle for a while.
+
+use std::collections::HashMap;
+use std::fs::{self, Metadata};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use log::warn;
+use parking_lot::{Condvar, Mutex};
+
+use crate::claritty::overlay::OverlayWaker;
+
+/// How long an answer is used before it is checked again.
+const LIFETIME: Duration = Duration::from_secs(3);
+
+/// Most answers kept.
+const MAX_ANSWERS: usize = 256;
+
+/// Most threads, stuck ones included.
+const MAX_WORKERS: usize = 4;
+
+/// Threads end after waiting this long for work.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Directory entries counted at most.
+const MAX_ENTRIES: usize = 1000;
+
+/// Paths of which the first existing one is wanted.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Query {
+    /// Directory relative paths start from, without one they are skipped.
+    pub base: Option<PathBuf>,
+    pub paths: Vec<String>,
+}
+
+/// An existing path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// Absolute path.
+    pub path: String,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Directory,
+    File {
+        size: u64,
+        /// Opening it could run it.
+        executable: bool,
+    },
+    /// Devices, sockets and pipes.
+    Special,
+}
+
+/// The first path of a query that exists, and its index.
+pub type Answer = Option<(usize, Target)>;
+
+/// Number of entries in a directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryCount {
+    pub count: usize,
+    /// There are more than were counted.
+    pub more: bool,
+}
+
+/// Hands lookups to worker threads and keeps their answers.
+#[derive(Default)]
+pub struct Resolver {
+    shared: Arc<Shared>,
+    waker: Option<OverlayWaker>,
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    work: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    answers: HashMap<Query, (Instant, Answer)>,
+    next_query: Option<Query>,
+    running: Vec<Query>,
+
+    /// Directory whose entries were counted last, or are about to be.
+    counted: Option<(PathBuf, Option<EntryCount>)>,
+    next_count: Option<PathBuf>,
+
+    workers: usize,
+    idle: usize,
+    closed: bool,
+}
+
+enum Job {
+    Find(Query),
+    Count(PathBuf),
+}
+
+impl Resolver {
+    pub fn attach(&mut self, waker: &OverlayWaker) {
+        self.waker = Some(waker.clone());
+    }
+
+    /// The answer to a query, `None` while it is not known.
+    ///
+    /// The overlay is woken up when it is. Old answers are returned while they are checked again.
+    pub fn find(&self, query: &Query) -> Option<Answer> {
+        let mut state = self.shared.state.lock();
+        let known = state.answers.get(query);
+        let fresh = known.is_some_and(|(since, _)| since.elapsed() < LIFETIME);
+        let answer = known.map(|(_, answer)| answer.clone());
+
+        if !fresh && !state.running.contains(query) && state.next_query.as_ref() != Some(query) {
+            state.next_query = Some(query.clone());
+            self.start_work(&mut state);
+        }
+        answer
+    }
+
+    /// Forget about a lookup that no worker started yet.
+    pub fn cancel(&self) {
+        self.shared.state.lock().next_query = None;
+    }
+
+    /// Start counting the entries of a directory.
+    pub fn count_entries(&self, directory: &Path) {
+        let mut state = self.shared.state.lock();
+        state.counted = Some((directory.into(), None));
+        state.next_count = Some(directory.into());
+        self.start_work(&mut state);
+    }
+
+    /// Number of entries, once counted.
+    pub fn entries(&self, directory: &Path) -> Option<EntryCount> {
+        let state = self.shared.state.lock();
+        state.counted.as_ref().filter(|(path, _)| path == directory)?.1
+    }
+
+    fn start_work(&self, state: &mut State) {
+        if state.idle > 0 || state.workers >= MAX_WORKERS {
+            self.shared.work.notify_one();
+            return;
+        }
+
+        let (shared, waker) = (self.shared.clone(), self.waker.clone());
+        let worker = thread::Builder::new().name("claritty links".into());
+        match worker.spawn(move || shared.work(waker)) {
+            Ok(_) => state.workers += 1,
+            Err(err) => warn!("Unable to start a thread to look up paths: {err}"),
+        }
+    }
+}
+
+impl Drop for Resolver {
+    fn drop(&mut self) {
+        self.shared.state.lock().closed = true;
+        self.shared.work.notify_all();
+    }
+}
+
+impl Shared {
+    fn work(&self, waker: Option<OverlayWaker>) {
+        let home = home::home_dir();
+        while let Some(job) = self.next_job() {
+            // Without holding the lock.
+            let changed = match job {
+                Job::Find(query) => {
+                    let answer = find(&query, home.as_deref());
+                    self.state.lock().store(query, answer)
+                },
+                Job::Count(directory) => {
+                    let count = count_entries(&directory);
+                    match &mut self.state.lock().counted {
+                        Some((path, counted)) if *path == directory => {
+                            *counted = count;
+                            true
+                        },
+                        _ => false,
+                    }
+                },
+            };
+            if changed && let Some(waker) = &waker {
+                waker.wake();
+            }
+        }
+    }
+
+    /// Wait for something to do, `None` when the thread should end.
+    fn next_job(&self) -> Option<Job> {
+        let mut state = self.state.lock();
+        let mut waited = false;
+        loop {
+            if !state.closed {
+                if let Some(query) = state.next_query.take() {
+                    state.running.push(query.clone());
+                    return Some(Job::Find(query));
+                }
+                if let Some(directory) = state.next_count.take() {
+                    return Some(Job::Count(directory));
+                }
+            }
+            if state.closed || waited {
+                state.workers -= 1;
+                return None;
+            }
+
+            state.idle += 1;
+            waited = self.work.wait_for(&mut state, IDLE_TIMEOUT).timed_out();
+            state.idle -= 1;
+        }
+    }
+}
+
+impl State {
+    /// Keep an answer, returns whether it is news.
+    fn store(&mut self, query: Query, answer: Answer) -> bool {
+        self.running.retain(|running| *running != query);
+
+        if self.answers.len() >= MAX_ANSWERS && !self.answers.contains_key(&query) {
+            let oldest = self.answers.iter().min_by_key(|(_, (since, _))| *since);
+            if let Some(oldest) = oldest.map(|(query, _)| query.clone()) {
+                self.answers.remove(&oldest);
+            }
+        }
+
+        let previous = self.answers.insert(query, (Instant::now(), answer.clone()));
+        previous.is_none_or(|(_, previous)| previous != answer)
+    }
+}
+
+/// Find the first path that exists.
+fn find(query: &Query, home: Option<&Path>) -> Answer {
+    query.paths.iter().enumerate().find_map(|(index, path)| {
+        let path = absolute(path, query.base.as_deref(), home)?;
+        let metadata = fs::metadata(&path).ok()?;
+        let path = simplify(path, &metadata).into_os_string().into_string().ok()?;
+        Some((index, Target { path, kind: Kind::new(&metadata) }))
+    })
+}
+
+/// Absolute path for one found in output.
+fn absolute(path: &str, base: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(rest) = path.strip_prefix("~/") {
+        return Some(home?.join(rest.trim_start_matches('/')));
+    }
+    let path = Path::new(path);
+    if path.is_absolute() {
+        return Some(path.into());
+    }
+    base.filter(|base| base.is_absolute()).map(|base| base.join(path))
+}
+
+/// Remove `.`, repeated slashes and, unless a symbolic link gives them another meaning, `..`.
+fn simplify(path: PathBuf, metadata: &Metadata) -> PathBuf {
+    // `components` takes care of everything else.
+    let plain: PathBuf = path.components().collect();
+    if !plain.components().any(|component| component == Component::ParentDir) {
+        return plain;
+    }
+
+    let mut simple = PathBuf::new();
+    for component in plain.components() {
+        match component {
+            Component::ParentDir => {
+                simple.pop();
+            },
+            component => simple.push(component),
+        }
+    }
+    let same = fs::metadata(&simple).is_ok_and(|other| same_file(metadata, &other));
+    if same { simple } else { plain }
+}
+
+#[cfg(unix)]
+fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &Metadata, _: &Metadata) -> bool {
+    // Windows resolves `..` like this itself.
+    true
+}
+
+impl Kind {
+    fn new(metadata: &Metadata) -> Self {
+        if metadata.is_dir() {
+            Self::Directory
+        } else if metadata.is_file() {
+            Self::File { size: metadata.len(), executable: is_executable(metadata) }
+        } else {
+            Self::Special
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(metadata: &Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &Metadata) -> bool {
+    false
+}
+
+fn count_entries(directory: &Path) -> Option<EntryCount> {
+    let count = fs::read_dir(directory).ok()?.take(MAX_ENTRIES + 1).count();
+    Some(EntryCount { count: count.min(MAX_ENTRIES), more: count > MAX_ENTRIES })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query(base: Option<&Path>, paths: &[&str]) -> Query {
+        Query { base: base.map(Into::into), paths: paths.iter().map(|p| p.to_string()).collect() }
+    }
+
+    fn tree() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src/bin")).unwrap();
+        fs::write(dir.path().join("src/a b.rs"), "12345").unwrap();
+        dir
+    }
+
+    #[test]
+    fn finds_first_existing() {
+        let dir = tree();
+        let base = Some(dir.path());
+        let root = dir.path().to_str().unwrap();
+        let find = |base, paths: &[&str]| find(&query(base, paths), base);
+
+        let (index, target) = find(base, &["gone", "./src//a b.rs", "src"]).unwrap();
+        assert_eq!((index, target.path), (1, format!("{root}/src/a b.rs")));
+        assert_eq!(target.kind, Kind::File { size: 5, executable: false });
+
+        let (_, target) = find(base, &["src/"]).unwrap();
+        assert_eq!((target.path, target.kind), (format!("{root}/src"), Kind::Directory));
+        assert_eq!(
+            find(base, &["src/bin/../a b.rs"]).unwrap().1.path,
+            format!("{root}/src/a b.rs")
+        );
+        assert_eq!(find(base, &["~/src"]).unwrap().1.path, format!("{root}/src"));
+
+        assert_eq!(find(base, &["src/a b.rs/", "nothing"]), None);
+        assert_eq!(find(None, &["src", "~/src"]), None);
+        assert_eq!(find(Some(Path::new("relative")), &["src"]), None);
+        assert!(find(None, &[root]).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_of_symlink_is_kept() {
+        let dir = tree();
+        std::os::unix::fs::symlink("src/bin", dir.path().join("link")).unwrap();
+        // This is src/a b.rs, not a file next to the link.
+        let (_, target) = find(&query(Some(dir.path()), &["link/../a b.rs"]), None).unwrap();
+        assert!(target.path.ends_with("link/../a b.rs"), "{}", target.path);
+    }
+
+    #[test]
+    fn counts_are_bounded() {
+        let dir = tree();
+        let count = |path: &Path| count_entries(path).map(|entries| (entries.count, entries.more));
+        assert_eq!(count(&dir.path().join("src")), Some((2, false)));
+        assert_eq!(count(&dir.path().join("gone")), None);
+        for i in 0..=MAX_ENTRIES {
+            fs::write(dir.path().join(format!("src/{i}")), "").unwrap();
+        }
+        assert_eq!(count(&dir.path().join("src")), Some((MAX_ENTRIES, true)));
+    }
+
+    #[test]
+    fn answers_arrive_from_worker() {
+        let dir = tree();
+        let resolver = Resolver::default();
+        let wait = |query: &Query| {
+            for _ in 0..500 {
+                if let Some(answer) = resolver.find(query) {
+                    return answer;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no answer");
+        };
+
+        assert_eq!(resolver.find(&query(Some(dir.path()), &["src"])), None);
+        assert!(wait(&query(Some(dir.path()), &["src"])).is_some());
+        assert!(wait(&query(Some(dir.path()), &["gone"])).is_none());
+        assert!(resolver.shared.state.lock().running.is_empty());
+        assert_eq!(resolver.shared.state.lock().workers, 1);
+    }
+
+    #[test]
+    fn answers_are_bounded_and_only_news_once() {
+        let mut state = State::default();
+        for i in 0..MAX_ANSWERS + 10 {
+            assert!(state.store(query(None, &[&i.to_string()]), None));
+        }
+        assert_eq!(state.answers.len(), MAX_ANSWERS);
+        assert!(!state.store(query(None, &["200"]), None));
+        assert!(!state.answers.contains_key(&query(None, &["0"])));
+    }
+}

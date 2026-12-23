@@ -18,8 +18,8 @@ use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::tty::{Options as PtyOptions, Shell};
 
+use crate::claritty::overlay::{BlocksConfig, Links};
 use crate::claritty::recorder::HistoryConfig;
-use crate::claritty::overlay::BlocksConfig;
 use crate::claritty::shell_integration::ShellIntegration;
 use crate::config::LOG_TARGET_CONFIG;
 use crate::config::bell::BellConfig;
@@ -97,6 +97,9 @@ pub struct UiConfig {
 
     /// Claritty command block decorations.
     pub blocks: BlocksConfig,
+
+    /// Clickable paths in the output of commands.
+    pub links: Links,
 
     /// Keyboard configuration.
     keyboard: Keyboard,

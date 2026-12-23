@@ -110,7 +110,14 @@
 //!   [`OverlayLayer::wants_pointer_moves`]: then there is one whenever the pointer enters another
 //!   cell, given in [`FrameInfo::pointer`].
 //! - **Clicking the terminal**: every layer, visible or not, is offered presses on grid cells
-//!   through [`OverlayLayer::on_grid_press`] before the terminal handles them.
+//!   through [`OverlayLayer::on_grid_press`] before the terminal handles them. A layer that wants
+//!   clicks without taking anything away from text selection uses [`OverlayLayer::on_grid_click`]
+//!   instead: the terminal gets the press as usual, and the click is offered when the button is
+//!   released without the pointer having moved. The conditions are those of Alacritty's own hints.
+//! - **Links**: text a layer returns from [`OverlayLayer::link`] is underlined by the terminal,
+//!   exactly like Alacritty's hints, and gets their mouse cursor. No layer has to be visible for
+//!   that. [`OverlayLayer::on_pointer_change`] tells a layer about everything links depend on and
+//!   lets it decide which changes need a frame.
 //! - **Keyboard**: goes to the layer that owns it (see below), otherwise to the terminal, Tab
 //!   included. Repeats and the release of a key always follow its press. If the press made its
 //!   layer close or give up the keyboard, they are dropped; holding Enter in a menu does not
@@ -157,6 +164,7 @@
 
 use std::any::Any;
 use std::num::NonZeroUsize;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 use std::{mem, thread};
@@ -192,6 +200,7 @@ mod frame;
 mod gl_state;
 mod history;
 mod input;
+mod links;
 mod theme;
 
 pub use blocks::{BlocksConfig, BlocksLayer, copy_last_output, jump_to_prompt};
@@ -199,9 +208,11 @@ pub use demo::DemoLayer;
 pub use frame::FrameInfo;
 pub use history::HistoryLayer;
 pub use input::handle_window_event;
+pub use links::Links;
 pub use theme::Theme;
 
 use gl_state::SavedGlState;
+use links::LinksLayer;
 
 /// Maximum number of separate damage rectangles per frame before they are merged into one.
 const MAX_DAMAGE_RECTS: usize = 16;
@@ -209,13 +220,18 @@ const MAX_DAMAGE_RECTS: usize = 16;
 /// Repaint delays above this are treated as "no repaint needed".
 const MAX_REPAINT_DELAY: Duration = Duration::from_secs(60 * 60);
 
+/// Cells of the viewport in reading order. Rows in between are covered entirely.
+pub type CellRange = RangeInclusive<Point<usize>>;
+
 /// Layers every window starts with.
 ///
 /// Feature layers register here, one line each.
 fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
-    let mut layers: Vec<Box<dyn OverlayLayer>> = Vec::new();
-    layers.push(Box::new(BlocksLayer::new(config)));
-    layers.push(Box::new(HistoryLayer::new(config)));
+    let mut layers: Vec<Box<dyn OverlayLayer>> = vec![
+        Box::new(BlocksLayer::new(config)),
+        Box::new(LinksLayer::new(config)),
+        Box::new(HistoryLayer::new(config)),
+    ];
     if config.debug.overlay_demo {
         layers.push(Box::new(DemoLayer::default()));
     }
@@ -281,6 +297,15 @@ pub trait OverlayLayer: Any {
         self.wants_pointer_moves()
     }
 
+    /// Something about the pointer changed: the cell it is on, modifiers, or whether the
+    /// application gets mouse events. Return `true` to draw a frame.
+    ///
+    /// Also called while the layer is hidden. This is the finer grained alternative to
+    /// [`Self::wants_pointer_moves`].
+    fn on_pointer_change(&mut self, _pointer: &PointerState) -> bool {
+        false
+    }
+
     /// A mouse button was pressed on a terminal cell, before the terminal handles it.
     ///
     /// Offered to every layer, hidden ones included, topmost first. Return `true` to consume the
@@ -290,6 +315,22 @@ pub trait OverlayLayer: Any {
         false
     }
 
+    /// The terminal was clicked with the left mouse button.
+    ///
+    /// Offered when the button is released, to all layers like [`Self::on_grid_press`], if the
+    /// pointer did not move since the press, the press did not clear a selection and was not part
+    /// of a double click, and the application did not get it. The terminal handled the press and
+    /// will handle the release. Return `true` to consume the click, so it does not trigger one of
+    /// Alacritty's hints as well.
+    fn on_grid_click(&mut self, _click: &GridPress, _actions: &mut Vec<OverlayAction>) -> bool {
+        false
+    }
+
+    /// Text to show as a link, asked after [`Self::prepare`]. The first layer with one wins.
+    fn link(&self) -> Option<&CellRange> {
+        None
+    }
+
     /// The configuration was reloaded.
     fn config_changed(&mut self, _config: &UiConfig) {}
 
@@ -297,7 +338,22 @@ pub trait OverlayLayer: Any {
     fn attach(&mut self, _waker: &OverlayWaker) {}
 }
 
-/// Mouse press on a cell of the terminal, see [`OverlayLayer::on_grid_press`].
+/// The pointer and what decides about its meaning, see [`OverlayLayer::on_pointer_change`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PointerState {
+    /// Viewport cell, `None` while the pointer is over the overlay or outside of the grid.
+    pub cell: Option<Point<usize>>,
+    pub modifiers: ModifiersState,
+    /// The application in the terminal asked for mouse events.
+    pub mouse_mode: bool,
+    /// A mouse button is held that was pressed in the terminal.
+    pub dragging: bool,
+    /// The mouse cursor was hidden by typing and is about to show again.
+    pub cursor_hidden: bool,
+}
+
+/// Mouse press or click on a cell of the terminal, see [`OverlayLayer::on_grid_press`] and
+/// [`OverlayLayer::on_grid_click`].
 #[derive(Debug, Clone, PartialEq)]
 #[allow(dead_code, reason = "API for feature layers, not all used by the demo")]
 pub struct GridPress {
@@ -407,8 +463,18 @@ pub struct Overlay {
     /// Mouse buttons whose press on the grid was consumed by a layer.
     grid_grab: u8,
 
-    /// Terminal cell under the pointer at the last pointer event.
-    hovered_cell: Option<Point<usize>>,
+    /// Pointer at the last pointer event.
+    pointer_state: PointerState,
+
+    /// One of Alacritty's own hints is highlighted under the pointer, set before
+    /// [`Self::prepare`].
+    pub terminal_hint: bool,
+
+    /// Text to show as a link in the frame being drawn.
+    link: Option<CellRange>,
+
+    /// The link changed, so the mouse cursor may have to.
+    link_changed: bool,
 
     /// Keys whose press the overlay got, so repeats and the release do not go to the terminal,
     /// with the layer owning the keyboard at that time.
@@ -459,7 +525,10 @@ impl Overlay {
             pointer_grab: 0,
             touch_grab: Vec::new(),
             grid_grab: 0,
-            hovered_cell: None,
+            pointer_state: PointerState::default(),
+            terminal_hint: false,
+            link: None,
+            link_changed: false,
             captured_keys: Vec::new(),
             stacking: Vec::new(),
             focus_owner: None,
@@ -524,20 +593,41 @@ impl Overlay {
 
     /// Offer a mouse press on the grid to all layers.
     fn grid_press(&mut self, press: &GridPress) -> bool {
+        let consumed = self.offer_top_down(|layer, actions| layer.on_grid_press(press, actions));
+        if consumed {
+            // egui does not see the press, which would have unfocused its widgets.
+            self.clear_focus();
+        }
+        consumed
+    }
+
+    /// Offer a click on the grid to all layers.
+    fn grid_click(&mut self, click: &GridPress) -> bool {
+        self.offer_top_down(|layer, actions| layer.on_grid_click(click, actions))
+    }
+
+    /// Offer something to all layers until one consumes it, visible ones first.
+    fn offer_top_down(
+        &mut self,
+        mut offer: impl FnMut(&mut dyn OverlayLayer, &mut Vec<OverlayAction>) -> bool,
+    ) -> bool {
         let visible = self.visible_top_down();
         let hidden = (0..self.layers.len()).rev().filter(|index| !visible.contains(index));
         for index in visible.iter().copied().chain(hidden) {
             let mut actions = Vec::new();
             let layer = self.layers[index].as_mut();
-            let consumed = layer.on_grid_press(press, &mut actions);
+            let consumed = offer(layer, &mut actions);
             finish_actions(layer, actions, &mut self.pending);
             if consumed {
-                // egui does not see the press, which would have unfocused its widgets.
-                self.clear_focus();
                 return true;
             }
         }
         false
+    }
+
+    /// Text to show as a link in the frame being drawn.
+    pub fn link(&self) -> Option<&CellRange> {
+        self.link.as_ref()
     }
 
     /// Take keyboard focus away from egui's widgets.
@@ -560,7 +650,7 @@ impl Overlay {
 
     /// Whether the event loop has work for [`process_pending`].
     pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty() || self.reset_mouse_cursor
+        !self.pending.is_empty() || self.reset_mouse_cursor || self.link_changed
     }
 
     /// Apply a new configuration.
@@ -641,8 +731,14 @@ impl Overlay {
                 .is_some_and(|(position, runtime)| runtime.is_over(position, scale_factor));
         frame.search_active = search_active;
         frame.pointer = self.pointer_cell(size).filter(|_| !covered);
+        frame.terminal_hint = self.terminal_hint;
         for layer in &mut self.layers {
             layer.prepare(terminal, &frame);
+        }
+        let link = self.layers.iter().find_map(|layer| layer.link());
+        if link != self.link.as_ref() {
+            self.link = link.cloned();
+            self.link_changed = true;
         }
         self.frame = Some(frame);
     }
@@ -944,8 +1040,12 @@ pub fn process_pending<T: EventListener, A: ActionContext<T>>(processor: &mut Pr
     let actions = mem::take(&mut overlay.pending);
     let reset_mouse_cursor = mem::take(&mut overlay.reset_mouse_cursor);
 
+    let link_changed = mem::take(&mut overlay.link_changed) && !overlay.pointer_over;
+
     if reset_mouse_cursor {
         input::replay_pointer(processor);
+    } else if link_changed {
+        processor.reset_mouse_cursor();
     }
 
     let ctx = &mut processor.ctx;
@@ -1169,6 +1269,7 @@ mod tests {
         request_focus: bool,
         close: bool,
         consumes_press: bool,
+        consumes_click: bool,
         order: Option<Order>,
         text: String,
         saw_enter: bool,
@@ -1214,6 +1315,11 @@ mod tests {
         fn on_grid_press(&mut self, _: &GridPress, _: &mut Vec<OverlayAction>) -> bool {
             self.log.lock().unwrap().push(self.name);
             self.consumes_press
+        }
+
+        fn on_grid_click(&mut self, _: &GridPress, _: &mut Vec<OverlayAction>) -> bool {
+            self.log.lock().unwrap().push(self.name);
+            self.consumes_click
         }
     }
 
@@ -1347,6 +1453,14 @@ mod tests {
         get(&mut overlay, 0).consumes_press = false;
         assert!(!overlay.grid_press(&press));
         assert_eq!(*log.lock().unwrap(), ["b", "a", "b", "a", "c"]);
+
+        // Clicks go the same way, but leave the focus alone.
+        log.lock().unwrap().clear();
+        overlay.focus_owner = Some(1);
+        get(&mut overlay, 2).consumes_click = true;
+        assert!(overlay.grid_click(&press));
+        assert_eq!(*log.lock().unwrap(), ["b", "a", "c"]);
+        assert_eq!(overlay.focus_owner, Some(1));
     }
 
     #[test]

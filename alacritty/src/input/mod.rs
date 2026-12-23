@@ -31,7 +31,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Point, Side};
 use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::search::Match;
-use alacritty_terminal::term::{ClipboardType, Term, TermMode};
+use alacritty_terminal::term::{ClipboardType, Term, TermMode, point_to_viewport};
 use alacritty_terminal::vi_mode::ViMotion;
 use alacritty_terminal::vte::ansi::{ClearMode, Handler};
 
@@ -1117,9 +1117,16 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         // Function to check if mouse is on top of a hint.
         let hint_highlighted = |hint: &HintMatch| hint.should_highlight(point, hyperlink.as_ref());
 
+        // Links of the overlay look like hints.
+        let on_link = point_to_viewport(display_offset, point).is_some_and(|point| {
+            self.ctx.display().overlay.link().is_some_and(|link| link.contains(&point))
+        });
+
         if let Some(mouse_state) = self.message_bar_cursor_state() {
             mouse_state
-        } else if self.ctx.display().highlighted_hint.as_ref().is_some_and(hint_highlighted) {
+        } else if on_link
+            || self.ctx.display().highlighted_hint.as_ref().is_some_and(hint_highlighted)
+        {
             CursorIcon::Pointer
         } else if !self.ctx.modifiers().state().shift_key() && self.ctx.mouse_mode() {
             CursorIcon::Default
