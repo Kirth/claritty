@@ -182,27 +182,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         // Don't suppress char if no bindings were triggered.
         let mut suppress_chars = None;
 
-        // We don't want the key without modifier, because it means something else most of
-        // the time. However what we want is to manually lowercase the character to account
-        // for both small and capital letters on regular characters at the same time.
-        let logical_key = if let Key::Character(ch) = key.logical_key.as_ref() {
-            // Match `Alt` bindings without `Alt` being applied, otherwise they use the
-            // composed chars, which are not intuitive to bind.
-            //
-            // On Windows, the `Ctrl + Alt` mangles `logical_key` to unidentified values, thus
-            // preventing them from being used in bindings
-            //
-            // For more see https://github.com/rust-windowing/winit/issues/2945.
-            if (cfg!(target_os = "macos") || (cfg!(windows) && mods.control_key()))
-                && mods.alt_key()
-            {
-                key.key_without_modifiers()
-            } else {
-                Key::Character(ch.to_lowercase().into())
-            }
-        } else {
-            key.logical_key.clone()
-        };
+        let logical_key = Self::binding_key(key, mods);
 
         // Get the action of a key binding.
         let mut binding_action = |binding: &KeyBinding| {
@@ -246,6 +226,48 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         }
 
         suppress_chars.unwrap_or(false)
+    }
+
+    /// The key as it is matched against key bindings.
+    fn binding_key(key: &KeyEvent, mods: ModifiersState) -> Key {
+        // We don't want the key without modifier, because it means something else most of
+        // the time. However what we want is to manually lowercase the character to account
+        // for both small and capital letters on regular characters at the same time.
+        if let Key::Character(ch) = key.logical_key.as_ref() {
+            // Match `Alt` bindings without `Alt` being applied, otherwise they use the
+            // composed chars, which are not intuitive to bind.
+            //
+            // On Windows, the `Ctrl + Alt` mangles `logical_key` to unidentified values, thus
+            // preventing them from being used in bindings
+            //
+            // For more see https://github.com/rust-windowing/winit/issues/2945.
+            if (cfg!(target_os = "macos") || (cfg!(windows) && mods.control_key()))
+                && mods.alt_key()
+            {
+                key.key_without_modifiers()
+            } else {
+                Key::Character(ch.to_lowercase().into())
+            }
+        } else {
+            key.logical_key.clone()
+        }
+    }
+
+    /// Whether a key press triggers a configured binding of `action`.
+    pub fn is_bound_to(&mut self, key: &KeyEvent, action: &Action) -> bool {
+        let mode = BindingMode::new(self.ctx.terminal().mode(), self.ctx.search_active());
+        let mods = self.ctx.modifiers().state();
+        let logical_key = Self::binding_key(key, mods);
+
+        self.ctx.config().key_bindings().iter().any(|binding| {
+            let key = match &binding.trigger {
+                BindingKey::Scancode(_) => BindingKey::Scancode(key.physical_key),
+                BindingKey::Keycode { .. } => {
+                    BindingKey::Keycode { key: logical_key.clone(), location: key.location.into() }
+                },
+            };
+            binding.action == *action && binding.is_triggered_by(mode, mods, &key)
+        })
     }
 
     /// Handle key release.

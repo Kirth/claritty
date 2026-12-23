@@ -404,6 +404,10 @@ configuration. See *alacritty*(5) for full configuration format documentation.
 :  _"Control|Shift"_
 :  _"~Search"_
 :  _"SearchBackward"_
+|  _"R"_
+:  _"Control|Shift"_
+:  _"~Vi|~Search"_
+:  _"ToggleHistorySearch"_
 |  _"C"_
 :  _"Control|Shift"_
 :  _"Vi|~Search"_
@@ -542,6 +546,10 @@ configuration. See *alacritty*(5) for full configuration format documentation.
 :  _"Command"_
 :[
 :  _"CreateNewTab"_
+|  _"R"_
+:  _"Command|Shift"_
+:  _"~Vi|~Search"_
+:  _"ToggleHistorySearch"_
 |  _"F"_
 :  _"Command|Control"_
 :[

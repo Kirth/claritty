@@ -144,6 +144,9 @@
 //! with a focused text field should return `true` at least until it requested focus. Input
 //! captured that early is replayed once the text field exists.
 //!
+//! Key bindings of the terminal do not run while a layer owns the keyboard, except the one that
+//! toggles it, see [`OverlayLayer::toggle_action`].
+//!
 //! # Look
 //!
 //! The egui style is derived from the terminal colors, see [`Theme`], which every layer also
@@ -174,8 +177,8 @@ use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 
-use crate::config::UiConfig;
 use crate::config::font::Font;
+use crate::config::{Action, UiConfig};
 use crate::display::SizeInfo;
 use crate::display::damage::DamageTracker;
 use crate::display::window::Window;
@@ -187,12 +190,14 @@ mod blocks;
 mod demo;
 mod frame;
 mod gl_state;
+mod history;
 mod input;
 mod theme;
 
 pub use blocks::{BlocksConfig, BlocksLayer, copy_last_output, jump_to_prompt};
 pub use demo::DemoLayer;
 pub use frame::FrameInfo;
+pub use history::HistoryLayer;
 pub use input::handle_window_event;
 pub use theme::Theme;
 
@@ -210,6 +215,7 @@ const MAX_REPAINT_DELAY: Duration = Duration::from_secs(60 * 60);
 fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
     let mut layers: Vec<Box<dyn OverlayLayer>> = Vec::new();
     layers.push(Box::new(BlocksLayer::new(config)));
+    layers.push(Box::new(HistoryLayer::new(config)));
     if config.debug.overlay_demo {
         layers.push(Box::new(DemoLayer::default()));
     }
@@ -250,6 +256,14 @@ pub trait OverlayLayer: Any {
     /// Whether this layer wants the keyboard while it is visible, even without a focused widget.
     fn captures_keyboard(&self) -> bool {
         false
+    }
+
+    /// The action whose key binding opens and closes this layer.
+    ///
+    /// Key bindings do not run while a layer owns the keyboard. This is the exception: pressing
+    /// a key bound to it calls [`Self::close`], and holding it down does not toggle repeatedly.
+    fn toggle_action(&self) -> Option<Action> {
+        None
     }
 
     /// Whether to draw a frame whenever the pointer moves to another terminal cell, so

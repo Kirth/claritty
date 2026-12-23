@@ -347,7 +347,7 @@ fn format_cwd(cwd: Option<&Path>, home: Option<&Path>) -> String {
     }
 }
 
-fn format_duration(duration: Duration) -> String {
+pub fn format_duration(duration: Duration) -> String {
     let millis = duration.as_millis();
     if millis < 1000 {
         format!("{millis}ms")
@@ -367,8 +367,9 @@ fn format_time(time: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
 }
 
+/// Year, month, day, hour and minute of a Unix time in the local time zone.
 #[cfg(unix)]
-fn local_time_parts(secs: i64) -> (i64, u32, u32, u32, u32) {
+pub fn local_time_parts(secs: i64) -> (i64, u32, u32, u32, u32) {
     let time = secs as libc::time_t;
     // SAFETY: `tm` is plain data and `localtime_r` only writes to it.
     let tm = unsafe {
@@ -388,7 +389,7 @@ fn local_time_parts(secs: i64) -> (i64, u32, u32, u32, u32) {
 }
 
 #[cfg(not(unix))]
-fn local_time_parts(secs: i64) -> (i64, u32, u32, u32, u32) {
+pub fn local_time_parts(secs: i64) -> (i64, u32, u32, u32, u32) {
     utc_time_parts(secs)
 }
 

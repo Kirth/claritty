@@ -232,6 +232,23 @@ fn keyboard<T: EventListener, A: ActionContext<T>>(
 
     let owner = overlay.keyboard_owner();
 
+    // The key which opened a layer closes it again.
+    let toggle = owner.and_then(|index| overlay.layers[index].toggle_action());
+    if let Some(action) = toggle
+        && processor.is_bound_to(key, &action)
+    {
+        if key.repeat {
+            return Route::Swallow;
+        }
+        let overlay = &mut processor.ctx.display().overlay;
+        if let Some(index) = owner {
+            overlay.layers[index].close();
+        }
+        overlay.capture_key(key, None);
+        return Route::Handled;
+    }
+    let overlay = &mut processor.ctx.display().overlay;
+
     // So does a repeat, unless whoever got the press is gone.
     if key.repeat {
         let captured = captured.map(|index| overlay.captured_keys[index].1);

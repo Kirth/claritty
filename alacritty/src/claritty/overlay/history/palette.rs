@@ -1,0 +1,843 @@
+//! State of the open palette, independent of threads and drawing.
+
+use std::mem;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime};
+
+use log::debug;
+
+use alacritty_terminal::term::{Term, TermMode};
+use claritty_core::BlockState;
+use claritty_store::{CommandSummary, REDACTED, local_hostname, same_host};
+
+use crate::claritty::overlay::OverlayAction;
+use crate::claritty::overlay::history::model::{self, Context, Filter, Filters};
+use crate::claritty::overlay::history::worker::{Request, Response, Unavailable};
+use crate::event::EventProxy;
+
+/// Results loaded at once.
+const PAGE: usize = 100;
+
+/// What the palette needs to know about the terminal.
+#[derive(Debug, Clone, Default)]
+pub struct TerminalContext {
+    directory: Option<PathBuf>,
+    host: Option<String>,
+
+    /// The shell waits for a command.
+    at_prompt: bool,
+
+    /// Line breaks can be pasted without running anything.
+    bracketed_paste: bool,
+}
+
+impl TerminalContext {
+    pub fn new(terminal: &Term<EventProxy>) -> Self {
+        let working_directory = terminal.working_directory();
+        let blocks = terminal.blocks();
+        let mode = terminal.mode();
+        // Without shell integration there are no blocks, and no way to tell.
+        let at_prompt = !mode.contains(TermMode::ALT_SCREEN)
+            && blocks.active().map_or(blocks.is_empty(), |block| block.state == BlockState::Prompt);
+        Self {
+            directory: working_directory.map(|wd| wd.path.clone()),
+            host: working_directory.and_then(|wd| wd.host.clone()).or_else(local_hostname),
+            at_prompt,
+            bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
+        }
+    }
+
+    fn is_local(&self) -> bool {
+        match (&self.host, local_hostname()) {
+            (Some(host), Some(local)) => same_host(host, &local),
+            (host, _) => host.is_none(),
+        }
+    }
+}
+
+/// Where to move the selection, or to scroll the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Motion {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Start,
+    End,
+}
+
+/// Things keys and clicks do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Move(Motion),
+    /// Put the command at the prompt.
+    Paste,
+    /// Put the command at the prompt and press Enter.
+    Rerun,
+    Copy,
+    CopyOutput,
+    /// Switch between the list and the full output.
+    ToggleOutput,
+    /// Ask before deleting, or delete when already asked.
+    Delete,
+    /// Do not delete after all.
+    Keep,
+    Cycle(Filter),
+    Close,
+}
+
+/// What the list shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Results {
+    /// Waiting for the first answer.
+    Loading,
+    /// Recording is turned off in the configuration.
+    Disabled,
+    Unavailable(Unavailable),
+    Ready,
+}
+
+/// Recorded output of the selected command, broken into rows.
+#[derive(Debug, Default)]
+pub struct Output {
+    pub id: i64,
+    pub text: String,
+    pub rows: Vec<Range<usize>>,
+    /// Width the rows were made for.
+    columns: usize,
+    pub error: Option<String>,
+}
+
+impl Output {
+    /// Break the text into rows of `columns` columns. Returns whether anything changed.
+    pub fn wrap(&mut self, columns: usize) -> bool {
+        let changed = self.columns != columns;
+        if changed {
+            self.columns = columns;
+            self.rows = model::wrap_rows(&self.text, columns);
+        }
+        changed
+    }
+}
+
+/// Position of a scroll area.
+#[derive(Debug, Default)]
+pub struct Scroll {
+    /// Offset in the last frame.
+    pub offset: f32,
+    /// Offset to jump to in the next one.
+    pub jump: Option<f32>,
+    /// Height of the visible part in the last frame.
+    pub height: f32,
+}
+
+/// Feedback on the last command, shown until the next one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub error: bool,
+}
+
+pub struct Palette {
+    path: PathBuf,
+    opened: Instant,
+    requests: Vec<Request>,
+
+    /// `None` until the first frame.
+    pub terminal: Option<TerminalContext>,
+    pub context: Context,
+
+    /// The text field, and what it was at the last search.
+    pub text: String,
+    searched_text: String,
+    pub filters: Filters,
+
+    /// Number of the latest search.
+    generation: u64,
+    /// When it was made, so all of its pages have the same time filter.
+    searched_at: SystemTime,
+    /// The first page is still to come.
+    searching: bool,
+    /// Another page is still to come.
+    paging: bool,
+    /// Rows received, including ones left out because they were already there.
+    fetched: usize,
+    exhausted: bool,
+    /// Keep the position in the list when the next results replace it.
+    keep_selection: bool,
+
+    pub results: Results,
+    pub rows: Vec<CommandSummary>,
+    pub selected: usize,
+    /// Commands in the database.
+    pub total: Option<u64>,
+
+    pub output: Option<Output>,
+    requested_output: Option<i64>,
+    /// Show the output in place of the list.
+    pub full_output: bool,
+
+    /// Paste as soon as the results are there.
+    paste_when_ready: bool,
+    /// Entry to delete once confirmed.
+    pub confirm_delete: Option<i64>,
+    pub notice: Option<Notice>,
+
+    pub list_scroll: Scroll,
+    pub output_scroll: Scroll,
+    /// Scroll the list to the selection in the next frame.
+    pub reveal_selection: bool,
+}
+
+impl Palette {
+    pub fn new(enabled: bool, path: PathBuf, generation: u64) -> Self {
+        Self {
+            path,
+            opened: Instant::now(),
+            requests: Vec::new(),
+            terminal: None,
+            context: Context::default(),
+            text: String::new(),
+            searched_text: String::new(),
+            filters: Filters::default(),
+            generation,
+            searched_at: SystemTime::now(),
+            searching: false,
+            paging: false,
+            fetched: 0,
+            exhausted: false,
+            keep_selection: false,
+            results: if enabled { Results::Loading } else { Results::Disabled },
+            rows: Vec::new(),
+            selected: 0,
+            total: None,
+            output: None,
+            requested_output: None,
+            full_output: false,
+            paste_when_ready: false,
+            confirm_delete: None,
+            notice: None,
+            list_scroll: Scroll::default(),
+            output_scroll: Scroll::default(),
+            reveal_selection: true,
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn path(&self) -> &PathBuf {
+        &self.path
+    }
+
+    /// Requests made since the last call.
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        mem::take(&mut self.requests)
+    }
+
+    /// Take over the state of the terminal, called for every frame.
+    ///
+    /// The filters stay with the directory the palette was opened in.
+    pub fn update_terminal(&mut self, terminal: TerminalContext) {
+        if self.terminal.is_none() {
+            self.context.directory = terminal.directory.clone();
+            self.context.host = terminal.host.clone();
+            self.terminal = Some(terminal);
+            self.open();
+        } else {
+            self.terminal = Some(terminal);
+        }
+    }
+
+    /// Recording was turned on or off, or uses another database now.
+    pub fn set_source(&mut self, enabled: bool, path: PathBuf) {
+        self.path = path;
+        self.rows.clear();
+        self.total = None;
+        self.output = None;
+        self.requested_output = None;
+        self.confirm_delete = None;
+        self.full_output = false;
+        self.results = if enabled { Results::Loading } else { Results::Disabled };
+        // Drop results from the old database that are still on their way.
+        self.generation += 1;
+        if self.terminal.is_some() {
+            self.open();
+        }
+    }
+
+    fn open(&mut self) {
+        if self.results == Results::Disabled {
+            return;
+        }
+        let local = self.terminal.as_ref().is_some_and(TerminalContext::is_local);
+        let directory = self.context.directory.clone().filter(|_| local);
+        self.requests.push(Request::Open { path: self.path.clone(), directory });
+        self.search(false);
+    }
+
+    /// Start a search for the current text and filters.
+    fn search(&mut self, typing: bool) {
+        if self.results == Results::Disabled {
+            return;
+        }
+        self.generation += 1;
+        self.searched_at = SystemTime::now();
+        self.searched_text.clone_from(&self.text);
+        self.searching = true;
+        self.paging = false;
+        self.confirm_delete = None;
+        // After deleting something the same part of the list is loaded again.
+        let limit = if self.keep_selection { self.rows.len().max(PAGE) } else { PAGE };
+        self.request_rows(0, limit, typing);
+    }
+
+    fn request_rows(&mut self, offset: usize, limit: usize, typing: bool) {
+        let query = self.filters.query(&self.text, &self.context, self.searched_at, offset, limit);
+        self.requests.push(Request::Search { generation: self.generation, query, typing });
+    }
+
+    /// Search again if the text field changed.
+    pub fn text_edited(&mut self) {
+        if self.text != self.searched_text {
+            self.notice = None;
+            self.full_output = false;
+            self.keep_selection = false;
+            self.search(true);
+        }
+    }
+
+    /// Load more results if the list is needed up to `row`.
+    pub fn load_up_to(&mut self, row: usize) {
+        if !self.searching && !self.paging && !self.exhausted && row + PAGE / 2 >= self.rows.len() {
+            self.paging = true;
+            self.request_rows(self.fetched, PAGE, false);
+        }
+    }
+
+    /// Load the output of the selected command, if that did not happen yet.
+    pub fn load_output(&mut self) {
+        let Some(id) = self.selected_row().map(|row| row.id) else { return };
+        if self.requested_output != Some(id) {
+            self.requested_output = Some(id);
+            self.requests.push(Request::Output { id });
+        }
+    }
+
+    /// Take an answer from the worker.
+    pub fn receive(&mut self, response: Response) {
+        match response {
+            Response::Context { path, branch, total } if path == self.path => {
+                self.context.branch = branch;
+                self.total = total;
+            },
+            Response::Rows { generation, query, result } if generation == self.generation => {
+                let limit = query.limit.unwrap_or(usize::MAX);
+                self.receive_rows(query.offset, limit, result);
+            },
+            Response::Output { id, output } if self.requested_output == Some(id) => {
+                let (text, error) = match output {
+                    Ok(text) => (text.unwrap_or_default(), None),
+                    Err(error) => (String::new(), Some(error)),
+                };
+                let text = model::printable_output(&text);
+                self.output = Some(Output { id, text, error, ..Output::default() });
+                // The end is usually what matters, see `Self::output_wrapped`.
+                self.output_scroll = Scroll::default();
+            },
+            Response::Deleted { id, result, total } => {
+                self.total = total.or(self.total);
+                match result {
+                    Ok(()) => {
+                        self.inform("Entry removed");
+                        if let Some(index) = self.rows.iter().position(|row| row.id == id) {
+                            self.rows.remove(index);
+                            if index < self.selected {
+                                self.selected -= 1;
+                            }
+                        }
+                        self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+                        self.keep_selection = true;
+                        self.search(false);
+                    },
+                    Err(error) => {
+                        let text = format!("Not removed: {error}");
+                        self.notice = Some(Notice { text, error: true });
+                    },
+                }
+            },
+            // Answers to something that no longer matters.
+            Response::Context { .. } | Response::Rows { .. } | Response::Output { .. } => (),
+        }
+    }
+
+    fn receive_rows(
+        &mut self,
+        offset: usize,
+        limit: usize,
+        result: Result<Vec<CommandSummary>, Unavailable>,
+    ) {
+        let rows = match result {
+            Ok(rows) => rows,
+            Err(reason) => {
+                self.searching = false;
+                self.paging = false;
+                self.paste_when_ready = false;
+                self.rows.clear();
+                self.results = Results::Unavailable(reason);
+                return;
+            },
+        };
+
+        if self.results == Results::Loading {
+            debug!("History palette: first results {:?} after opening", self.opened.elapsed());
+        }
+        self.results = Results::Ready;
+        self.exhausted = rows.len() < limit;
+        self.fetched = offset + rows.len();
+
+        if offset == 0 {
+            self.searching = false;
+            self.rows = rows;
+            if mem::take(&mut self.keep_selection) {
+                self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+            } else {
+                self.selected = 0;
+            }
+            self.reveal_selection = true;
+        } else {
+            self.paging = false;
+            // Commands recorded since the first page shift everything down.
+            let known: std::collections::HashSet<_> = self.rows.iter().map(|row| row.id).collect();
+            self.rows.extend(rows.into_iter().filter(|row| !known.contains(&row.id)));
+        }
+    }
+
+    pub fn selected_row(&self) -> Option<&CommandSummary> {
+        self.rows.get(self.selected)
+    }
+
+    /// Output of the selected command, once loaded.
+    pub fn selected_output(&mut self) -> Option<&mut Output> {
+        let id = self.selected_row()?.id;
+        self.output.as_mut().filter(|output| output.id == id)
+    }
+
+    pub fn select(&mut self, index: usize) {
+        self.confirm_delete = None;
+        self.selected = index.min(self.rows.len().saturating_sub(1));
+        self.reveal_selection = true;
+    }
+
+    /// Whether the selected command can be run right away.
+    ///
+    /// A command that would not arrive at the shell as it was recorded can only be pasted.
+    pub fn can_rerun(&self) -> bool {
+        let (Some(terminal), Some(row)) = (&self.terminal, self.selected_row()) else {
+            return false;
+        };
+        let command = row.command.trim_end_matches(['\n', '\r']);
+        let intact = terminal.bracketed_paste || !command.contains(['\n', '\r', '\t']);
+        terminal.at_prompt && intact && !command.contains(REDACTED)
+    }
+
+    /// Forget about deleting. Returns whether that was being asked.
+    pub fn cancel_delete(&mut self) -> bool {
+        self.confirm_delete.take().is_some()
+    }
+
+    fn inform(&mut self, text: &str) {
+        self.notice = Some(Notice { text: text.into(), error: false });
+    }
+
+    /// Carry out a command. `row_height` is the height of a row in the visible list or output.
+    pub fn execute(&mut self, command: Command, row_height: f32, actions: &mut Vec<OverlayAction>) {
+        self.notice = None;
+        // Enter confirms what is being asked.
+        let command = match command {
+            Command::Paste | Command::Rerun if self.confirm_delete.is_some() => Command::Delete,
+            command => command,
+        };
+        if command != Command::Delete {
+            self.confirm_delete = None;
+        }
+
+        match command {
+            Command::Move(motion) if self.full_output => self.scroll_output(motion, row_height),
+            Command::Move(motion) => self.move_selection(motion, row_height),
+            Command::Paste | Command::Rerun => {
+                if self.searching || self.text != self.searched_text {
+                    // The list does not match the text yet. Never run something unseen.
+                    self.paste_when_ready = true;
+                } else {
+                    self.accept(command == Command::Rerun && self.can_rerun(), actions);
+                }
+            },
+            Command::Copy => {
+                if let Some(row) = self.selected_row() {
+                    actions.push(OverlayAction::CopyToClipboard(row.command.clone()));
+                    self.inform("Command copied");
+                }
+            },
+            Command::CopyOutput => match self.selected_output() {
+                Some(output) if !output.text.is_empty() => {
+                    actions.push(OverlayAction::CopyToClipboard(output.text.clone()));
+                    self.inform("Output copied");
+                },
+                Some(_) => self.inform("No output to copy"),
+                None => (),
+            },
+            Command::ToggleOutput => {
+                self.full_output = !self.full_output && self.selected_row().is_some();
+                self.reveal_selection = true;
+            },
+            Command::Delete => {
+                let Some(id) = self.selected_row().map(|row| row.id) else { return };
+                if self.confirm_delete.take() == Some(id) {
+                    self.requests.push(Request::Delete { id });
+                } else {
+                    self.confirm_delete = Some(id);
+                }
+            },
+            Command::Keep => (),
+            Command::Close => actions.push(OverlayAction::Close),
+            Command::Cycle(filter) => {
+                if self.filters.cycle(filter, &self.context) {
+                    self.full_output = false;
+                    self.keep_selection = false;
+                    self.search(false);
+                }
+            },
+        }
+    }
+
+    /// Paste now if Enter was pressed before the results arrived.
+    pub fn finish_paste(&mut self, actions: &mut Vec<OverlayAction>) {
+        if self.paste_when_ready && !self.searching && self.text == self.searched_text {
+            self.paste_when_ready = false;
+            self.accept(false, actions);
+        }
+    }
+
+    fn accept(&mut self, run: bool, actions: &mut Vec<OverlayAction>) {
+        let Some(row) = self.selected_row() else { return };
+        actions.push(OverlayAction::Paste(row.command.clone()));
+        if run {
+            actions.push(OverlayAction::WriteToPty(b"\r".to_vec()));
+        }
+        actions.push(OverlayAction::Close);
+    }
+
+    fn move_selection(&mut self, motion: Motion, row_height: f32) {
+        let page = ((self.list_scroll.height / row_height) as usize).saturating_sub(1).max(1);
+        let index = match motion {
+            Motion::Up => self.selected.saturating_sub(1),
+            Motion::Down => self.selected + 1,
+            Motion::PageUp => self.selected.saturating_sub(page),
+            Motion::PageDown => self.selected + page,
+            Motion::Start => 0,
+            // The end of what is loaded. More follows from there.
+            Motion::End => usize::MAX,
+        };
+        self.select(index);
+    }
+
+    fn scroll_output(&mut self, motion: Motion, row_height: f32) {
+        let page = (self.output_scroll.height - row_height).max(row_height);
+        let offset = self.output_scroll.jump.unwrap_or(self.output_scroll.offset);
+        self.output_scroll.jump = Some(match motion {
+            Motion::Up => offset - row_height,
+            Motion::Down => offset + row_height,
+            Motion::PageUp => offset - page,
+            Motion::PageDown => offset + page,
+            Motion::Start => 0.,
+            Motion::End => f32::MAX,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use claritty_core::BlockId;
+    use claritty_store::{CwdFilter, ExitFilter, Query};
+
+    use super::*;
+
+    fn row(id: i64, command: &str) -> CommandSummary {
+        CommandSummary {
+            id,
+            session_id: "s".into(),
+            block: BlockId(id as u64),
+            command: command.into(),
+            cwd: Some("/work".into()),
+            host: None,
+            git_branch: None,
+            git_commit: None,
+            exit_code: Some(0),
+            started_at: SystemTime::now(),
+            duration: Duration::ZERO,
+            output_truncated_bytes: 0,
+            total_lines: 0,
+        }
+    }
+
+    fn rows(ids: Range<i64>) -> Vec<CommandSummary> {
+        ids.map(|id| row(id, &format!("command {id}"))).collect()
+    }
+
+    /// The last search that was requested.
+    fn last_search(palette: &mut Palette) -> (u64, Query) {
+        let requests = palette.take_requests();
+        let search = requests.into_iter().rev().find_map(|request| match request {
+            Request::Search { generation, query, .. } => Some((generation, query)),
+            _ => None,
+        });
+        search.expect("a search")
+    }
+
+    fn answer(palette: &mut Palette, rows: Vec<CommandSummary>) {
+        let (generation, query) = last_search(palette);
+        palette.receive(Response::Rows { generation, query, result: Ok(rows) });
+    }
+
+    fn open() -> Palette {
+        let mut palette = Palette::new(true, "/h.db".into(), 0);
+        palette.update_terminal(TerminalContext {
+            directory: Some("/work".into()),
+            host: Some("host".into()),
+            at_prompt: true,
+            bracketed_paste: true,
+        });
+        palette
+    }
+
+    fn execute(palette: &mut Palette, command: Command) -> Vec<OverlayAction> {
+        let mut actions = Vec::new();
+        palette.execute(command, 10., &mut actions);
+        actions
+    }
+
+    #[test]
+    fn opens_with_commands_of_the_directory() {
+        let mut palette = open();
+        let requests = palette.take_requests();
+        assert!(matches!(&requests[0], Request::Open { .. }));
+        match &requests[1] {
+            Request::Search { query, typing: false, .. } => {
+                assert_eq!(query.cwd, Some(CwdFilter::Prefix("/work".into())));
+                assert_eq!((query.offset, query.limit), (0, Some(PAGE)));
+            },
+            request => panic!("{request:?}"),
+        }
+    }
+
+    #[test]
+    fn stale_results_are_dropped() {
+        let mut palette = open();
+        let (first, query) = last_search(&mut palette);
+        palette.text = "new".into();
+        palette.text_edited();
+        let stale = Response::Rows { generation: first, query, result: Ok(rows(0..3)) };
+        palette.receive(stale);
+        assert_eq!(palette.results, Results::Loading);
+        assert!(palette.rows.is_empty());
+
+        answer(&mut palette, rows(5..6));
+        assert_eq!(palette.rows[0].id, 5);
+
+        // So is the output of a command that is no longer selected.
+        palette.load_output();
+        palette.receive(Response::Output { id: 4, output: Ok(Some("old".into())) });
+        assert!(palette.output.is_none());
+        palette.receive(Response::Output { id: 5, output: Ok(Some("new".into())) });
+        assert_eq!(palette.selected_output().unwrap().text, "new");
+    }
+
+    #[test]
+    fn unchanged_text_does_not_search() {
+        let mut palette = open();
+        palette.take_requests();
+        palette.text_edited();
+        assert!(palette.take_requests().is_empty());
+    }
+
+    #[test]
+    fn pages_follow_the_selection() {
+        let mut palette = open();
+        answer(&mut palette, rows(0..PAGE as i64));
+        palette.load_up_to(10);
+        assert!(palette.take_requests().is_empty());
+
+        palette.load_up_to(PAGE - 1);
+        palette.load_up_to(PAGE - 1);
+        let requests = palette.take_requests();
+        assert_eq!(requests.len(), 1);
+        let Request::Search { generation, query, .. } = requests[0].clone() else { panic!() };
+        assert_eq!(query.offset, PAGE);
+
+        // Two commands were recorded meanwhile: the page starts with two known ones.
+        let result = Ok(rows(98..110));
+        palette.receive(Response::Rows { generation, query, result });
+        assert_eq!(palette.rows.len(), 110);
+        assert!(palette.rows.windows(2).all(|pair| pair[1].id == pair[0].id + 1));
+
+        // That was the last page.
+        palette.load_up_to(109);
+        assert!(palette.take_requests().is_empty());
+    }
+
+    #[test]
+    fn enter_pastes_and_ctrl_enter_runs() {
+        let mut palette = open();
+        answer(&mut palette, vec![row(1, "ls -l"), row(2, "echo [REDACTED]")]);
+
+        let actions = execute(&mut palette, Command::Paste);
+        assert!(
+            matches!(&actions[..], [OverlayAction::Paste(text), OverlayAction::Close] if text == "ls -l")
+        );
+        let actions = execute(&mut palette, Command::Rerun);
+        assert!(matches!(
+            &actions[..],
+            [OverlayAction::Paste(_), OverlayAction::WriteToPty(bytes), OverlayAction::Close]
+                if bytes == b"\r"
+        ));
+
+        // The secret is gone, so this is not the command that ran.
+        palette.select(1);
+        let actions = execute(&mut palette, Command::Rerun);
+        assert!(matches!(&actions[..], [OverlayAction::Paste(_), OverlayAction::Close]));
+    }
+
+    #[test]
+    fn rerun_needs_a_prompt() {
+        let mut palette = open();
+        answer(&mut palette, vec![row(1, "ls\n"), row(2, "for x in a\ndo echo\ndone")]);
+        assert!(palette.can_rerun());
+        palette.select(1);
+        assert!(palette.can_rerun());
+
+        // Line breaks would be lost.
+        palette.terminal.as_mut().unwrap().bracketed_paste = false;
+        assert!(!palette.can_rerun());
+        palette.select(0);
+        assert!(palette.can_rerun());
+
+        palette.terminal.as_mut().unwrap().at_prompt = false;
+        assert!(!palette.can_rerun());
+        assert_eq!(execute(&mut palette, Command::Rerun).len(), 2);
+    }
+
+    #[test]
+    fn enter_waits_for_the_results() {
+        let mut palette = open();
+        answer(&mut palette, rows(0..2));
+        palette.text = "x".into();
+        assert!(execute(&mut palette, Command::Rerun).is_empty());
+        palette.text_edited();
+
+        let mut actions = Vec::new();
+        palette.finish_paste(&mut actions);
+        assert!(actions.is_empty());
+
+        answer(&mut palette, vec![row(7, "xyz")]);
+        palette.finish_paste(&mut actions);
+        // Pasted, not run: the user did not see it.
+        assert!(
+            matches!(&actions[..], [OverlayAction::Paste(text), OverlayAction::Close] if text == "xyz")
+        );
+    }
+
+    #[test]
+    fn deleting_needs_confirmation() {
+        let mut palette = open();
+        answer(&mut palette, rows(0..4));
+        palette.select(2);
+
+        execute(&mut palette, Command::Delete);
+        assert_eq!(palette.confirm_delete, Some(2));
+        assert!(palette.cancel_delete());
+        assert!(!palette.cancel_delete());
+        execute(&mut palette, Command::Delete);
+        execute(&mut palette, Command::Move(Motion::Down));
+        assert_eq!(palette.confirm_delete, None);
+        assert!(palette.take_requests().is_empty());
+
+        palette.select(2);
+        execute(&mut palette, Command::Delete);
+        // Enter confirms, it does not paste.
+        assert!(execute(&mut palette, Command::Paste).is_empty());
+        assert_eq!(palette.take_requests(), [Request::Delete { id: 2 }]);
+
+        palette.receive(Response::Deleted { id: 2, result: Ok(()), total: Some(3) });
+        answer(&mut palette, vec![row(0, "a"), row(1, "b"), row(3, "d")]);
+        assert_eq!(palette.selected_row().unwrap().id, 3);
+        assert_eq!(palette.total, Some(3));
+
+        let error = Err("database is locked".into());
+        palette.receive(Response::Deleted { id: 3, result: error, total: None });
+        assert!(palette.notice.as_ref().unwrap().error);
+        assert_eq!(palette.rows.len(), 3);
+        assert_eq!(palette.total, Some(3));
+    }
+
+    #[test]
+    fn filters_search_again() {
+        let mut palette = open();
+        answer(&mut palette, rows(0..3));
+        palette.select(2);
+        execute(&mut palette, Command::Cycle(Filter::Exit));
+        let (_, query) = last_search(&mut palette);
+        assert_eq!(query.exit, ExitFilter::Failed);
+
+        // The branch is not known, there is nothing to filter by.
+        execute(&mut palette, Command::Cycle(Filter::Branch));
+        assert!(palette.take_requests().is_empty());
+        let context = |branch: &str, path: &str| Response::Context {
+            path: path.into(),
+            branch: Some(branch.into()),
+            total: Some(3),
+        };
+        palette.receive(context("other", "/other.db"));
+        assert_eq!(palette.context.branch, None);
+        palette.receive(context("main", "/h.db"));
+        execute(&mut palette, Command::Cycle(Filter::Branch));
+        assert_eq!(last_search(&mut palette).1.branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn disabled_history_asks_for_nothing() {
+        let mut palette = Palette::new(false, "/h.db".into(), 0);
+        palette.update_terminal(TerminalContext::default());
+        palette.text = "x".into();
+        palette.text_edited();
+        execute(&mut palette, Command::Cycle(Filter::Exit));
+        execute(&mut palette, Command::Delete);
+        assert!(palette.take_requests().is_empty());
+
+        // Turned on while open.
+        palette.set_source(true, "/other.db".into());
+        let requests = palette.take_requests();
+        assert!(matches!(&requests[0], Request::Open { path, .. } if path == "/other.db"));
+        assert!(matches!(&requests[1], Request::Search { .. }));
+    }
+
+    #[test]
+    fn unavailable_database_recovers() {
+        let mut palette = open();
+        answer(&mut palette, rows(0..3));
+        execute(&mut palette, Command::Cycle(Filter::Exit));
+        let (generation, query) = last_search(&mut palette);
+        let result = Err(Unavailable::Missing);
+        palette.receive(Response::Rows { generation, query, result });
+        assert_eq!(palette.results, Results::Unavailable(Unavailable::Missing));
+        assert!(palette.selected_row().is_none());
+
+        execute(&mut palette, Command::Cycle(Filter::Exit));
+        answer(&mut palette, rows(0..3));
+        assert_eq!(palette.results, Results::Ready);
+    }
+}

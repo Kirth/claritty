@@ -33,6 +33,8 @@ pub struct Theme {
     pub ansi: [Color32; 16],
     /// Font matching the terminal font and size, in points.
     pub monospace: FontId,
+    /// Whether the cursor in text fields blinks, like the one of the terminal.
+    pub cursor_blinks: bool,
 }
 
 impl Default for Theme {
@@ -74,6 +76,7 @@ impl Theme {
             background: color(colors.primary.background),
             ansi,
             monospace: FontId::new(size, FontFamily::Monospace),
+            cursor_blinks: config.cursor.style().blinking,
         }
     }
 
@@ -130,6 +133,7 @@ impl Theme {
         visuals.selection.bg_fill = accent.gamma_multiply(0.45);
         visuals.selection.stroke = Stroke::new(1., fg);
         visuals.text_cursor.stroke = Stroke::new(2., fg);
+        visuals.text_cursor.blink = self.cursor_blinks;
 
         let widgets = &mut visuals.widgets;
         for (state, amount) in [

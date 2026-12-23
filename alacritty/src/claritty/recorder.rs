@@ -65,6 +65,11 @@ impl HistoryConfig {
         if self.enabled { self.max_output_bytes } else { 0 }
     }
 
+    /// Location of the database.
+    pub fn database_path(&self) -> PathBuf {
+        self.store_config().resolved_path()
+    }
+
     /// The settings of the store.
     fn store_config(&self) -> StoreConfig {
         let seconds_per_day = 24 * 60 * 60;

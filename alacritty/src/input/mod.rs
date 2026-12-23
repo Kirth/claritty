@@ -35,7 +35,7 @@ use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 use alacritty_terminal::vi_mode::ViMotion;
 use alacritty_terminal::vte::ansi::{ClearMode, Handler};
 
-use crate::claritty::overlay::{self, DemoLayer};
+use crate::claritty::overlay::{self, DemoLayer, HistoryLayer};
 use crate::clipboard::Clipboard;
 #[cfg(target_os = "macos")]
 use crate::config::window::Decorations;
@@ -412,6 +412,12 @@ impl<T: EventListener> Execute<T> for Action {
             Action::PreviousPrompt => overlay::jump_to_prompt(ctx, Direction::Left),
             Action::NextPrompt => overlay::jump_to_prompt(ctx, Direction::Right),
             Action::CopyLastCommandOutput => overlay::copy_last_output(ctx),
+            Action::ToggleHistorySearch => {
+                if let Some(history) = ctx.display().overlay.layer_mut::<HistoryLayer>() {
+                    history.toggle();
+                    ctx.mark_dirty();
+                }
+            },
             Action::ClearLogNotice => ctx.pop_message(),
             #[cfg(not(target_os = "macos"))]
             Action::CreateNewWindow => ctx.create_new_window(),

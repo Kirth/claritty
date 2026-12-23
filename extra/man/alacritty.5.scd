@@ -668,6 +668,34 @@ status, duration and output in a SQLite database, searchable with *alacritty
 history*. It needs the shell integration. Secrets are redacted before anything is
 written.
 
+The _ToggleHistorySearch_ action (_Control|Shift|R_ by default) opens a palette over
+the terminal which searches the history and previews the recorded output. It starts
+with the commands run in the current directory or below it.
+
+[[ *Key*
+:[ *Function*
+|  _Enter_
+:  Paste the command at the prompt without running it
+|  _Control|Enter_
+:  Paste the command and run it, if the shell is at its prompt
+|  _Tab_
+:  Switch between the list and the full output
+|  _Up_, _Down_, _PageUp_, _PageDown_, _Home_, _End_
+:  Move through the list or the full output
+|  _Control|C_, _Control|O_
+:  Copy the command, copy its output
+|  _Delete_
+:  Remove the command from the history, after asking
+|  _Alt|D_
+:  Search this directory or all of them
+|  _Alt|E_, _Alt|H_, _Alt|B_, _Alt|T_
+:  Filter by exit status, this host, the current git branch, time
+|  _Escape_
+:  Close the palette
+
+These keys are fixed. The text cursor of the palette blinks if *cursor.style* makes
+the one of the terminal blink.
+
 Changes to *enabled* and *max_output_bytes* apply immediately, also per window with
 *alacritty msg config*. The other options apply to all windows and take effect when
 the configuration file is reloaded or they are changed with
@@ -1004,6 +1032,8 @@ _https://docs.rs/winit/latest/winit/keyboard/enum.Key.html#variant.Dead_
 			Scroll the next shell prompt to the top of the window.
 		*CopyLastCommandOutput*
 			Copy the output of the last finished command to the clipboard.
+		*ToggleHistorySearch*
+			Open or close the history palette, see *HISTORY*.
 		*ToggleOverlayDemo*
 			Toggle the overlay demo, see _debug.overlay_demo_.
 
