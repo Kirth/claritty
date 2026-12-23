@@ -261,8 +261,12 @@ impl BlocksLayer {
             return false;
         }
 
+        // Another layer may have opened above the buttons.
         let on_buttons = |pos: Option<egui::Pos2>| {
-            pos.zip(self.buttons_rect).is_some_and(|(p, r)| r.contains(p))
+            pos.zip(self.buttons_rect).is_some_and(|(pos, rect)| {
+                rect.contains(pos)
+                    && ctx.layer_id_at(pos).is_none_or(|layer| layer.id == buttons_id())
+            })
         };
         let (hover, down, origin) = ctx.input(|input| {
             let pointer = &input.pointer;
@@ -403,11 +407,9 @@ impl BlocksLayer {
         );
         self.buttons_rect = Some(area);
 
-        egui::Area::new(Id::unique("claritty-blocks-buttons"))
-            .fixed_pos(area.min)
-            .constrain(false)
-            .fade_in(false)
-            .show(ctx, |ui| {
+        egui::Area::new(buttons_id()).fixed_pos(area.min).constrain(false).fade_in(false).show(
+            ctx,
+            |ui| {
                 ui.allocate_rect(area, Sense::empty());
                 let mut x = area.min.x;
                 for (button, mut chip) in buttons.into_iter().take(count) {
@@ -430,7 +432,8 @@ impl BlocksLayer {
                         ctx.request_repaint();
                     }
                 }
-            });
+            },
+        );
     }
 
     /// Scroll the terminal for wheel events on the buttons, which it does not get.
@@ -856,6 +859,10 @@ impl Chip {
 }
 
 /// Painter below all other egui areas, whose shapes do not take pointer input.
+fn buttons_id() -> Id {
+    Id::unique("claritty-blocks-buttons")
+}
+
 fn background_painter(ctx: &egui::Context) -> Painter {
     ctx.layer_painter(LayerId::new(Order::Background, Id::unique("claritty-blocks")))
 }

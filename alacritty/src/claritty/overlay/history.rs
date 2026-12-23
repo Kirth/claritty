@@ -13,7 +13,7 @@
 
 use std::path::PathBuf;
 
-use egui::{Id, LayerId, Order};
+use egui::{Id, Order, Sense};
 
 use alacritty_terminal::term::Term;
 
@@ -104,10 +104,19 @@ impl OverlayLayer for HistoryLayer {
     fn ui(&mut self, ctx: &egui::Context, frame: &FrameInfo, actions: &mut Vec<OverlayAction>) {
         let Some(palette) = &mut self.palette else { return };
 
-        // The background order takes no input, and stays below what other layers draw.
-        let dim = LayerId::new(Order::Background, Id::unique("history-dim"));
-        let color = frame.theme.background.gamma_multiply(DIM_OPACITY);
-        ctx.layer_painter(dim).rect_filled(frame.screen_rect(), 0., color);
+        // Covers the terminal and what other layers draw on it, and keeps the pointer from both.
+        // It moves above other areas of its order when it appears.
+        let screen = frame.screen_rect();
+        egui::Area::new(Id::unique("history-backdrop"))
+            .order(Order::Middle)
+            .fixed_pos(screen.min)
+            .constrain(false)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                ui.allocate_rect(screen, Sense::click_and_drag());
+                let color = frame.theme.background.gamma_multiply(DIM_OPACITY);
+                ui.painter().rect_filled(screen, 0., color);
+            });
 
         palette.ui(ctx, frame, actions);
         self.flush();

@@ -246,7 +246,7 @@ impl Palette {
                 );
             });
 
-        // Clicks on the grid outside of the panel arrive in `on_grid_press`, this is the padding.
+        // A click on the backdrop.
         let outside = ctx.input(|input| {
             input.pointer.any_pressed()
                 && input.pointer.interact_pos().is_some_and(|pos| !panel.contains(pos))
