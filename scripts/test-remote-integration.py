@@ -4,7 +4,10 @@
     CLARITTY_WRITE_INTEGRATION=target/integration cargo test -p alacritty write_integration -- --ignored
     scripts/test-remote-integration.py target/integration/claritty/shell-integration-*
 
-The directory can also be $CLARITTY_SHELL_INTEGRATION_DIR of a running Claritty. A bash on this machine
+    scripts/test-remote-files.sh
+
+The second one uses the same servers for the connection behind links to files, see `real_ssh` in
+alacritty/src/claritty/remote/tests/ssh.rs. The directory can also be $CLARITTY_SHELL_INTEGRATION_DIR of a running Claritty. A bash on this machine
 runs in a stand-in for the terminal, which answers the questions of the scripts. Images are kept for the
 next run, containers and the network are not. Needs docker, ssh, bash and Python 3.9.
 """
@@ -43,6 +46,31 @@ IMAGES = {
                 'CMD ["dropbear","-F","-E","-R"]',
 }
 NAME = 'claritty-ssh-test'
+# Only for files. With bash 3.2 as sh, and with a user who may only write to some of the files.
+FILES_IMAGES = {
+    'sh32': f'FROM {NAME}:bash32\nRUN ln -sf /usr/local/bin/bash /bin/sh',
+}
+ROUTES = '''
+ok ubash@debian10
+ok uzsh@debian10
+ok udash@debian10
+ok ufish@debian10
+ok utcsh@debian10
+ok ubash@centos7
+ok uzsh@alpine
+ok ubash@sh32
+ok ubash@dropbear
+ok ubash@alpine uzsh@debian10
+ok uzsh@debian10 ubash@centos7
+ok ubash@centos7 utcsh@debian10
+ok ufish@debian10 ubash@sh32
+ok ubash@debian10 uzsh@alpine ubash@centos7
+denied nobody@debian10
+denied ubash@alpine nobody@debian10
+gone ubash@no-such-host
+gone ubash@debian10 ubash@no-such-host
+router ubash@debian10
+'''
 OSC = re.compile(rb'\x1b\]([^\x07\x1b]*)(?:\x07|\x1b\\)')
 
 
@@ -187,7 +215,18 @@ def cases(terminal, state):
     check('bash 3.2: encoding', encoded == 'a%20%C3%A4%E2%9D%AF/', encoded)
 
 
+def files(binary, work, env):
+    """Everything there is to test is in the program."""
+    env = {**env, 'CLARITTY_TEST_ROUTES': ROUTES.strip(), 'TMPDIR': str(work)}
+    names = ['claritty::remote::tests::ssh::real_ssh', '--exact', '--ignored', '--nocapture']
+    check('files over ssh', subprocess.run([binary, *names], env=env).returncode == 0)
+
+
 def main():
+    is_files = sys.argv[1] == '--files'
+    if is_files:
+        del sys.argv[1]
+        IMAGES.update(FILES_IMAGES)
     source = pathlib.Path(sys.argv[1]).resolve()
     work = pathlib.Path(tempfile.mkdtemp(prefix='claritty-remote-'))
     keys = pathlib.Path(__file__).resolve().parent.parent / 'target' / NAME
@@ -210,7 +249,8 @@ def main():
             address = docker('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',
                              started[-1]).strip()
             config += f'Host {host}\n HostName {address}\n'
-        docker('cp', str(source / 'claritty.bash'), f'{NAME}-bash32:/tmp/claritty.bash')
+        if not is_files:
+            docker('cp', str(source / 'claritty.bash'), f'{NAME}-bash32:/tmp/claritty.bash')
         time.sleep(2)
 
         # Without a home of its own, ssh would read the configuration of the user.
@@ -225,6 +265,8 @@ def main():
                'SHELL': '/bin/sh', 'LANG': 'C.UTF-8', 'CLARITTY_SHELL_INTEGRATION_DIR': str(source),
                'CLARITTY_PROMPT': 'managed', 'CLARITTY_PROMPT_SYMBOL': '❯', 'CLARITTY_CONTEXT_ROWS': '1',
                'XDG_STATE_HOME': str(work / 'state')}
+        if is_files:
+            return files(source, work, env)
         terminal = Terminal(['bash', '--rcfile', str(work / 'rc'), '-i'], env)
         terminal.run('true')
         cases(terminal, work / 'state')
@@ -233,7 +275,7 @@ def main():
             docker('rm', '-f', *started)
         subprocess.run(['docker', 'network', 'rm', NAME], capture_output=True)
         shutil.rmtree(work)
-    sys.exit(f'{failures} failed' if failures else 0)
 
 
 main()
+sys.exit(f'{failures} failed' if failures else 0)
