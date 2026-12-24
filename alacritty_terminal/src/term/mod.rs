@@ -26,6 +26,7 @@ use crate::vte::ansi::{
     StandardCharset,
 };
 
+pub mod block_extents;
 pub mod blocks;
 mod capture;
 pub mod cell;
