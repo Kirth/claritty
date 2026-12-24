@@ -209,10 +209,10 @@ fn build_query(options: &HistoryOptions, now: SystemTime) -> io::Result<Query> {
 /// directory as the process's.
 fn current_directory() -> io::Result<PathBuf> {
     let physical = std::env::current_dir()?;
-    if let Some(pwd) = std::env::var_os("PWD").map(PathBuf::from).filter(|pwd| pwd.is_absolute()) {
-        if matches!((pwd.canonicalize(), physical.canonicalize()), (Ok(a), Ok(b)) if a == b) {
-            return Ok(pwd);
-        }
+    if let Some(pwd) = std::env::var_os("PWD").map(PathBuf::from).filter(|pwd| pwd.is_absolute())
+        && matches!((pwd.canonicalize(), physical.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    {
+        return Ok(pwd);
     }
     Ok(physical)
 }

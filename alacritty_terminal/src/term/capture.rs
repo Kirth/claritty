@@ -378,11 +378,11 @@ impl Capture {
             dropped += (head.len() - end - 1) as u64;
             head.truncate(end + 1);
         }
-        if !self.tail_at_line_start {
-            if let Some(start) = tail.find('\n').filter(|&start| start + 1 < tail.len()) {
-                dropped += start as u64 + 1;
-                tail.drain(..=start);
-            }
+        if !self.tail_at_line_start
+            && let Some(start) = tail.find('\n').filter(|&start| start + 1 < tail.len())
+        {
+            dropped += start as u64 + 1;
+            tail.drain(..=start);
         }
 
         let mut text = head;

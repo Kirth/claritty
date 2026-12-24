@@ -95,10 +95,11 @@ fn resolve_ref(dirs: &[PathBuf], reference: &str) -> Option<String> {
             if line.starts_with('#') || line.starts_with('^') {
                 continue;
             }
-            if let Some((hash, name)) = line.split_once(' ') {
-                if name.trim() == reference && is_hash(hash) {
-                    return Some(hash.to_owned());
-                }
+            if let Some((hash, name)) = line.split_once(' ')
+                && name.trim() == reference
+                && is_hash(hash)
+            {
+                return Some(hash.to_owned());
             }
         }
     }
