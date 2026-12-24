@@ -64,3 +64,53 @@ context_scenario() {
   shot scrolled-back                     # 08
   same 06-bottom 08-scrolled-back
 }
+
+# Everything at once, as it is without any configuration: managed prompt, context rows and status
+# bar. Also needs `status-bar-lib.sh`.
+context_status_scenario() {
+  context_files
+  bar_repository Computer/alacritty claritty
+  run 'cd ~/Computer/alacritty'
+  run 'echo x > a; echo x > b; echo x > new'
+  run 'clear'
+  run 'git status -s'
+  run 'sleep 1.2'
+  wait_for_input
+  sleep_ms 600
+  shot idle                              # 01
+
+  # Each of these is a badge in the bar and a chip on a row.
+  run 'export IN_NIX_SHELL=impure'
+  run 'export AWS_PROFILE=staging'
+  wait_for_input
+  sleep_ms 400
+  shot badges                            # 02
+  run 'export KUBECONFIG=~/prod.yaml'
+  wait_for_input
+  sleep_ms 400
+  shot production                        # 03
+  differ 02-badges 03-production
+
+  # A click on `Computer` in the bar.
+  PROMPTS_SEEN=$(prompt_count)
+  bar_click 60
+  ran "cd '$HOME_DIR/Computer'"
+  mouse_move_cell 90 15
+  sleep_ms 400
+  shot breadcrumb                        # 04
+  cwd_is "$HOME_DIR/Computer"
+
+  # The bar has a row of its own.
+  lines_are "$GRID_LINES"
+  run 'tput lines > "$HOME/lines"'
+  [ "$(cat "$HOME_DIR/lines")" = "$GRID_LINES" ] || fail "tput says $(cat "$HOME_DIR/lines") lines, not $GRID_LINES"
+
+  run 'cd ~/Computer/alacritty'
+  run 'unset IN_NIX_SHELL AWS_PROFILE KUBECONFIG'
+  run 'clear'
+  run 'git switch -q -c fix/damage'
+  run 'ls missing'
+  wait_for_input
+  sleep_ms 600
+  shot branch                            # 05
+}
