@@ -53,19 +53,23 @@ sleep_ms 1800
 shot bottom-again                      # 09
 same_part grid 01-bottom 09-bottom-again
 
-# The bar's own row is not a part of the map.
+# The bar's own row is not a part of the map: a click there is for the bar, whose last part opens
+# the history, and does not scroll.
 scroll 10
 shot before-bar                        # 10
 map_move "$(( BAR_TOP ? -CELL_H / 2 - 2 : $(map_height) + CELL_H / 2 ))"
 be_button_down 1
 be_button_up 1
-sleep_ms 300
+sleep_ms 500
+shot bar-clicked                       # 11
+differ 10-before-bar 11-bar-clicked
+key Escape
 mouse_move_cell 40 10
-shot after-bar                         # 11
-same_part grid 10-before-bar 11-after-bar
+shot after-bar                         # 12
+same_part grid 10-before-bar 12-after-bar
 
 # With the header of a block pinned at the top.
 run_in_term "seq 60"
 scroll 2
 map_move 60
-shot header                            # 12
+shot header                            # 13
