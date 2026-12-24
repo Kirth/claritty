@@ -50,7 +50,8 @@ use claritty_core::{BlockState, OSC_WORKING_DIRECTORY, parse_working_directory};
 use claritty_store::local_hostname;
 
 use crate::claritty::overlay::{
-    CellRange, FrameInfo, GridPress, OverlayAction, OverlayLayer, OverlayWaker, PointerState,
+    CellRange, ChipDirectory, FrameInfo, GridPress, OverlayAction, OverlayLayer, OverlayWaker,
+    PointerState,
 };
 use crate::config::UiConfig;
 use crate::event::EventProxy;
@@ -68,6 +69,7 @@ mod root;
 mod row;
 
 pub use config::{Links, MenuButton};
+pub(super) use menu::abbreviate_home;
 
 use card::Card;
 use command::Editor;
@@ -104,6 +106,8 @@ pub struct LinksLayer {
     hover: Option<Link>,
     /// As of the last frame it was not known yet whether there is one.
     unresolved: bool,
+    /// The pointer is on the name of a directory drawn by another layer, as of the last frame.
+    on_chip: bool,
     menu: Option<Menu>,
 
     /// When the pointer moved to where it is now, link or not. `None` once the user did
@@ -155,6 +159,7 @@ impl LinksLayer {
             prompt_empty: false,
             hover: None,
             unresolved: false,
+            on_chip: false,
             menu: None,
             arrived: None,
             looked_at: None,
@@ -173,7 +178,13 @@ impl LinksLayer {
 
     /// Find the link under the pointer. Bounded by the size of a few rows.
     fn find_link<T>(&mut self, terminal: &Term<T>, frame: &FrameInfo) -> Option<Link> {
-        let pointer = frame.pointer.filter(|_| self.is_tracking() && !frame.pointer_covered)?;
+        let pointer = frame.pointer.filter(|_| self.is_tracking())?;
+        if let Some(directory) = &frame.chip_directory {
+            return self.find_directory(terminal, frame, pointer.line, directory);
+        }
+        if frame.pointer_covered {
+            return None;
+        }
         let point = frame.viewport_to_grid(pointer);
         let row = Row::read(terminal, point);
         let index = row.index(point)?;
@@ -253,6 +264,36 @@ impl LinksLayer {
         })
     }
 
+    /// The link for the name of a directory drawn on top of the terminal.
+    fn find_directory<T>(
+        &mut self,
+        terminal: &Term<T>,
+        frame: &FrameInfo,
+        line: usize,
+        directory: &ChipDirectory,
+    ) -> Option<Link> {
+        let ChipDirectory { path, columns } = directory;
+        let paths = vec![(path.clone(), Expect::Existing, Anchor::Directory)];
+        let answer = self.resolver.find(&Query { base: None, paths });
+        self.unresolved = answer.is_none();
+        let (_, target) = answer??;
+
+        let cell = |column| Point::new(line, Column(column));
+        let visible = cell(columns.start)..=cell(columns.end - 1);
+        let cells =
+            frame.viewport_to_grid(*visible.start())..=frame.viewport_to_grid(*visible.end());
+        Some(Link {
+            target,
+            position: None,
+            status: None,
+            text: Row::read(terminal, *cells.start()).text_in(&cells),
+            cells,
+            visible,
+            display_offset: frame.display_offset,
+            columns: frame.columns,
+        })
+    }
+
     /// Look at the terminal before a frame is drawn.
     fn update<T>(&mut self, terminal: &Term<T>, frame: &FrameInfo) {
         let resizing =
@@ -274,6 +315,7 @@ impl LinksLayer {
         }
 
         self.unresolved = false;
+        self.on_chip = frame.chip_directory.is_some();
         let link = self.find_link(terminal, frame);
         let looked_at = frame.pointer.map(|pointer| (pointer, frame.display_offset));
         let previous = std::mem::replace(&mut self.looked_at, looked_at);
@@ -345,6 +387,7 @@ impl LinksLayer {
     fn hide(&mut self) {
         self.hover = None;
         self.unresolved = false;
+        self.on_chip = false;
         self.menu = None;
         self.dismiss_card();
     }
@@ -377,10 +420,15 @@ impl LinksLayer {
         }
     }
 
+    /// Whether something other than a link is drawn on top of a cell.
+    fn is_covered(&self, press: &GridPress) -> bool {
+        press.covered && !self.on_chip
+    }
+
     /// The link a mouse press or click is on, if it is not for the application in the terminal.
     fn link_at(&self, press: &GridPress) -> Option<Link> {
         let reported = press.mouse_mode && !press.modifiers.shift_key();
-        let link = self.hover.as_ref().filter(|_| !reported && !press.covered)?;
+        let link = self.hover.as_ref().filter(|_| !reported && !self.is_covered(press))?;
         link.visible.contains(&press.cell).then(|| link.clone())
     }
 
@@ -502,7 +550,7 @@ impl OverlayLayer for LinksLayer {
         let reported = press.mouse_mode && !press.modifiers.shift_key();
         if !wanted
             || reported
-            || press.covered
+            || self.is_covered(press)
             || self.config.menu_button != MenuButton::Right
             || !self.is_tracking()
         {

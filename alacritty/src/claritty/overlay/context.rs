@@ -1,0 +1,480 @@
+//! Context rows: where the commands below run, whenever that changed.
+//!
+//! The shell integration leaves an empty row above the prompt if the directory, the git branch, the
+//! host or something in the environment differs from the last prompt. This layer shows chips on it:
+//! the host if it is another one, the directory, the branch, and [badges] for the environment,
+//! followed by what changed.
+//!
+//! The shell decides whether there is a row. What is on it is what the terminal knows about the
+//! block below, so the two cannot get out of step: a row that is not empty or not marked gets no
+//! chips.
+//!
+//! Like the decorations of [blocks](super::blocks), chips are painted in egui's background order.
+//! The one for the directory is a [link](super::links): this layer only says where it is, with
+//! [`OverlayLayer::directory_at`].
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use egui::{Color32, Id, LayerId, Order, Painter, Rect, pos2, vec2};
+
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::blocks::{Block, ContextChange};
+use alacritty_terminal::term::{Term, TermMode};
+use claritty_core::{BlockId, EnvironmentKey, RowKind, ShellEnvironment};
+use claritty_store::local_hostname;
+
+use crate::claritty::overlay::blocks::{CHIP_GAP, Look, text_end};
+use crate::claritty::overlay::history::elide_start;
+use crate::claritty::overlay::links::{abbreviate_home, is_local};
+use crate::claritty::overlay::{
+    ChipDirectory, FrameInfo, GridPress, OverlayAction, OverlayLayer, Theme,
+};
+use crate::config::UiConfig;
+use crate::event::EventProxy;
+
+/// Characters of the directory that are always shown.
+const MIN_DIRECTORY_CHARS: usize = 12;
+
+/// Longest text of the other chips, in characters.
+const MAX_CHIP_CHARS: usize = 40;
+
+/// Words in the name of a Kubernetes context which call for attention.
+const PRODUCTION_WORDS: [&str; 4] = ["prod", "production", "prd", "live"];
+
+/// Names of Nix shells that do not say anything.
+const GENERIC_NIX_NAMES: [&str; 4] = ["nix-shell", "nix-shell-env", "shell", "interactive"];
+
+/// Something active in the environment of a shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Badge {
+    pub key: EnvironmentKey,
+    pub text: String,
+    /// Commands may do some damage there.
+    pub warn: bool,
+}
+
+/// What is active in an environment, most important first.
+pub fn badges(environment: &ShellEnvironment) -> Vec<Badge> {
+    use EnvironmentKey as Key;
+
+    let get = |key| environment.get(key);
+    let mut badges = Vec::new();
+    let mut push = |key, text: String, warn| badges.push(Badge { key, text, warn });
+
+    if get(Key::NixShell).is_some() {
+        let name = get(Key::NixName).map(|name| name.strip_suffix("-env").unwrap_or(name));
+        let text = match name.filter(|name| !GENERIC_NIX_NAMES.contains(name)) {
+            Some(name) => format!("nix {name}"),
+            None => "nix dev shell".into(),
+        };
+        push(Key::NixShell, text, false);
+    } else if get(Key::Direnv).is_some() {
+        push(Key::Direnv, "direnv".into(), false);
+    }
+    if let Some(context) = get(Key::KubeContext) {
+        let text = match get(Key::KubeNamespace) {
+            Some(namespace) => format!("k8s {context}/{namespace}"),
+            None => format!("k8s {context}"),
+        };
+        push(Key::KubeContext, text, is_production(context));
+    }
+    for (key, label) in [
+        (Key::AwsProfile, "aws"),
+        (Key::AwsVault, "aws-vault"),
+        (Key::OpenStackCloud, "openstack"),
+        (Key::GoogleCloud, "gcp"),
+        (Key::AzureSubscription, "azure"),
+        (Key::VirtualEnv, "venv"),
+        (Key::CondaEnv, "conda"),
+    ] {
+        // aws-vault sets the profile as well in some versions.
+        let known = key == Key::AwsVault && get(Key::AwsVault) == get(Key::AwsProfile);
+        if let Some(value) = get(key).filter(|_| !known) {
+            push(key, format!("{label} {value}"), false);
+        }
+    }
+    badges
+}
+
+fn is_production(name: &str) -> bool {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| PRODUCTION_WORDS.iter().any(|other| word.eq_ignore_ascii_case(other)))
+}
+
+/// What a change is called.
+fn reason(change: ContextChange) -> &'static str {
+    use EnvironmentKey as Key;
+
+    match change {
+        ContextChange::Host => "host changed",
+        ContextChange::Directory => "directory changed",
+        ContextChange::Branch => "branch changed",
+        ContextChange::Environment(key) => match key {
+            Key::NixShell | Key::NixName => "nix shell changed",
+            Key::Direnv => "direnv changed",
+            Key::KubeContext | Key::Kubeconfig => "kubernetes context changed",
+            Key::KubeNamespace => "kubernetes namespace changed",
+            Key::AwsProfile | Key::AwsVault => "aws profile changed",
+            Key::OpenStackCloud => "openstack cloud changed",
+            Key::GoogleCloud => "google cloud project changed",
+            Key::AzureSubscription => "azure subscription changed",
+            Key::VirtualEnv | Key::CondaEnv => "python environment changed",
+        },
+    }
+}
+
+/// A context row in the viewport.
+#[derive(Debug, Clone, PartialEq)]
+struct ContextRow {
+    id: BlockId,
+    /// Viewport line.
+    line: usize,
+    /// Where the block runs, if not on this machine.
+    host: Option<String>,
+    directory: Option<String>,
+    environment: Arc<ShellEnvironment>,
+    change: Option<ContextChange>,
+}
+
+#[derive(Debug, Default)]
+pub struct ContextLayer {
+    enabled: bool,
+    local_host: Option<String>,
+    home: Option<String>,
+
+    rows: Vec<ContextRow>,
+
+    /// Where the chips with directories were drawn in the last frame, from left to right.
+    directories: Vec<(BlockId, egui::Rangef)>,
+}
+
+impl ContextLayer {
+    pub fn new(config: &UiConfig) -> Self {
+        Self {
+            enabled: config.blocks.enabled,
+            local_host: local_hostname(),
+            home: home::home_dir().and_then(|home| home.into_os_string().into_string().ok()),
+            ..Self::default()
+        }
+    }
+
+    /// Copy what is in the viewport out of the terminal.
+    fn update<T>(&mut self, term: &Term<T>) {
+        self.rows.clear();
+        let mode = *term.mode();
+        if !self.enabled || mode.contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+
+        let top = Line(-(term.grid().display_offset() as i32));
+        let bottom = top + term.screen_lines() - 1;
+        for (line, mark) in term.row_marks(top, bottom) {
+            // Something may have been printed there since.
+            if mark.kind != RowKind::Context || text_end(&term.grid()[line]) > 0 {
+                continue;
+            }
+            // The cursor of the vi mode would be hidden.
+            if mode.contains(TermMode::VI) && term.vi_mode_cursor.point.line == line {
+                continue;
+            }
+            let Some(block) = term.block(mark.block) else { continue };
+            self.rows.push(self.row(block, (line - top).0 as usize));
+        }
+    }
+
+    fn row(&self, block: &Block, line: usize) -> ContextRow {
+        let host = block.host.as_deref();
+        let host = host.filter(|_| !is_local(host, self.local_host.as_deref()));
+        ContextRow {
+            id: block.id,
+            line,
+            host: host.map(Into::into),
+            directory: block.cwd.as_ref().and_then(|cwd| Some(cwd.to_str()?.to_owned())),
+            environment: block.environment.clone(),
+            change: block.context_change,
+        }
+    }
+
+    /// Draw a row, and return where the directory is.
+    fn draw(
+        &self,
+        painter: &Painter,
+        look: &Look,
+        frame: &FrameInfo,
+        row: &ContextRow,
+    ) -> Option<egui::Rangef> {
+        let mut space = frame.span_rect(row.line, 0, frame.columns);
+        space.min.x = space.min.x.max(look.stripe.max.x + 2.);
+        space.max.x = space.max.x.min(look.right);
+
+        // The home directory of another host is not known.
+        let home = self.home.as_deref().filter(|_| row.host.is_none());
+        let directory = row.directory.as_deref().map(|directory| abbreviate_home(directory, home));
+        let chip = |label: &Label, text: &str| look.chip(painter, text, label.color, label.border);
+
+        // The directory gets the space the others leave.
+        let labels = labels(row, look, &frame.theme);
+        let mut chips: Vec<_> = labels.iter().map(|label| chip(label, &label.text)).collect();
+        let index = usize::from(row.host.is_some());
+        if let Some(directory) = directory {
+            let others: f32 = chips.iter().map(|chip| chip.width() + CHIP_GAP).sum();
+            let label = Label { text: directory, color: look.dim, border: look.border };
+            let mut directory = chip(&label, &label.text);
+            let chars = label.text.chars().count();
+            let padding = 2. * look.chip_padding;
+            let char_width = (directory.width() - padding) / chars.max(1) as f32;
+            let available = ((space.width() - others - padding) / char_width).floor().max(0.);
+            let max = (available as usize).max(MIN_DIRECTORY_CHARS);
+            if max < chars {
+                directory = chip(&label, &elide_start(&label.text, max));
+            }
+            chips.insert(index, directory);
+        }
+
+        let mut x = space.min.x;
+        let mut found = None;
+        for (i, chip) in chips.iter().enumerate() {
+            if x + chip.width() > space.max.x {
+                return found;
+            }
+            let min = pos2(x, space.center().y - look.chip_height / 2.);
+            let rect = Rect::from_min_size(min, vec2(chip.width(), look.chip_height));
+            chip.draw(painter, look, rect);
+            if i == index && row.directory.is_some() {
+                found = Some(rect.x_range());
+            }
+            x = rect.max.x + CHIP_GAP;
+        }
+
+        if let Some(change) = row.change {
+            let text = reason(change).to_owned();
+            let galley = painter.layout_no_wrap(text, look.font.clone(), look.dim);
+            if x + CHIP_GAP + galley.size().x <= space.max.x {
+                let y = space.center().y - galley.size().y / 2.;
+                painter.galley(pos2(x + CHIP_GAP, y), galley, look.dim);
+            }
+        }
+        found
+    }
+
+    /// The row with a cell, and the columns of the directory on it.
+    fn directory_columns(
+        &self,
+        cell: Point<usize>,
+        frame: &FrameInfo,
+    ) -> Option<(&ContextRow, Range<usize>)> {
+        let row = self.rows.iter().find(|row| row.line == cell.line)?;
+        let (_, range) = self.directories.iter().find(|(id, _)| *id == row.id)?;
+        let inside = |column: &usize| {
+            let center = frame.cell_rect(Point::new(cell.line, Column(*column))).center();
+            range.contains(center.x)
+        };
+        let start = (0..frame.columns).find(inside)?;
+        let end = (start..frame.columns).take_while(inside).last()? + 1;
+        (start..end).contains(&cell.column.0).then_some((row, start..end))
+    }
+}
+
+/// The text and colors of a chip.
+struct Label {
+    text: String,
+    color: Color32,
+    border: Color32,
+}
+
+/// Everything there is to show but the directory, which goes behind the host.
+fn labels(row: &ContextRow, look: &Look, theme: &Theme) -> Vec<Label> {
+    let label = |text: &str, color, border| {
+        let mut text: String = text.chars().take(MAX_CHIP_CHARS + 1).collect();
+        if text.chars().count() > MAX_CHIP_CHARS {
+            text = text.chars().take(MAX_CHIP_CHARS - 1).chain(['…']).collect();
+        }
+        Label { text, color, border }
+    };
+    let mut labels = Vec::new();
+    if let Some(host) = &row.host {
+        labels.push(label(host, look.text, theme.yellow()));
+    }
+    if let Some(branch) = &row.environment.branch {
+        labels.push(label(branch, look.running, look.running_border));
+    }
+    for badge in badges(&row.environment) {
+        let (color, border) =
+            if badge.warn { (theme.yellow(), theme.yellow()) } else { (look.dim, look.border) };
+        labels.push(label(&badge.text, color, border));
+    }
+    labels
+}
+
+impl OverlayLayer for ContextLayer {
+    fn prepare(&mut self, terminal: &Term<EventProxy>, _frame: &FrameInfo) {
+        self.update(terminal);
+    }
+
+    fn visible(&self) -> bool {
+        !self.rows.is_empty()
+    }
+
+    fn ui(&mut self, ctx: &egui::Context, frame: &FrameInfo, _actions: &mut Vec<OverlayAction>) {
+        let look = Look::new(frame);
+        let layer = LayerId::new(Order::Background, Id::unique("claritty-context"));
+        let painter = ctx.layer_painter(layer);
+        let directories = self
+            .rows
+            .iter()
+            .filter_map(|row| Some((row.id, self.draw(&painter, &look, frame, row)?)))
+            .collect();
+        self.directories = directories;
+    }
+
+    fn covers(&self, cell: Point<usize>) -> bool {
+        self.rows.iter().any(|row| row.line == cell.line)
+    }
+
+    fn directory_at(&self, cell: Point<usize>, frame: &FrameInfo) -> Option<ChipDirectory> {
+        let (row, columns) = self.directory_columns(cell, frame)?;
+        let path = row.directory.clone().filter(|_| row.host.is_none())?;
+        Some(ChipDirectory { path, columns })
+    }
+
+    fn on_grid_click(&mut self, _click: &GridPress, _actions: &mut Vec<OverlayAction>) -> bool {
+        // There is no text on these rows, so nothing would happen anyway. The links want it.
+        false
+    }
+
+    fn config_changed(&mut self, config: &UiConfig) {
+        self.enabled = config.blocks.enabled;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::term::Config;
+    use alacritty_terminal::term::test::TermSize;
+    use alacritty_terminal::vte::ansi::Processor;
+
+    use crate::display::SizeInfo;
+
+    const ROW: &str = "\x1b]133;P;k=c\x07\r\n\x1b]133;A\x07$ \x1b]133;B\x07";
+
+    fn terminal(lines: usize, input: &str) -> Term<VoidListener> {
+        let mut term = Term::new(Config::default(), &TermSize::new(40, lines), VoidListener);
+        Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new()
+            .advance(&mut term, input.as_bytes());
+        term
+    }
+
+    fn layer(term: &Term<VoidListener>) -> ContextLayer {
+        let mut layer = ContextLayer {
+            enabled: true,
+            local_host: Some("here".into()),
+            home: Some("/home/me".into()),
+            ..Default::default()
+        };
+        layer.update(term);
+        layer
+    }
+
+    fn environment(facts: &str) -> String {
+        format!("\x1b]133;P;k=e;env={facts}\x07")
+    }
+
+    #[test]
+    fn rows_show_the_block_below() {
+        let run = "\x1b]133;C\x07\x1b]133;D;0\x07";
+        let input = [
+            "\x1b]7;file://here/home/me/src\x07",
+            &environment("branch=main&aws=x"),
+            ROW,
+            run,
+            "\x1b]7;file://there/srv\x07",
+            &environment("branch=other"),
+            ROW,
+        ];
+        let term = terminal(10, &input.concat());
+        let layer = layer(&term);
+        let rows: Vec<_> = layer
+            .rows
+            .iter()
+            .map(|row| {
+                let branch = row.environment.branch.as_deref();
+                (row.host.as_deref(), row.directory.as_deref(), branch, row.change)
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (None, Some("/home/me/src"), Some("main"), None),
+                (Some("there"), Some("/srv"), Some("other"), Some(ContextChange::Host)),
+            ]
+        );
+        assert!(layer.covers(Point::new(0, Column(30))));
+        assert!(!layer.covers(Point::new(1, Column(0))));
+    }
+
+    #[test]
+    fn no_chips_without_an_empty_row() {
+        assert!(layer(&terminal(10, "\x1b]133;A\x07$ \x1b]133;B\x07")).rows.is_empty());
+        assert_eq!(layer(&terminal(10, ROW)).rows.len(), 1);
+
+        // Something was printed over it, or the screen is used by a program.
+        assert!(layer(&terminal(10, &format!("{ROW}\x1b[Hx"))).rows.is_empty());
+        assert!(layer(&terminal(10, &format!("{ROW}\x1b[?1049h"))).rows.is_empty());
+
+        let mut layer = layer(&terminal(10, ROW));
+        layer.enabled = false;
+        layer.update(&terminal(10, ROW));
+        assert!(!layer.visible());
+    }
+
+    #[test]
+    fn the_directory_is_a_link() {
+        let term = terminal(10, &format!("\x1b]7;file://here/tmp\x07{ROW}"));
+        let mut layer = layer(&term);
+        let size = SizeInfo::new(400., 200., 10., 20., 0., 0., false);
+        let frame = FrameInfo::new(&size, 1., 0, Theme::default());
+        let at = |layer: &ContextLayer, line, column| {
+            layer.directory_at(Point::new(line, Column(column)), &frame)
+        };
+        assert_eq!(at(&layer, 0, 2), None);
+
+        layer.directories = vec![(layer.rows[0].id, egui::Rangef::new(4., 58.))];
+        let directory = ChipDirectory { path: "/tmp".into(), columns: 0..6 };
+        assert_eq!(at(&layer, 0, 0), Some(directory.clone()));
+        assert_eq!(at(&layer, 0, 5), Some(directory));
+        assert_eq!(at(&layer, 0, 6), None);
+        assert_eq!(at(&layer, 1, 2), None);
+
+        layer.rows[0].host = Some("there".into());
+        assert_eq!(at(&layer, 0, 2), None);
+    }
+
+    #[test]
+    fn badges_of_an_environment() {
+        let texts = |facts: &str| -> Vec<_> {
+            let term = terminal(3, &environment(facts));
+            let badges = badges(term.shell_environment());
+            badges.into_iter().map(|badge| (badge.text, badge.warn)).collect()
+        };
+        let badge = |text: &str, warn| (text.to_owned(), warn);
+
+        assert_eq!(texts("branch=main&kubeconfig=1"), []);
+        assert_eq!(
+            texts("nix=impure&nix_name=nix-shell-env&direnv=/x"),
+            [badge("nix dev shell", false)]
+        );
+        assert_eq!(texts("nix=pure&nix_name=tools-env"), [badge("nix tools", false)]);
+        assert_eq!(texts("direnv=/x"), [badge("direnv", false)]);
+        assert_eq!(
+            texts("kube=eu-prod-1&kube_ns=web&os_cloud=lab"),
+            [badge("k8s eu-prod-1/web", true), badge("openstack lab", false),]
+        );
+        assert_eq!(texts("kube=products"), [badge("k8s products", false)]);
+        assert_eq!(texts("aws=a&aws_vault=a"), [badge("aws a", false)]);
+    }
+}

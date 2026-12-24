@@ -60,7 +60,7 @@ const STRIPE_WIDTH: f32 = 3.;
 const NARROW_STRIPE_WIDTH: f32 = 2.;
 
 /// Space between chips, in points.
-const CHIP_GAP: f32 = 5.;
+pub(super) const CHIP_GAP: f32 = 5.;
 
 /// Space between chips and the edge of the window, in points.
 const CHIP_MARGIN: f32 = 4.;
@@ -625,7 +625,11 @@ impl View {
         let top = Line(-(term.grid().display_offset() as i32));
         let bottom = top + term.screen_lines() - 1;
         for visible in term.visible_blocks(top, bottom) {
-            let first = visible.first.max(top);
+            // The row with the context is not part of the command, see `ContextLayer`.
+            let start = visible.context.map_or(visible.first, |context| {
+                if visible.first == context { context + 1 } else { visible.first }
+            });
+            let first = start.max(top);
             let last = visible.last.min(bottom);
             let Some(block) = term.block(visible.id) else { continue };
             let Some(status) = Status::of(block).filter(|_| first <= last) else { continue };
@@ -791,7 +795,7 @@ fn find_text(row: &Row<Cell>, text: &str) -> Option<usize> {
 }
 
 /// Column behind the last thing visible on a row.
-fn text_end(row: &Row<Cell>) -> usize {
+pub(super) fn text_end(row: &Row<Cell>) -> usize {
     (0..row.len()).rev().find(|column| is_text(&row[Column(*column)])).map_or(0, |last| last + 1)
 }
 
@@ -808,32 +812,32 @@ fn is_text(cell: &Cell) -> bool {
 }
 
 /// Colors and sizes derived from the frame.
-struct Look {
+pub(super) struct Look {
     /// Horizontal extent of the stripe, as a rectangle over the whole window.
-    stripe: Rect,
+    pub(super) stripe: Rect,
 
     /// Right end of the chips.
-    right: f32,
+    pub(super) right: f32,
 
-    chip_height: f32,
-    chip_padding: f32,
-    font: FontId,
+    pub(super) chip_height: f32,
+    pub(super) chip_padding: f32,
+    pub(super) font: FontId,
 
-    text: Color32,
-    dim: Color32,
+    pub(super) text: Color32,
+    pub(super) dim: Color32,
     good: Color32,
     bad: Color32,
-    running: Color32,
+    pub(super) running: Color32,
 
     raised: Color32,
-    border: Color32,
+    pub(super) border: Color32,
     bad_border: Color32,
-    running_border: Color32,
+    pub(super) running_border: Color32,
     tint: Color32,
 }
 
 impl Look {
-    fn new(frame: &FrameInfo) -> Self {
+    pub(super) fn new(frame: &FrameInfo) -> Self {
         let theme = &frame.theme;
         let screen = frame.screen_rect();
         let grid = frame.grid_rect();
@@ -869,7 +873,13 @@ impl Look {
         }
     }
 
-    fn chip(&self, painter: &Painter, text: &str, color: Color32, border: Color32) -> Chip {
+    pub(super) fn chip(
+        &self,
+        painter: &Painter,
+        text: &str,
+        color: Color32,
+        border: Color32,
+    ) -> Chip {
         let galley =
             painter.layout_no_wrap(text.to_owned(), self.font.clone(), Color32::PLACEHOLDER);
         Chip { galley, padding: self.chip_padding, color, border }
@@ -877,7 +887,7 @@ impl Look {
 }
 
 /// Text in a small box.
-struct Chip {
+pub(super) struct Chip {
     galley: Arc<Galley>,
     padding: f32,
     color: Color32,
@@ -885,11 +895,11 @@ struct Chip {
 }
 
 impl Chip {
-    fn width(&self) -> f32 {
+    pub(super) fn width(&self) -> f32 {
         (self.galley.size().x + 2. * self.padding).ceil()
     }
 
-    fn draw(&self, painter: &Painter, look: &Look, rect: Rect) {
+    pub(super) fn draw(&self, painter: &Painter, look: &Look, rect: Rect) {
         let stroke = Stroke::new(1., self.border);
         painter.rect(rect, 3., look.raised, stroke, egui::StrokeKind::Inside);
         let pos = rect.center() - self.galley.size() / 2.;

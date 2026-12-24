@@ -6,6 +6,7 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Point};
 use alacritty_terminal::term;
 
+use crate::claritty::overlay::ChipDirectory;
 use crate::claritty::overlay::theme::Theme;
 use crate::display::SizeInfo;
 
@@ -47,6 +48,8 @@ pub struct FrameInfo {
     /// The cell under the pointer is [covered](super::OverlayLayer::covers) by a layer registered
     /// before this one.
     pub pointer_covered: bool,
+    /// What covers the cell under the pointer stands for this directory.
+    pub chip_directory: Option<ChipDirectory>,
     /// Alacritty's search is open. Matches can be on any row, and the topmost row shows an
     /// indicator on the right.
     pub search_active: bool,
@@ -93,6 +96,7 @@ impl FrameInfo {
             display_offset,
             pointer: None,
             pointer_covered: false,
+            chip_directory: None,
             search_active: false,
             terminal_hint: false,
             status_bar,

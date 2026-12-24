@@ -179,7 +179,7 @@
 
 use std::any::Any;
 use std::num::NonZeroUsize;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 use std::time::Duration;
 use std::{mem, thread};
@@ -210,6 +210,7 @@ use crate::input::{ActionContext, Processor};
 use crate::scheduler::{Scheduler, TimerId, Topic};
 
 mod blocks;
+mod context;
 mod damage;
 mod demo;
 mod frame;
@@ -229,6 +230,7 @@ pub use links::Links;
 pub use status_bar::{BarPosition, StatusBarConfig, StatusBarLayer};
 pub use theme::{OverlayConfig, Theme};
 
+use context::ContextLayer;
 use damage::{PxRect, ShapeDamage};
 use gl_state::SavedGlState;
 use input::DeferredPress;
@@ -247,6 +249,7 @@ pub type CellRange = RangeInclusive<Point<usize>>;
 fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
     let mut layers: Vec<Box<dyn OverlayLayer>> = vec![
         Box::new(BlocksLayer::new(config)),
+        Box::new(ContextLayer::new(config)),
         Box::new(LinksLayer::new(config)),
         Box::new(StatusBarLayer::new(config)),
         Box::new(HistoryLayer::new(config)),
@@ -323,6 +326,14 @@ pub trait OverlayLayer: Any {
         false
     }
 
+    /// The directory named by something this layer paints over a cell. Asked if the layer
+    /// [covers](Self::covers) the cell under the pointer.
+    ///
+    /// The links make it one of theirs, see [`FrameInfo::chip_directory`].
+    fn directory_at(&self, _cell: Point<usize>, _frame: &FrameInfo) -> Option<ChipDirectory> {
+        None
+    }
+
     /// A mouse button was pressed on a terminal cell, before the terminal handles it.
     ///
     /// Offered to every layer, hidden ones included, topmost first. Return `true` to consume the
@@ -378,6 +389,14 @@ pub trait OverlayLayer: Any {
 
     /// Called once, before anything else: keep a clone of `waker` to redraw from other threads.
     fn attach(&mut self, _waker: &OverlayWaker) {}
+}
+
+/// A directory on this machine shown on top of the terminal, see [`OverlayLayer::directory_at`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChipDirectory {
+    pub path: String,
+    /// Columns it takes on the line of the cell.
+    pub columns: Range<usize>,
 }
 
 /// The pointer and what decides about its meaning, see [`OverlayLayer::on_pointer_change`].
@@ -805,7 +824,10 @@ impl Overlay {
         frame.terminal_hint = self.terminal_hint;
         for layer in &mut self.layers {
             layer.prepare(terminal, &frame);
-            frame.pointer_covered |= frame.pointer.is_some_and(|cell| layer.covers(cell));
+            if let Some(cell) = frame.pointer.filter(|cell| layer.covers(*cell)) {
+                frame.pointer_covered = true;
+                frame.chip_directory = layer.directory_at(cell, &frame);
+            }
         }
         let link = self.layers.iter().find_map(|layer| layer.link());
         if link != self.link.as_ref() {
