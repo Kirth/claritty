@@ -6,8 +6,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -90,6 +91,45 @@ fn expand_home(path: &Path) -> PathBuf {
     match (path.strip_prefix("~"), home::home_dir()) {
         (Ok(rest), Some(home)) => home.join(rest),
         _ => path.to_owned(),
+    }
+}
+
+/// Everyone who wants to know about commands written by this process.
+static LISTENERS: Mutex<Vec<Weak<Listener>>> = Mutex::new(Vec::new());
+
+/// Learns about commands written to the history of this process, until it is dropped.
+///
+/// Commands recorded by other processes are not noticed.
+pub struct Listener {
+    written: AtomicBool,
+    wake: Mutex<Box<dyn Fn() + Send>>,
+}
+
+impl Listener {
+    /// `wake` is called from another thread after something was written.
+    pub fn new(wake: impl Fn() + Send + 'static) -> Arc<Self> {
+        let wake = Mutex::new(Box::new(wake) as Box<dyn Fn() + Send>);
+        let listener = Arc::new(Self { written: AtomicBool::new(false), wake });
+        let mut listeners = LISTENERS.lock().unwrap_or_else(PoisonError::into_inner);
+        listeners.retain(|listener| listener.strong_count() > 0);
+        listeners.push(Arc::downgrade(&listener));
+        listener
+    }
+
+    /// Whether something was written since the last call.
+    pub fn take_written(&self) -> bool {
+        self.written.swap(false, Ordering::AcqRel)
+    }
+
+    fn notify_all() {
+        let listeners: Vec<_> = {
+            let listeners = LISTENERS.lock().unwrap_or_else(PoisonError::into_inner);
+            listeners.iter().filter_map(Weak::upgrade).collect()
+        };
+        for listener in listeners {
+            listener.written.store(true, Ordering::Release);
+            (listener.wake.lock().unwrap_or_else(PoisonError::into_inner))();
+        }
     }
 }
 
@@ -225,8 +265,15 @@ impl Writer {
         };
 
         let handle = recorder.handle();
-        for command in receiver {
+        while let Ok(command) = receiver.recv() {
             handle.record(command);
+            for command in receiver.try_iter() {
+                handle.record(command);
+            }
+            // Waits until they are in the database, for those who want to look at them there.
+            if handle.flush().is_ok() {
+                Listener::notify_all();
+            }
         }
 
         // Dropping the recorder writes out what is pending.
@@ -376,6 +423,38 @@ mod tests {
 
         assert_eq!(commands(&old)[0].0, "a");
         assert_eq!(commands(&new)[0].0, "b");
+    }
+
+    #[test]
+    fn listeners_find_what_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.db");
+        let config = config_at(&path);
+        let (sender, woken) = mpsc::channel();
+        let listener = Listener::new(move || {
+            let _ = sender.send(());
+        });
+
+        let mut history = History::new(&config);
+        history.record(WindowId::from(1), &config, record("a"));
+        // Other tests write as well, maybe while this database is still being created. Several
+        // writes can share one flag.
+        let is_written = || {
+            let store = Store::open_read_only(&path).ok()?;
+            Some(!store.query(&Query::default()).ok()?.is_empty())
+        };
+        let mut noticed = false;
+        while is_written() != Some(true) {
+            woken.recv_timeout(Duration::from_secs(20)).unwrap();
+            noticed |= listener.take_written();
+        }
+        assert!(noticed || listener.take_written());
+
+        drop(listener);
+        history.record(WindowId::from(1), &config, record("b"));
+        history.shutdown();
+        while woken.try_recv().is_ok() {}
+        assert!(woken.recv().is_err(), "the listener is gone");
     }
 
     #[test]

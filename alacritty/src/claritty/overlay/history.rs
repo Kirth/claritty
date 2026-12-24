@@ -8,16 +8,22 @@
 //! [`HistoryLayer`] carries messages between the two. Every search has a generation number, and
 //! results of any generation but the latest are dropped.
 //!
+//! While it is open, the thread that writes the history tells the layer about new commands
+//! ([`Listener`]), and the list is loaded again. Commands of other processes show up with the next
+//! search.
+//!
 //! The thread starts when the palette is first opened. While the palette is closed it has no
 //! database open and waits for a message.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use egui::{Id, Order, Sense};
 
 use alacritty_terminal::term::Term;
 
 use crate::claritty::overlay::{FrameInfo, GridPress, OverlayAction, OverlayLayer, OverlayWaker};
+use crate::claritty::recorder::Listener;
 use crate::config::{Action, UiConfig};
 use crate::event::EventProxy;
 
@@ -44,6 +50,9 @@ pub struct HistoryLayer {
     waker: Option<OverlayWaker>,
     worker: Option<Worker>,
 
+    /// Tells about new commands while the palette is open.
+    listener: Option<Arc<Listener>>,
+
     /// Search generation, kept across openings so results of an earlier one are recognised.
     generation: u64,
 }
@@ -56,6 +65,7 @@ impl HistoryLayer {
             palette: None,
             waker: None,
             worker: None,
+            listener: None,
             generation: 0,
         }
     }
@@ -65,6 +75,8 @@ impl HistoryLayer {
         if self.palette.is_some() {
             self.close();
         } else {
+            // First, so that nothing written since the first search is missed.
+            self.listener = self.waker.clone().map(|waker| Listener::new(move || waker.wake()));
             self.palette = Some(Palette::new(self.enabled, self.path.clone(), self.generation));
         }
     }
@@ -89,6 +101,9 @@ impl OverlayLayer for HistoryLayer {
         let Some(palette) = &mut self.palette else { return };
 
         palette.update_terminal(TerminalContext::new(terminal));
+        if self.listener.as_ref().is_some_and(|listener| listener.take_written()) {
+            palette.refresh();
+        }
         if let Some(worker) = &self.worker {
             while let Some(response) = worker.try_recv() {
                 palette.receive(response);
@@ -124,6 +139,7 @@ impl OverlayLayer for HistoryLayer {
 
     fn close(&mut self) {
         if let Some(palette) = self.palette.take() {
+            self.listener = None;
             self.generation = palette.generation();
             if let Some(worker) = &self.worker {
                 worker.send(Request::Close);

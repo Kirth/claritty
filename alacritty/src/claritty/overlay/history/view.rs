@@ -1,6 +1,6 @@
 //! Drawing and keyboard handling of the history palette.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::text_edit::TextEditState;
@@ -33,6 +33,9 @@ const SMALL_FONT: f32 = 0.86;
 const MIN_LIST_ROWS: f32 = 4.;
 const MIN_PREVIEW_ROWS: f32 = 3.;
 const MAX_PREVIEW_ROWS: f32 = 9.;
+
+/// How often the ages of commands are updated if nothing else happens.
+const AGE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Characters the command line gets before anything else is shown next to it.
 const MIN_COMMAND_COLUMNS: f32 = 36.;
@@ -519,12 +522,28 @@ impl Palette {
         let rect = rect.shrink2(vec2(1., (metrics.row * 0.2).round()));
         let content = self.rows.len() as f32 * metrics.row;
         let resized = self.list_scroll.height != rect.height();
+        let shift = std::mem::take(&mut self.shifted_rows);
+        if shift != 0 {
+            let scroll = &mut self.list_scroll;
+            let offset = scroll.jump.unwrap_or(scroll.offset);
+            let old_top = (self.selected as isize - shift) as f32 * metrics.row;
+            if offset > 0. {
+                // What is in view stays where it is.
+                scroll.jump = Some((offset + shift as f32 * metrics.row).max(0.));
+            } else if old_top < scroll.height {
+                // New commands appear at the top, but do not push the selection out of view.
+                self.reveal_selection = true;
+            }
+        }
         if std::mem::take(&mut self.reveal_selection) || resized {
             let top = self.selected as f32 * metrics.row;
             let offset = self.list_scroll.jump.unwrap_or(self.list_scroll.offset);
             let lowest = (top + metrics.row - rect.height()).max(0.);
             self.list_scroll.jump = Some(offset.clamp(lowest.min(top), top));
         }
+
+        // Every frame has the current ages, so this is only about one without a reason.
+        ui.ctx().request_repaint_after(AGE_INTERVAL);
 
         let now = SystemTime::now();
         let mut visible_end = 0;
@@ -946,7 +965,12 @@ fn hints_ui(
 
 #[cfg(test)]
 mod tests {
+    use claritty_core::BlockId;
+
     use super::*;
+    use crate::claritty::overlay::history::palette::TerminalContext;
+    use crate::claritty::overlay::history::worker::{Request, Response};
+    use crate::display::SizeInfo;
 
     #[test]
     fn sections_degrade() {
@@ -966,6 +990,45 @@ mod tests {
             let sections = sections(height);
             assert!(sections.chips + sections.preview + sections.footer <= height);
         }
+    }
+
+    #[test]
+    fn ages_are_updated_once_a_minute() {
+        let mut palette = Palette::new(true, "/h.db".into(), 0);
+        palette.update_terminal(TerminalContext::default());
+        let search = palette.take_requests().into_iter().find_map(|request| match request {
+            Request::Search { generation, query, .. } => Some((generation, query)),
+            _ => None,
+        });
+        let (generation, query) = search.unwrap();
+        let row = CommandSummary {
+            id: 1,
+            session_id: "s".into(),
+            block: BlockId(1),
+            command: "ls".into(),
+            cwd: None,
+            host: None,
+            git_branch: None,
+            git_commit: None,
+            exit_code: Some(0),
+            started_at: SystemTime::now(),
+            duration: Duration::ZERO,
+            output_truncated_bytes: 0,
+            total_lines: 0,
+        };
+        palette.receive(Response::Rows { generation, query, result: Ok(vec![row]) });
+
+        let size = SizeInfo::new(1000., 600., 10., 20., 0., 0., false);
+        let frame = FrameInfo::new(&size, 1., 0, Theme::default());
+        let ctx = egui::Context::default();
+        let mut delay = Duration::ZERO;
+        for _ in 0..4 {
+            let input = egui::RawInput { screen_rect: Some(frame.screen_rect()), ..Default::default() };
+            let mut output = ctx.run_pass(input, |ctx| palette.ui(ctx, &frame, &mut Vec::new()));
+            output.textures_delta.clear();
+            delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        assert!((59..=60).contains(&delay.as_secs()), "{delay:?}");
     }
 
     #[test]

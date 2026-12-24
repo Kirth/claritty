@@ -159,8 +159,9 @@ pub struct Palette {
     /// Rows received, including ones left out because they were already there.
     fetched: usize,
     exhausted: bool,
-    /// Keep the position in the list when the next results replace it.
-    keep_selection: bool,
+    /// The same search was made again because the history changed. Until the answer is there the
+    /// list is still good to use.
+    refreshing: bool,
 
     pub results: Results,
     pub rows: Vec<CommandSummary>,
@@ -183,6 +184,8 @@ pub struct Palette {
     pub output_scroll: Scroll,
     /// Scroll the list to the selection in the next frame.
     pub reveal_selection: bool,
+    /// Rows the selection moved down in the list since the last frame, because of new ones above.
+    pub shifted_rows: isize,
 }
 
 impl Palette {
@@ -202,7 +205,7 @@ impl Palette {
             paging: false,
             fetched: 0,
             exhausted: false,
-            keep_selection: false,
+            refreshing: false,
             results: if enabled { Results::Loading } else { Results::Disabled },
             rows: Vec::new(),
             selected: 0,
@@ -216,6 +219,7 @@ impl Palette {
             list_scroll: Scroll::default(),
             output_scroll: Scroll::default(),
             reveal_selection: true,
+            shifted_rows: 0,
         }
     }
 
@@ -282,11 +286,25 @@ impl Palette {
         self.searched_at = SystemTime::now();
         self.searched_text.clone_from(&self.text);
         self.searching = true;
+        self.refreshing = false;
         self.paging = false;
         self.confirm_delete = None;
-        // After deleting something the same part of the list is loaded again.
-        let limit = if self.keep_selection { self.rows.len().max(PAGE) } else { PAGE };
-        self.request_rows(0, limit, typing);
+        self.request_rows(0, PAGE, typing);
+    }
+
+    /// Load the list again after the history changed. The selection stays on the same command.
+    pub fn refresh(&mut self) {
+        if self.results == Results::Disabled || self.terminal.is_none() {
+            return;
+        }
+        // Results on their way may be from before the change.
+        self.generation += 1;
+        self.refreshing = !self.searching;
+        self.paging = false;
+        // Some more than before, new commands move the others down.
+        let limit = if self.refreshing { self.rows.len() + PAGE } else { PAGE };
+        self.request_rows(0, limit, false);
+        self.requests.push(Request::Count);
     }
 
     fn request_rows(&mut self, offset: usize, limit: usize, typing: bool) {
@@ -299,14 +317,14 @@ impl Palette {
         if self.text != self.searched_text {
             self.notice = None;
             self.full_output = false;
-            self.keep_selection = false;
             self.search(true);
         }
     }
 
     /// Load more results if the list is needed up to `row`.
     pub fn load_up_to(&mut self, row: usize) {
-        if !self.searching && !self.paging && !self.exhausted && row + PAGE / 2 >= self.rows.len() {
+        let loading = self.searching || self.refreshing || self.paging;
+        if !loading && !self.exhausted && row + PAGE / 2 >= self.rows.len() {
             self.paging = true;
             self.request_rows(self.fetched, PAGE, false);
         }
@@ -328,6 +346,7 @@ impl Palette {
                 self.context.branch = branch;
                 self.total = total;
             },
+            Response::Count { path, total } if path == self.path => self.total = total,
             Response::Rows { generation, query, result } if generation == self.generation => {
                 let limit = query.limit.unwrap_or(usize::MAX);
                 self.receive_rows(query.offset, limit, result);
@@ -354,8 +373,7 @@ impl Palette {
                             }
                         }
                         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
-                        self.keep_selection = true;
-                        self.search(false);
+                        self.refresh();
                     },
                     Err(error) => {
                         let text = format!("Not removed: {error}");
@@ -364,7 +382,10 @@ impl Palette {
                 }
             },
             // Answers to something that no longer matters.
-            Response::Context { .. } | Response::Rows { .. } | Response::Output { .. } => (),
+            Response::Context { .. }
+            | Response::Count { .. }
+            | Response::Rows { .. }
+            | Response::Output { .. } => (),
         }
     }
 
@@ -378,6 +399,7 @@ impl Palette {
             Ok(rows) => rows,
             Err(reason) => {
                 self.searching = false;
+                self.refreshing = false;
                 self.paging = false;
                 self.paste_when_ready = false;
                 self.rows.clear();
@@ -395,18 +417,34 @@ impl Palette {
 
         if offset == 0 {
             self.searching = false;
+            let selected = self.selected_row().map(|row| row.id);
             self.rows = rows;
-            if mem::take(&mut self.keep_selection) {
-                self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+            if mem::take(&mut self.refreshing) {
+                self.keep_selected(selected);
             } else {
                 self.selected = 0;
+                self.reveal_selection = true;
             }
-            self.reveal_selection = true;
         } else {
             self.paging = false;
             // Commands recorded since the first page shift everything down.
             let known: std::collections::HashSet<_> = self.rows.iter().map(|row| row.id).collect();
             self.rows.extend(rows.into_iter().filter(|row| !known.contains(&row.id)));
+        }
+    }
+
+    /// Select a command in a list that was loaded again.
+    fn keep_selected(&mut self, id: Option<i64>) {
+        match self.rows.iter().position(|row| Some(row.id) == id) {
+            Some(index) => {
+                self.shifted_rows += index as isize - self.selected as isize;
+                self.selected = index;
+            },
+            None => {
+                self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+                self.confirm_delete = None;
+                self.reveal_selection = true;
+            },
         }
     }
 
@@ -502,7 +540,6 @@ impl Palette {
             Command::Cycle(filter) => {
                 if self.filters.cycle(filter, &self.context) {
                     self.full_output = false;
-                    self.keep_selection = false;
                     self.search(false);
                 }
             },
@@ -778,6 +815,70 @@ mod tests {
         assert!(palette.notice.as_ref().unwrap().error);
         assert_eq!(palette.rows.len(), 3);
         assert_eq!(palette.total, Some(3));
+    }
+
+    #[test]
+    fn new_commands_do_not_move_the_selection() {
+        let mut palette = open();
+        answer(&mut palette, rows(10..20));
+        palette.select(3);
+
+        palette.refresh();
+        // The list stays usable meanwhile.
+        assert!(palette.can_rerun());
+        assert_eq!(execute(&mut palette, Command::Copy).len(), 1);
+        palette.select(4);
+        execute(&mut palette, Command::Delete);
+        let requests = palette.take_requests();
+        assert!(matches!(&requests[..], [
+            Request::Search { query, typing: false, .. },
+            Request::Count
+        ] if (query.offset, query.limit) == (0, Some(10 + PAGE))));
+        let Request::Search { generation, query, .. } = requests[0].clone() else { panic!() };
+        let result = Ok(rows(8..20));
+        palette.receive(Response::Rows { generation, query, result });
+        assert_eq!((palette.selected, palette.selected_row().unwrap().id), (6, 14));
+        assert_eq!(palette.shifted_rows, 2);
+        assert_eq!(palette.confirm_delete, Some(14));
+        palette.receive(Response::Count { path: "/h.db".into(), total: Some(12) });
+        assert_eq!(palette.total, Some(12));
+
+        // It no longer matches, or was deleted elsewhere.
+        palette.refresh();
+        answer(&mut palette, rows(8..11));
+        assert_eq!((palette.selected, palette.confirm_delete), (2, None));
+    }
+
+    #[test]
+    fn refreshing_does_not_get_in_the_way_of_a_search() {
+        let mut palette = open();
+        answer(&mut palette, rows(0..5));
+        palette.select(3);
+        palette.text = "x".into();
+        palette.text_edited();
+        palette.refresh();
+        // Still a new search: Enter waits for it, and it starts at the top.
+        assert!(execute(&mut palette, Command::Paste).is_empty());
+        let (generation, query) = last_search(&mut palette);
+        assert_eq!((query.text.as_deref(), query.limit), (Some("x"), Some(PAGE)));
+        palette.receive(Response::Rows { generation, query, result: Ok(rows(3..5)) });
+        assert_eq!(palette.selected, 0);
+
+        // The other way around.
+        palette.refresh();
+        palette.text = "y".into();
+        palette.text_edited();
+        answer(&mut palette, rows(1..5));
+        assert_eq!((palette.selected, palette.refreshing), (0, false));
+
+        // The first command ever.
+        let mut palette = open();
+        let (generation, query) = last_search(&mut palette);
+        let result = Err(Unavailable::Missing);
+        palette.receive(Response::Rows { generation, query, result });
+        palette.refresh();
+        answer(&mut palette, rows(1..2));
+        assert_eq!(palette.results, Results::Ready);
     }
 
     #[test]

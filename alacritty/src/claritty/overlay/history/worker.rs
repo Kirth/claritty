@@ -32,6 +32,8 @@ pub enum Request {
     },
     /// Load the recorded output of a command.
     Output { id: i64 },
+    /// Count all commands again.
+    Count,
     /// Remove a command from the history.
     Delete { id: i64 },
     /// The palette was closed.
@@ -44,6 +46,10 @@ pub enum Response {
     Context {
         path: PathBuf,
         branch: Option<String>,
+        total: Option<u64>,
+    },
+    Count {
+        path: PathBuf,
         total: Option<u64>,
     },
     Rows {
@@ -116,6 +122,7 @@ struct Pending {
     deletes: Vec<i64>,
     search: Option<(u64, Query, bool)>,
     output: Option<i64>,
+    count: bool,
 }
 
 impl Pending {
@@ -126,12 +133,14 @@ impl Pending {
                 // confirmed by the user, those are still done.
                 self.search = None;
                 self.output = None;
+                self.count = false;
                 self.session = Some(request);
             },
             Request::Search { generation, query, typing } => {
                 self.search = Some((generation, query, typing));
             },
             Request::Output { id } => self.output = Some(id),
+            Request::Count => self.count = true,
             Request::Delete { id } => self.deletes.push(id),
         }
     }
@@ -141,6 +150,7 @@ impl Pending {
             && self.deletes.is_empty()
             && self.search.is_none()
             && self.output.is_none()
+            && !self.count
     }
 }
 
@@ -209,6 +219,9 @@ impl<F: Fn(Response)> Thread<F> {
                 Err(_) => Ok(None),
             };
             (self.respond)(Response::Output { id, output });
+        } else if std::mem::take(&mut self.pending.count) {
+            let total = self.total();
+            (self.respond)(Response::Count { path: self.path.clone(), total });
         }
     }
 
