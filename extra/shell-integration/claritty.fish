@@ -47,6 +47,7 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
     set -g __claritty_facts
     set -g __claritty_report
     set -g __claritty_kube_text
+    set -g __claritty_kube_key
     set -g __claritty_kube_context
     set -g __claritty_kube_namespace
 
@@ -103,6 +104,18 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
     function __claritty_kube
         set -l files $HOME/.kube/config
         test -n "$KUBECONFIG"; and set files (string split -n : -- $KUBECONFIG)[1..8]
+
+        # Reading takes a while if they are large. Times are in whole seconds, so those of files that
+        # just changed say nothing.
+        set -l times
+        builtin -q path; and set times (path mtime -- $files)
+        set -l key "$files $times"
+        test -n "$times" -a "$key" = "$__claritty_kube_key"; and return
+        set -g __claritty_kube_key
+        if test -n "$times"; and not path mtime --relative -- $files | string match -rq '^(?:-.*|[01])$'
+            set -g __claritty_kube_key $key
+        end
+
         set -l fish_read_limit 262144
         set -l text
         for file in $files
