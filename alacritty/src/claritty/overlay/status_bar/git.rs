@@ -38,6 +38,16 @@ pub struct Head {
     pub is_detached: bool,
 }
 
+impl Head {
+    /// What a shell in `root` calls it: a branch, or the start of the commit hash. There is no
+    /// telling the two apart for certain.
+    pub fn reported(root: PathBuf, name: &str) -> Self {
+        let is_hash = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+        let is_detached = name.len() == SHORT_HASH && name.chars().all(is_hash);
+        Self { root, name: name.into(), is_detached }
+    }
+}
+
 /// What `git status` says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Status {

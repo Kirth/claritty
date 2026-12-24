@@ -49,6 +49,20 @@ impl Fixture {
         std::mem::take(&mut self.layer.ready)
     }
 
+    /// Report the environment, as the shell does before a prompt.
+    fn report(&mut self, facts: &str) {
+        self.print(&format!("\x1b]133;P;k=e;env={facts}\x07"));
+    }
+
+    /// Branch and badges in the bar.
+    fn environment(&self) -> (Option<String>, Vec<String>) {
+        let model = self.layer.model();
+        let badges = model.badges.into_iter().map(|badge| {
+            format!("{} {}{}", badge.label, badge.value, if badge.is_warning { "!" } else { "" })
+        });
+        (model.git.map(|git| git.head), badges.collect())
+    }
+
     fn host(&self) -> Option<&str> {
         self.layer.host.as_ref().map(|host| host.name.as_str())
     }
@@ -218,6 +232,87 @@ fn repository_is_read_when_something_happened() {
     other.name = "topic".into();
     fixture.layer.answer(Response::Head { generation, head: Some(other) });
     assert_eq!(fixture.layer.model().git.unwrap().changed, 0);
+}
+
+#[test]
+fn environment_is_what_the_shell_reported() {
+    let mut fixture = Fixture::new();
+    let shows = |branch: Option<&str>, badges: &[&str]| {
+        (branch.map(str::to_owned), badges.iter().map(|badge| badge.to_string()).collect())
+    };
+    fixture.report("branch=main&aws=dev");
+    fixture.prompt("box", "/srv");
+    fixture.update();
+    assert_eq!(fixture.environment(), shows(Some("main"), &["aws dev"]));
+
+    // Badges change without anything else, and ask for nothing.
+    let requests = fixture.layer.requests.len();
+    fixture.report("branch=main&nix=impure&kube=eu-prod&kube_ns=web");
+    fixture.update();
+    let badges = ["nix dev shell", "k8s eu-prod/web!"];
+    assert_eq!(fixture.environment(), shows(Some("main"), &badges));
+    assert_eq!(fixture.layer.requests.len(), requests);
+
+    // Nothing is known about where a command connects to.
+    fixture.print("ssh me@web\r\n\x1b]133;C\x07");
+    fixture.update();
+    assert_eq!(fixture.environment(), shows(None, &[]));
+
+    // Unless there is a shell that tells.
+    fixture.prompt("elsewhere", "/srv/api");
+    fixture.report("branch=there&kube=lab");
+    fixture.update();
+    assert_eq!(fixture.environment(), shows(Some("there"), &["k8s lab"]));
+    fixture.print("x\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+    fixture.update();
+    assert_eq!(fixture.environment(), shows(Some("there"), &["k8s lab"]));
+
+    let mut config = UiConfig::default();
+    config.status_bar.warn_contexts = vec!["la?".into()];
+    fixture.layer.config_changed(&config);
+    fixture.update();
+    assert_eq!(fixture.environment().1, ["k8s lab!"]);
+}
+
+#[test]
+fn latest_branch_counts() {
+    let mut fixture = Fixture::new();
+    fixture.report("branch=main");
+    fixture.prompt("box", "/srv");
+    fixture.update();
+    let read = |fixture: &mut Fixture, name: &str| {
+        let head = Head { root: "/srv".into(), name: name.into(), is_detached: false };
+        let status = Some(Status { changed: 2, ..Default::default() });
+        let generation = fixture.layer.git.generation;
+        fixture.layer.answer(Response::Git { generation, head: Some(head), status });
+    };
+    let git = |fixture: &Fixture| {
+        let git = fixture.layer.model().git.unwrap();
+        (git.head, git.changed, git.is_detached)
+    };
+    read(&mut fixture, "main");
+    assert_eq!(git(&fixture), ("main".into(), 2, false));
+
+    // The numbers belong to the other branch.
+    fixture.report("branch=topic");
+    fixture.update();
+    assert_eq!(git(&fixture), ("topic".into(), 0, false));
+    read(&mut fixture, "topic");
+    assert_eq!(git(&fixture), ("topic".into(), 2, false));
+
+    // Someone else switched, which the shell notices later.
+    read(&mut fixture, "other");
+    fixture.update();
+    assert_eq!(git(&fixture), ("other".into(), 2, false));
+
+    fixture.report("branch=a549e8a");
+    fixture.update();
+    assert_eq!(git(&fixture), ("a549e8a".into(), 0, true));
+
+    // Out of the repository.
+    fixture.report("aws=x");
+    fixture.update();
+    assert_eq!(fixture.environment(), (None, vec!["aws x".into()]));
 }
 
 #[test]

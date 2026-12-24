@@ -28,6 +28,7 @@ use claritty_store::local_hostname;
 use crate::claritty::overlay::blocks::{CHIP_GAP, Look, text_end};
 use crate::claritty::overlay::history::elide_start;
 use crate::claritty::overlay::links::{abbreviate_home, is_local};
+use crate::claritty::overlay::status_bar::glob;
 use crate::claritty::overlay::{
     ChipDirectory, FrameInfo, GridPress, OverlayAction, OverlayLayer, Theme,
 };
@@ -40,45 +41,53 @@ const MIN_DIRECTORY_CHARS: usize = 12;
 /// Longest text of the other chips, in characters.
 const MAX_CHIP_CHARS: usize = 40;
 
-/// Words in the name of a Kubernetes context which call for attention.
-const PRODUCTION_WORDS: [&str; 4] = ["prod", "production", "prd", "live"];
-
 /// Names of Nix shells that do not say anything.
 const GENERIC_NIX_NAMES: [&str; 4] = ["nix-shell", "nix-shell-env", "shell", "interactive"];
 
-/// Something active in the environment of a shell.
+/// Something active in the environment of a shell. The [status bar](super::status_bar) shows the
+/// same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Badge {
-    pub key: EnvironmentKey,
-    pub text: String,
+    pub label: &'static str,
+    /// Empty if the label says it all.
+    pub value: String,
     /// Commands may do some damage there.
     pub warn: bool,
 }
 
-/// What is active in an environment, most important first.
-pub fn badges(environment: &ShellEnvironment) -> Vec<Badge> {
+impl Badge {
+    fn text(&self) -> String {
+        if self.value.is_empty() {
+            self.label.into()
+        } else {
+            format!("{} {}", self.label, self.value)
+        }
+    }
+}
+
+/// What is active in an environment, most important first. Kubernetes contexts that match one of
+/// `warn_contexts` get a warning.
+pub fn badges(environment: &ShellEnvironment, warn_contexts: &[String]) -> Vec<Badge> {
     use EnvironmentKey as Key;
 
     let get = |key| environment.get(key);
     let mut badges = Vec::new();
-    let mut push = |key, text: String, warn| badges.push(Badge { key, text, warn });
+    let mut push =
+        |label, value: &str, warn| badges.push(Badge { label, value: value.into(), warn });
 
     if get(Key::NixShell).is_some() {
         let name = get(Key::NixName).map(|name| name.strip_suffix("-env").unwrap_or(name));
-        let text = match name.filter(|name| !GENERIC_NIX_NAMES.contains(name)) {
-            Some(name) => format!("nix {name}"),
-            None => "nix dev shell".into(),
-        };
-        push(Key::NixShell, text, false);
+        let name = name.filter(|name| !GENERIC_NIX_NAMES.contains(name));
+        push("nix", name.unwrap_or("dev shell"), false);
     } else if get(Key::Direnv).is_some() {
-        push(Key::Direnv, "direnv".into(), false);
+        push("direnv", "", false);
     }
     if let Some(context) = get(Key::KubeContext) {
-        let text = match get(Key::KubeNamespace) {
-            Some(namespace) => format!("k8s {context}/{namespace}"),
-            None => format!("k8s {context}"),
-        };
-        push(Key::KubeContext, text, is_production(context));
+        let warn = warn_contexts.iter().any(|pattern| glob(pattern, context));
+        match get(Key::KubeNamespace) {
+            Some(namespace) => push("k8s", &format!("{context}/{namespace}"), warn),
+            None => push("k8s", context, warn),
+        }
     }
     for (key, label) in [
         (Key::AwsProfile, "aws"),
@@ -92,15 +101,10 @@ pub fn badges(environment: &ShellEnvironment) -> Vec<Badge> {
         // aws-vault sets the profile as well in some versions.
         let known = key == Key::AwsVault && get(Key::AwsVault) == get(Key::AwsProfile);
         if let Some(value) = get(key).filter(|_| !known) {
-            push(key, format!("{label} {value}"), false);
+            push(label, value, false);
         }
     }
     badges
-}
-
-fn is_production(name: &str) -> bool {
-    name.split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| PRODUCTION_WORDS.iter().any(|other| word.eq_ignore_ascii_case(other)))
 }
 
 /// What a change is called.
@@ -143,6 +147,7 @@ pub struct ContextLayer {
     enabled: bool,
     local_host: Option<String>,
     home: Option<String>,
+    warn_contexts: Vec<String>,
 
     rows: Vec<ContextRow>,
 
@@ -156,6 +161,7 @@ impl ContextLayer {
             enabled: config.blocks.enabled,
             local_host: local_hostname(),
             home: home::home_dir().and_then(|home| home.into_os_string().into_string().ok()),
+            warn_contexts: config.status_bar.warn_contexts.clone(),
             ..Self::default()
         }
     }
@@ -215,7 +221,7 @@ impl ContextLayer {
         let chip = |label: &Label, text: &str| look.chip(painter, text, label.color, label.border);
 
         // The directory gets the space the others leave.
-        let labels = labels(row, look, &frame.theme);
+        let labels = labels(row, look, &frame.theme, &self.warn_contexts);
         let mut chips: Vec<_> = labels.iter().map(|label| chip(label, &label.text)).collect();
         let index = usize::from(row.host.is_some());
         if let Some(directory) = directory {
@@ -285,7 +291,7 @@ struct Label {
 }
 
 /// Everything there is to show but the directory, which goes behind the host.
-fn labels(row: &ContextRow, look: &Look, theme: &Theme) -> Vec<Label> {
+fn labels(row: &ContextRow, look: &Look, theme: &Theme, warn_contexts: &[String]) -> Vec<Label> {
     let label = |text: &str, color, border| {
         let mut text: String = text.chars().take(MAX_CHIP_CHARS + 1).collect();
         if text.chars().count() > MAX_CHIP_CHARS {
@@ -300,10 +306,10 @@ fn labels(row: &ContextRow, look: &Look, theme: &Theme) -> Vec<Label> {
     if let Some(branch) = &row.environment.branch {
         labels.push(label(branch, look.running, look.running_border));
     }
-    for badge in badges(&row.environment) {
+    for badge in badges(&row.environment, warn_contexts) {
         let (color, border) =
             if badge.warn { (theme.yellow(), theme.yellow()) } else { (look.dim, look.border) };
-        labels.push(label(&badge.text, color, border));
+        labels.push(label(&badge.text(), color, border));
     }
     labels
 }
@@ -346,6 +352,7 @@ impl OverlayLayer for ContextLayer {
 
     fn config_changed(&mut self, config: &UiConfig) {
         self.enabled = config.blocks.enabled;
+        self.warn_contexts.clone_from(&config.status_bar.warn_contexts);
     }
 }
 
@@ -458,8 +465,9 @@ mod tests {
     fn badges_of_an_environment() {
         let texts = |facts: &str| -> Vec<_> {
             let term = terminal(3, &environment(facts));
-            let badges = badges(term.shell_environment());
-            badges.into_iter().map(|badge| (badge.text, badge.warn)).collect()
+            let warn_contexts = UiConfig::default().status_bar.warn_contexts;
+            let badges = badges(term.shell_environment(), &warn_contexts);
+            badges.into_iter().map(|badge| (badge.text(), badge.warn)).collect()
         };
         let badge = |text: &str, warn| (text.to_owned(), warn);
 
@@ -474,7 +482,8 @@ mod tests {
             texts("kube=eu-prod-1&kube_ns=web&os_cloud=lab"),
             [badge("k8s eu-prod-1/web", true), badge("openstack lab", false),]
         );
-        assert_eq!(texts("kube=products"), [badge("k8s products", false)]);
+        assert_eq!(texts("kube=EU-PRD"), [badge("k8s EU-PRD", true)]);
+        assert_eq!(texts("kube=staging&kube_ns=prod"), [badge("k8s staging/prod", false)]);
         assert_eq!(texts("aws=a&aws_vault=a"), [badge("aws a", false)]);
     }
 }

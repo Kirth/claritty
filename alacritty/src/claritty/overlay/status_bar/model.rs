@@ -60,7 +60,7 @@ pub struct Git {
     pub is_count_stale: bool,
 }
 
-/// Something about the environment of the shell, like `nix: dev shell`.
+/// Something about the environment of the shell, like `nix: dev shell`, or only a label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Badge {
     pub label: String,
@@ -416,6 +416,9 @@ impl Git {
 impl Badge {
     fn segment(&self) -> Segment {
         let tone = if self.is_warning { Tone::Warning } else { Tone::Normal };
+        if self.value.is_empty() {
+            return Segment::new(vec![Piece::text(self.label.clone(), tone)]);
+        }
         Segment::new(vec![
             Piece::text(format!("{}: ", self.label), Tone::Dim),
             Piece::new(Content::Elastic(self.value.clone(), MIN_DIRECTORY), tone),
@@ -679,6 +682,19 @@ mod tests {
         let git = Git { head: "a549e8a".into(), is_detached: true, ..Default::default() };
         let model = Model { git: Some(git), ..Default::default() };
         assert_eq!(fit(&model, 100), "detached a549e8a||");
+    }
+
+    #[test]
+    fn badges() {
+        let badge = |label: &str, value: &str, is_warning| Badge {
+            label: label.into(),
+            value: value.into(),
+            is_warning,
+        };
+        let badges = vec![badge("direnv", "", false), badge("k8s", "eu-prod", true)];
+        let bar = Model { badges, ..Default::default() }.fit(|_| true);
+        assert_eq!(text(&bar), "direnv|k8s: eu-prod||");
+        assert_eq!(bar.left[1].pieces[1].tone, Tone::Warning);
     }
 
     #[test]

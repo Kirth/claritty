@@ -13,14 +13,12 @@
 //! The layer copies what changed out of the terminal, which is nothing in most frames. It causes
 //! a frame when the worker has an answer, once per second while a command runs, and once per
 //! minute if there is a clock. Otherwise it waits for others to cause them. The state of the
-//! repository is asked for when the directory changes, when a command finished, and when the window
-//! gets the focus.
+//! repository is asked for when the directory changes, when a command finished, when the shell
+//! reports another branch, and when the window gets the focus.
 //!
-//! # Adding a segment
-//!
-//! Something about the environment of the shell, like a nix shell, only has to be added to the
-//! list in [`StatusBarLayer::environment`]. Everything else follows from that: how it is
-//! drawn, and when there is no room for it.
+//! What the shell integration reports about the environment, which it does at every prompt, needs
+//! no thread. That is the branch, which shows until the thread has read it as well, and the same
+//! [badges] that [context rows](super::context) have. Another one has to be added there.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,11 +31,14 @@ use winit::keyboard::{Key, ModifiersState};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Line;
 use alacritty_terminal::term::{Term, TermMode};
-use claritty_core::{BlockId, BlockState, CommandRecord, RowKind, WorkingDirectory};
+use claritty_core::{
+    BlockId, BlockState, CommandRecord, RowKind, ShellEnvironment, WorkingDirectory,
+};
 use claritty_store::local_hostname;
 
 use crate::claritty::history_cli::local_time_parts;
 use crate::claritty::overlay::blocks::{elapsed, until_next_second};
+use crate::claritty::overlay::context::badges;
 use crate::claritty::overlay::links::command::Editor;
 use crate::claritty::overlay::links::menu::{self, Header, Item as MenuItem};
 use crate::claritty::overlay::links::reader::Reader;
@@ -56,7 +57,7 @@ mod remote;
 mod view;
 mod worker;
 
-pub use config::{BarPosition, StatusBarConfig};
+pub use config::{BarPosition, StatusBarConfig, glob};
 
 use config::SegmentName;
 use git::{Head, Status};
@@ -117,7 +118,12 @@ pub struct StatusBarLayer {
     host_color: Option<egui::Color32>,
     directory: Vec<model::Crumb>,
     git: GitState,
-    environment: Vec<Badge>,
+
+    /// The running command has a shell somewhere else, which reports nothing.
+    is_command_remote: bool,
+    /// Last report of the shell, `None` to look at it again.
+    environment: Option<ShellEnvironment>,
+    badges: Vec<Badge>,
 
     finished: Option<Finished>,
     running: Option<Running>,
@@ -251,7 +257,9 @@ impl StatusBarLayer {
             host_color: None,
             directory: Vec::new(),
             git: GitState::default(),
-            environment: Vec::new(),
+            is_command_remote: false,
+            environment: None,
+            badges: Vec::new(),
             finished: None,
             running: None,
             notify: None,
@@ -295,15 +303,6 @@ impl StatusBarLayer {
         notify
     }
 
-    /// What to show about the environment of the shell, left to right between the state of the
-    /// repository and that of the command.
-    ///
-    /// This is the place for things the shell integration reports. Called with the terminal
-    /// locked whenever the shell reported a directory or a command started or finished.
-    fn environment<T>(&self, _terminal: &Term<T>) -> Vec<Badge> {
-        Vec::new()
-    }
-
     /// Copy what changed out of the terminal.
     fn update<T>(&mut self, terminal: &Term<T>, frame: &FrameInfo) {
         self.update_running(terminal);
@@ -312,6 +311,7 @@ impl StatusBarLayer {
         if self.area.is_none() {
             // Start over when the bar is back.
             self.context = (None, None);
+            self.environment = None;
             self.finished = None;
             self.menu = None;
             self.clicked = None;
@@ -323,9 +323,14 @@ impl StatusBarLayer {
         refresh |= self.update_context(terminal);
         refresh |= terminal.is_focused && !self.focused;
         self.focused = terminal.is_focused;
-        if refresh {
-            self.environment = self.environment(terminal);
+        let is_other_branch = self.update_environment(terminal);
+        if refresh || is_other_branch {
             self.request_git();
+        }
+        // The latest of what the shell and the worker say counts. The worker cannot read the
+        // repositories of other hosts.
+        if is_other_branch || self.repository_directory.is_none() {
+            self.use_reported_branch();
         }
 
         if let Some(running) = &mut self.running {
@@ -394,6 +399,7 @@ impl StatusBarLayer {
             is_local(directory.and_then(|directory| directory.host.as_deref()), self.local_host());
         let block = running.and_then(|block| terminal.block(block));
         let is_command_remote = block.is_some_and(|block| self.reader.is_remote(terminal, block));
+        self.is_command_remote = is_command_remote;
 
         // A command that connects somewhere matters more than where it was started.
         let destination = match block.filter(|_| is_command_remote) {
@@ -424,6 +430,43 @@ impl StatusBarLayer {
         }
         self.repository_directory = directory.cloned();
         true
+    }
+
+    /// Look at what the shell says about its environment. Returns whether the branch is another
+    /// one.
+    fn update_environment<T>(&mut self, terminal: &Term<T>) -> bool {
+        let environment = terminal.shell_environment();
+        if self.environment.as_ref() == Some(environment) {
+            return false;
+        }
+        let badges = badges(environment, &self.config.warn_contexts).into_iter();
+        self.badges = badges
+            .map(|badge| Badge {
+                label: badge.label.into(),
+                value: badge.value,
+                is_warning: badge.warn,
+            })
+            .collect();
+        let is_other_branch = self.reported_branch() != environment.branch.as_deref();
+        self.environment = Some(environment.clone());
+        is_other_branch
+    }
+
+    fn reported_branch(&self) -> Option<&str> {
+        self.environment.as_ref()?.branch.as_deref()
+    }
+
+    /// Show the branch the shell reported, without waiting for the worker.
+    fn use_reported_branch(&mut self) {
+        let shown = self.git.head.as_ref().map(|head| head.name.as_str());
+        let branch = self.reported_branch().filter(|_| !self.is_command_remote);
+        if branch == shown {
+            return;
+        }
+        let root = self.git.head.as_ref().map(|head| &head.root);
+        let root = root.or(self.repository_directory.as_ref()).cloned().unwrap_or_default();
+        let head = branch.map(|branch| Head::reported(root, branch));
+        self.git.set_head(head);
     }
 
     fn local_host(&self) -> Option<&str> {
@@ -540,7 +583,7 @@ impl StatusBarLayer {
                 ahead: status.ahead,
                 behind: status.behind,
                 changed: status.changed,
-                is_stale: is_late,
+                is_stale: is_late && self.reported_branch() != Some(head.name.as_str()),
                 is_count_stale: is_late || self.git.is_status_old,
             }
         });
@@ -560,7 +603,11 @@ impl StatusBarLayer {
                 Vec::new()
             },
             git,
-            badges: self.environment.clone(),
+            badges: if shows(SegmentName::Environment) && !self.is_command_remote {
+                self.badges.clone()
+            } else {
+                Vec::new()
+            },
             state: if shows(SegmentName::State) { self.state() } else { State::None },
             recording: shows(SegmentName::Recording).then_some(recording),
             clock: shows(SegmentName::Clock).then(|| {
@@ -751,6 +798,7 @@ impl OverlayLayer for StatusBarLayer {
 
         // Look at everything again: rules and segments may be others.
         self.context = (None, None);
+        self.environment = None;
         self.repository_directory = None;
         self.finished = None;
     }

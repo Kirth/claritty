@@ -22,6 +22,8 @@ pub enum SegmentName {
     Host,
     Directory,
     Git,
+    /// Nix shell, Kubernetes context, cloud profiles and the like.
+    Environment,
     /// The running command, or how the last one ended.
     State,
     Recording,
@@ -61,13 +63,17 @@ pub struct StatusBarConfig {
     /// The first match counts.
     pub host_rules: Vec<HostRule>,
 
+    /// Names of Kubernetes contexts to warn about, with `*` and `?`. This is also for
+    /// [context rows](crate::claritty::overlay::context).
+    pub warn_contexts: Vec<String>,
+
     /// Parts that may show.
     pub segments: Vec<SegmentName>,
 }
 
 impl Default for StatusBarConfig {
     fn default() -> Self {
-        use SegmentName::{Clock, Directory, Git, Host, Recording, State};
+        use SegmentName::{Clock, Directory, Environment, Git, Host, Recording, State};
         Self {
             enabled: true,
             position: Default::default(),
@@ -75,7 +81,8 @@ impl Default for StatusBarConfig {
             git: true,
             notify_after: 30,
             host_rules: Vec::new(),
-            segments: vec![Host, Directory, Git, State, Recording, Clock],
+            warn_contexts: ["*prod*", "*production*", "*prd*", "*live*"].map(Into::into).into(),
+            segments: vec![Host, Directory, Git, Environment, State, Recording, Clock],
         }
     }
 }
@@ -109,7 +116,7 @@ impl StatusBarConfig {
 
 /// Whether text matches a pattern in which `*` stands for anything and `?` for one character. Case
 /// does not matter.
-fn glob(pattern: &str, text: &str) -> bool {
+pub fn glob(pattern: &str, text: &str) -> bool {
     let lower = |text: &str| text.to_lowercase().chars().collect::<Vec<_>>();
     let (pattern, text) = (lower(pattern), lower(text));
 
@@ -166,6 +173,7 @@ mod tests {
             clock = true
             git = false
             notify_after = 0
+            warn_contexts = ["eu-*"]
             segments = ["host", "Git", "clock"]
             host_rules = [
                 { pattern = "*prod*", label = "PROD", color = "#ff0000" },
@@ -176,6 +184,7 @@ mod tests {
         .unwrap();
         assert_eq!(config.reserved(), Some(BarPosition::Top));
         assert_eq!(config.notify_after(), None);
+        assert_eq!(config.warn_contexts, ["eu-*"]);
         assert!(config.shows(SegmentName::Host) && config.shows(SegmentName::Clock));
         assert!(!config.shows(SegmentName::Git) && !config.shows(SegmentName::State));
 
