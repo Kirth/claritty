@@ -661,6 +661,38 @@ Setting _CLARITTY_SHELL_INTEGRATION=0_ in the environment also disables it.
 
 	Default: _true_
 
+# PROMPT
+
+This section documents the *[prompt]* table of the configuration file.
+
+With the shell integration, Claritty can take care of the prompt of bash, zsh and
+fish: a single symbol in the accent color of the overlay, which is red after a
+command failed. What prompts usually tell is shown elsewhere, see *context_rows*
+in the *[blocks]* table. Prompts set in startup files or by programs like
+_starship_ are not used, and neither are right prompts and mode indicators.
+
+Changes apply to shells started afterwards. To keep the prompt of a single shell,
+set the variable _CLARITTY_PROMPT=0_ in it or its startup file. In the environment
+of Claritty, this applies to all shells.
+
+*managed* = _true_ | _false_
+
+	Replace the prompt of the shell.
+
+	Default: _true_
+
+*symbol* = _"<string>"_
+
+	The prompt, at most 16 characters. A space is added.
+
+	Default: _"❯"_
+
+*symbol_root* = _"<string>"_
+
+	The prompt of root.
+
+	Default: _"#"_
+
 # HISTORY
 
 This section documents the *[history]* table of the configuration file.
@@ -799,6 +831,19 @@ independently of them.
 
 	Show buttons to copy the output, copy the command and paste the command at
 	the prompt while the mouse is on the row of a finished command.
+
+	Default: _true_
+
+*context_rows* = _true_ | _false_
+
+	Have the shell leave an empty row above the prompt if the directory, git
+	branch, host or environment changed since the last one, and show them there:
+	Nix shell or direnv, Kubernetes context, profiles for AWS, OpenStack, Google
+	Cloud and Azure, and Python environments. The directory is a link, see
+	*[links]*.
+
+	There are no such rows if *enabled* is _false_. A change of this option
+	applies to shells started afterwards.
 
 	Default: _true_
 

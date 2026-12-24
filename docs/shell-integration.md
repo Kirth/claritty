@@ -15,6 +15,8 @@ every prompt and command:
 | `OSC 133 ; E ; alias_url=EXPANSION`     | Follows a `C` that could not tell about an alias |
 | `OSC 133 ; P ; k=r`                     | A right prompt starts                            |
 | `OSC 133 ; P ; k=r ; end`               | A right prompt ends                              |
+| `OSC 133 ; P ; k=e ; env=FACTS`         | What is active in the environment                |
+| `OSC 133 ; P ; k=c`                     | The cursor is on an empty row for the context    |
 
 If the first word of the command is an alias, `C` also has the option `alias_url=EXPANSION`: what
 the shell replaces that word with, percent-encoded. With `alias ll='ls -l'` the command `ll src` is
@@ -26,6 +28,73 @@ is expanded further. This is how Claritty knows that the output of `ll` is that 
 around a right prompt (`RPROMPT` in zsh, `fish_right_prompt` in fish) are part of that. They tell it
 from something you typed: Claritty only runs commands for you, like `cd` for a directory you
 clicked, while the command line is empty.
+
+### Environment
+
+`FACTS` are pairs of `key=value` joined with `&`, with percent-encoded values:
+
+```
+OSC 133 ; P ; k=e ; env=branch=feat%2Fx&nix=impure&kube=eu-prod&kube_ns=web ST
+```
+
+They are sent before every prompt, after `OSC 7`, and replace all earlier ones: what is missing is
+not active. Unknown keys are ignored. All of it is at most 1024 bytes long, and a value at most 256.
+Control characters are removed.
+
+| Key          | Value                                                                     |
+|--------------|---------------------------------------------------------------------------|
+| `branch`     | git branch of the directory, or 7 characters of a detached `HEAD`         |
+| `nix`        | `IN_NIX_SHELL`                                                            |
+| `nix_name`   | `name`, inside of a Nix shell                                             |
+| `direnv`     | `DIRENV_DIR` without the `-` in front                                     |
+| `kube`       | Current context of the files in `KUBECONFIG`, or of `~/.kube/config`      |
+| `kube_ns`    | Namespace of that context, if it has one                                  |
+| `kubeconfig` | `1` if `KUBECONFIG` is set                                                |
+| `aws`        | `AWS_PROFILE`                                                             |
+| `aws_vault`  | `AWS_VAULT`                                                               |
+| `os_cloud`   | `OS_CLOUD`                                                                |
+| `gcp`        | `GOOGLE_CLOUD_PROJECT`, or `CLOUDSDK_ACTIVE_CONFIG_NAME`                  |
+| `azure`      | `AZURE_SUBSCRIPTION_NAME`, or `AZURE_SUBSCRIPTION`                        |
+| `venv`       | Last component of `VIRTUAL_ENV`                                           |
+| `conda`      | Last component of `CONDA_DEFAULT_ENV`, unless it is `base`                |
+
+Nothing else from the environment is sent. The scripts start no program to find these out: they read
+`.git/HEAD` and the Kubernetes configuration (up to 8 files of 256 KiB) themselves.
+
+### Context rows
+
+If the directory, the host or one of the facts (but for `kubeconfig`) differs from the last prompt,
+the scripts put `OSC 133 ; P ; k=c` and a line feed in front of the prompt, before the `A`. That
+leaves an empty row, on which Claritty shows what it knows about the block below: directory, branch,
+host if it is another one, and what is active in the environment. The first prompt has such a row, and
+so has the first one after `clear`, `reset` or Ctrl+L. The rest of the prompts do not.
+
+It is a normal empty line for everything else: it is copied as one, and programs may write over it, in
+which case nothing is shown there.
+
+The scripts only do this if `CLARITTY_CONTEXT_ROWS` is `1`, which Claritty sets unless
+`context_rows = false` or `enabled = false` in the `[blocks]` section of the configuration.
+
+## The prompt
+
+Claritty replaces the prompt with a single symbol, which is red after a command failed:
+
+```toml
+[prompt]
+managed = true
+symbol = "❯"
+symbol_root = "#"
+```
+
+With `managed = false` your own prompt stays. This applies to shells started afterwards. To decide
+that for a single shell, set `CLARITTY_PROMPT=0` in it or in its startup file; the next prompt is
+yours again. In Claritty's environment it applies to all shells.
+
+The scripts set the prompt last, after your startup files and hooks. That works with starship,
+oh-my-posh, powerlevel10k (including its instant and transient prompt) and pure as well: they run, but
+what they come up with is not shown. Right prompts, indicators of the vi mode and prefixes like
+`(venv)` are not shown either. If you do not want your prompt back, removing the program that makes it
+from your startup files makes the shell faster.
 
 ## Automatic loading
 
@@ -76,9 +145,15 @@ and source it at the end of the shell's startup file:
 test -r ~/.claritty.fish; and source ~/.claritty.fish
 ```
 
+The remote prompt is left alone, and there are no context rows, since the variables that ask for them
+are not there. To have both, let ssh pass them on: `SendEnv CLARITTY_PROMPT* CLARITTY_CONTEXT_ROWS`
+in `~/.ssh/config`, and `AcceptEnv` with the same names in the configuration of the server. Or set
+`CLARITTY_PROMPT=managed` and `CLARITTY_CONTEXT_ROWS=1` in the startup file on that host.
+
 Loading a script twice is harmless. The scripts are also in `extra/shell-integration` in the
 source tree. tmux and other multiplexers interpret these sequences themselves and may not pass
-them on to Claritty.
+them on to Claritty. For that reason the scripts leave the prompt alone and print no context rows
+if `TERM` starts with `tmux` or `screen`.
 
 ## Environment variables
 
@@ -86,6 +161,12 @@ them on to Claritty.
 - `CLARITTY_SHELL_INTEGRATION_DIR`: set by Claritty for the shells it loads the integration into,
   the directory holding the scripts. It lives in `$XDG_RUNTIME_DIR/claritty`, or in
   `~/.cache/claritty` when there is no runtime directory.
+- `CLARITTY_PROMPT`: `managed` if the prompt is to be replaced, checked at every prompt. Set it to `0`
+  to keep yours.
+- `CLARITTY_PROMPT_SYMBOL`, `CLARITTY_PROMPT_SYMBOL_ROOT`: the prompt.
+- `CLARITTY_PROMPT_ACCENT`, `CLARITTY_PROMPT_ERROR`: its colors, as parameters of the escape sequence
+  `CSI ... m`. The first is the accent color of the overlay.
+- `CLARITTY_CONTEXT_ROWS`: `1` if there are to be context rows.
 - `CLARITTY_SI_*`: private, removed while the shell starts.
 
 ## Limitations
@@ -94,11 +175,16 @@ them on to Claritty.
 - bash reports the command as it is in its history: compound commands typed on several lines are
   joined. Lines that do not enter the history (`HISTCONTROL`, `HISTIGNORE`) are reported without
   their text; with `ignoredups` or `ignoreboth` that includes repeated commands.
+- bash without `promptvars` (`shopt -u promptvars`) does not report commands.
 - Aliases are only reported for names made of letters, digits and `_.+:%,-`, and up to 1024
   characters. Functions are not aliases: for a function `ll` nothing is reported. fish makes its
   aliases into functions but remembers what they are, so those work, and so do the `ls`, `ll` and
   `la` it comes with.
 - zsh themes that rebuild `PS1` in their own hook and replace the `zle-line-init` widget without
   calling the previous one (oh-my-posh) hide the end of the very first prompt.
+- In fish, context rows above your own prompt are left out with vi key bindings, as the mode would be
+  shown on them.
+- The Kubernetes configuration is read the way `kubectl` writes it. Other YAML, like `{...}` on a
+  single line, is not understood.
 - The integration is not loaded when `$SHELL` is unset and no shell is configured, nor into the
   default login bash on macOS.
