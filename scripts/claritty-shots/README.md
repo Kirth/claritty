@@ -127,7 +127,8 @@ words.
   100x30 grid, padding 8x6 without dynamic padding, no decorations, DejaVu Sans
   Mono 11 (cell 9x18 px), Alacritty's default palette spelled out, a
   non-blinking block cursor (text fields of the overlay follow it),
-  `TERM=xterm-256color`. Cell coordinates are turned into pixels from the live
+  `TERM=xterm-256color`, no map of commands at the right edge (it would show in every shot taken
+  while scrolled up; the `block-map*` scenarios turn it on). Cell coordinates are turned into pixels from the live
   window geometry: width = cols x cell + 2 x padding.
 - **Fonts.** A private `fonts.conf` lists only the Nix-provided DejaVu
   directory (`$CLARITTY_SHOTS_FONT_DIR` from `flake.nix`), so the host's fonts

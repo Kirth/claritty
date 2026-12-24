@@ -35,6 +35,10 @@ italic = { family = "DejaVu Sans Mono", style = "Oblique" }
 bold_italic = { family = "DejaVu Sans Mono", style = "Bold Oblique" }
 size = 11.0
 
+# The map shows while scrolled up, and for a moment longer. Only the block-map* scenarios want that.
+[blocks]
+map = "Never"
+
 [cursor]
 style = { shape = "Block", blinking = "Never" }
 unfocused_hollow = true
