@@ -178,8 +178,8 @@ pub struct PrimaryColors {
 impl Default for PrimaryColors {
     fn default() -> Self {
         PrimaryColors {
-            background: Rgb::new(0x18, 0x18, 0x18),
-            foreground: Rgb::new(0xd8, 0xd8, 0xd8),
+            background: Rgb::new(0x14, 0x1a, 0x24),
+            foreground: Rgb::new(0xc8, 0xd0, 0xdc),
             bright_foreground: Default::default(),
             dim_foreground: Default::default(),
         }
@@ -201,14 +201,14 @@ pub struct NormalColors {
 impl Default for NormalColors {
     fn default() -> Self {
         NormalColors {
-            black: Rgb::new(0x18, 0x18, 0x18),
-            red: Rgb::new(0xac, 0x42, 0x42),
-            green: Rgb::new(0x90, 0xa9, 0x59),
-            yellow: Rgb::new(0xf4, 0xbf, 0x75),
-            blue: Rgb::new(0x6a, 0x9f, 0xb5),
-            magenta: Rgb::new(0xaa, 0x75, 0x9f),
-            cyan: Rgb::new(0x75, 0xb5, 0xaa),
-            white: Rgb::new(0xd8, 0xd8, 0xd8),
+            black: Rgb::new(0x1c, 0x24, 0x31),
+            red: Rgb::new(0xe8, 0x71, 0x6f),
+            green: Rgb::new(0x86, 0xc4, 0x7e),
+            yellow: Rgb::new(0xe3, 0xb2, 0x5a),
+            blue: Rgb::new(0x7f, 0xb0, 0xf0),
+            magenta: Rgb::new(0xb4, 0x97, 0xe0),
+            cyan: Rgb::new(0x56, 0xc7, 0xc2),
+            white: Rgb::new(0xc8, 0xd0, 0xdc),
         }
     }
 }
@@ -227,18 +227,16 @@ pub struct BrightColors {
 
 impl Default for BrightColors {
     fn default() -> Self {
-        // Generated with oklab by multiplying brightness by 1.12 and then adjusting numbers
-        // to make them look "nicer". Yellow color was generated the same way, however the first
-        // srgb representable color was picked.
+        // Claritty's palette, as in its mockups.
         BrightColors {
-            black: Rgb::new(0x6b, 0x6b, 0x6b),
-            red: Rgb::new(0xc5, 0x55, 0x55),
-            green: Rgb::new(0xaa, 0xc4, 0x74),
-            yellow: Rgb::new(0xfe, 0xca, 0x88),
-            blue: Rgb::new(0x82, 0xb8, 0xc8),
-            magenta: Rgb::new(0xc2, 0x8c, 0xb8),
-            cyan: Rgb::new(0x93, 0xd3, 0xc3),
-            white: Rgb::new(0xf8, 0xf8, 0xf8),
+            black: Rgb::new(0x6f, 0x7b, 0x8e),
+            red: Rgb::new(0xf0, 0x8b, 0x89),
+            green: Rgb::new(0xa0, 0xd6, 0x99),
+            yellow: Rgb::new(0xef, 0xc5, 0x7a),
+            blue: Rgb::new(0x8f, 0xb8, 0xf5),
+            magenta: Rgb::new(0xc8, 0xb0, 0xee),
+            cyan: Rgb::new(0x7f, 0xd9, 0xd4),
+            white: Rgb::new(0xe6, 0xeb, 0xf2),
         }
     }
 }
@@ -257,16 +255,16 @@ pub struct DimColors {
 
 impl Default for DimColors {
     fn default() -> Self {
-        // Generated with builtin alacritty's color dimming function.
+        // The normal colors at two thirds of their brightness.
         DimColors {
-            black: Rgb::new(0x0f, 0x0f, 0x0f),
-            red: Rgb::new(0x71, 0x2b, 0x2b),
-            green: Rgb::new(0x5f, 0x6f, 0x3a),
-            yellow: Rgb::new(0xa1, 0x7e, 0x4d),
-            blue: Rgb::new(0x45, 0x68, 0x77),
-            magenta: Rgb::new(0x70, 0x4d, 0x68),
-            cyan: Rgb::new(0x4d, 0x77, 0x70),
-            white: Rgb::new(0x8e, 0x8e, 0x8e),
+            black: Rgb::new(0x13, 0x18, 0x20),
+            red: Rgb::new(0x9b, 0x4b, 0x4a),
+            green: Rgb::new(0x59, 0x83, 0x54),
+            yellow: Rgb::new(0x97, 0x77, 0x3c),
+            blue: Rgb::new(0x55, 0x75, 0xa0),
+            magenta: Rgb::new(0x78, 0x65, 0x95),
+            cyan: Rgb::new(0x39, 0x85, 0x81),
+            white: Rgb::new(0x85, 0x8b, 0x93),
         }
     }
 }
