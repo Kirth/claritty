@@ -494,9 +494,7 @@ fn other_programs_pass_everything_else_through() {
 
 /// The files for real Nix shells, with the packages this was built with.
 fn nix_home(rc: &str) -> Option<Home> {
-    if find_shell("nix").is_none() {
-        return None;
-    }
+    find_shell("nix")?;
     let flake = include_str!("../../../../../flake.lock");
     let lock: serde_json::Value = serde_json::from_str(flake).unwrap();
     let revision = lock["nodes"]["nixpkgs"]["locked"]["rev"].as_str().unwrap().to_owned();

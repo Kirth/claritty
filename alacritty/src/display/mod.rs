@@ -1116,8 +1116,7 @@ impl Display {
                 let point = Point::new(start_line + i, Column(0));
                 self.renderer.draw_string(
                     point,
-                    fg,
-                    bg,
+                    (fg, bg),
                     message_text.chars(),
                     &size_info,
                     &self.row_offsets,
@@ -1299,8 +1298,7 @@ impl Display {
 
         self.renderer.draw_string(
             start,
-            fg,
-            bg,
+            (fg, bg),
             visible_text.chars(),
             &self.size_info,
             &self.row_offsets,
@@ -1435,8 +1433,7 @@ impl Display {
 
             self.renderer.draw_string(
                 point,
-                fg,
-                bg,
+                (fg, bg),
                 uri,
                 &self.size_info,
                 &self.row_offsets,
@@ -1459,8 +1456,7 @@ impl Display {
 
         self.renderer.draw_string(
             point,
-            fg,
-            bg,
+            (fg, bg),
             text.chars(),
             &self.size_info,
             &self.row_offsets,
@@ -1488,8 +1484,7 @@ impl Display {
         let glyph_cache = &mut self.glyph_cache;
         self.renderer.draw_string(
             point,
-            fg,
-            bg,
+            (fg, bg),
             timing.chars(),
             &self.size_info,
             &self.row_offsets,
@@ -1525,8 +1520,7 @@ impl Display {
             let glyph_cache = &mut self.glyph_cache;
             self.renderer.draw_string(
                 point,
-                fg,
-                bg,
+                (fg, bg),
                 text.chars(),
                 &self.size_info,
                 &self.row_offsets,

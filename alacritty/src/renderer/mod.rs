@@ -193,11 +193,12 @@ impl Renderer {
 
     /// Draw a string in a variable location. Used for printing the render timer, warnings and
     /// errors.
+    ///
+    /// The colors are those of the text and of its background.
     pub fn draw_string(
         &mut self,
         point: Point<usize>,
-        fg: Rgb,
-        bg: Rgb,
+        (fg, bg): (Rgb, Rgb),
         string_chars: impl Iterator<Item = char>,
         size_info: &SizeInfo,
         row_offsets: &RowOffsets,
