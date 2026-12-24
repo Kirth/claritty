@@ -217,6 +217,7 @@ mod gl_state;
 mod history;
 mod input;
 mod links;
+mod status_bar;
 mod theme;
 
 pub use blocks::{BlocksConfig, BlocksLayer, copy_last_output, jump_to_prompt};
@@ -225,6 +226,7 @@ pub use frame::FrameInfo;
 pub use history::HistoryLayer;
 pub use input::handle_window_event;
 pub use links::Links;
+pub use status_bar::{BarPosition, StatusBarConfig, StatusBarLayer};
 pub use theme::{OverlayConfig, Theme};
 
 use damage::{PxRect, ShapeDamage};
@@ -246,6 +248,7 @@ fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
     let mut layers: Vec<Box<dyn OverlayLayer>> = vec![
         Box::new(BlocksLayer::new(config)),
         Box::new(LinksLayer::new(config)),
+        Box::new(StatusBarLayer::new(config)),
         Box::new(HistoryLayer::new(config)),
     ];
     if config.debug.overlay_demo {
@@ -457,6 +460,9 @@ pub enum OverlayAction {
     /// Start a program detached from the terminal, in the shell's working directory.
     #[allow(dead_code, reason = "API for feature layers, not used by the demo")]
     Spawn { program: String, args: Vec<String> },
+
+    /// Open the history palette, or close it.
+    ToggleHistory,
 
     /// Hide the layer that emitted this, through [`OverlayLayer::close`].
     ///
@@ -697,6 +703,11 @@ impl Overlay {
     /// The first layer of type `L`.
     pub fn layer_mut<L: OverlayLayer>(&mut self) -> Option<&mut L> {
         self.layers.iter_mut().find_map(|layer| (layer.as_mut() as &mut dyn Any).downcast_mut())
+    }
+
+    /// Where the status bar needs a row of the window, if it is shown.
+    pub fn status_bar_position(&mut self) -> Option<BarPosition> {
+        self.layer_mut::<StatusBarLayer>()?.position()
     }
 
     /// Whether any layer is visible.
@@ -1123,6 +1134,11 @@ pub fn process_pending<T: EventListener, A: ActionContext<T>>(processor: &mut Pr
             },
             OverlayAction::Scroll(scroll) => ctx.scroll(scroll),
             OverlayAction::Spawn { program, args } => ctx.spawn_daemon(&program, args.as_slice()),
+            OverlayAction::ToggleHistory => {
+                if let Some(history) = ctx.display().overlay.layer_mut::<HistoryLayer>() {
+                    history.toggle();
+                }
+            },
             // Handled while running the layers.
             OverlayAction::Close => (),
         }

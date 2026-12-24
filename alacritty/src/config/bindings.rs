@@ -262,6 +262,12 @@ pub enum Action {
     /// Open or close the Claritty history palette.
     ToggleHistorySearch,
 
+    /// Show or hide the Claritty status bar.
+    ToggleStatusBar,
+
+    /// Send a notification when the running command finishes, or do not.
+    NotifyWhenDone,
+
     /// No action.
     None,
 }

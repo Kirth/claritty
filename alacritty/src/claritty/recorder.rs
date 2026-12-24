@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
@@ -94,13 +94,50 @@ fn expand_home(path: &Path) -> PathBuf {
     }
 }
 
-/// Everyone who wants to know about commands written by this process.
+/// Whether the writer of this process works, a [`RecorderState`].
+static STATE: AtomicU8 = AtomicU8::new(RecorderState::Starting as u8);
+
+/// What became of opening the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecorderState {
+    /// Nothing is known yet.
+    Starting,
+    Recording,
+    /// Commands are not recorded because of an error, which was logged.
+    Unavailable,
+}
+
+impl RecorderState {
+    pub fn current() -> Self {
+        match STATE.load(Ordering::Acquire) {
+            state if state == Self::Recording as u8 => Self::Recording,
+            state if state == Self::Unavailable as u8 => Self::Unavailable,
+            _ => Self::Starting,
+        }
+    }
+
+    fn set(self) {
+        if STATE.swap(self as u8, Ordering::AcqRel) != self as u8 {
+            Listener::notify(Topic::State);
+        }
+    }
+}
+
+/// What a [`Listener`] is told about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Topic {
+    Written,
+    State,
+}
+
+/// Everyone who wants to know about commands written by this process, or its [`RecorderState`].
 static LISTENERS: Mutex<Vec<Weak<Listener>>> = Mutex::new(Vec::new());
 
 /// Learns about commands written to the history of this process, until it is dropped.
 ///
 /// Commands recorded by other processes are not noticed.
 pub struct Listener {
+    topic: Topic,
     written: AtomicBool,
     wake: Mutex<Box<dyn Fn() + Send>>,
 }
@@ -108,8 +145,18 @@ pub struct Listener {
 impl Listener {
     /// `wake` is called from another thread after something was written.
     pub fn new(wake: impl Fn() + Send + 'static) -> Arc<Self> {
+        Self::register(Topic::Written, wake)
+    }
+
+    /// `wake` is called, possibly from another thread, when [`RecorderState::current`] changes.
+    /// This listener does not learn about commands.
+    pub fn for_state(wake: impl Fn() + Send + 'static) -> Arc<Self> {
+        Self::register(Topic::State, wake)
+    }
+
+    fn register(topic: Topic, wake: impl Fn() + Send + 'static) -> Arc<Self> {
         let wake = Mutex::new(Box::new(wake) as Box<dyn Fn() + Send>);
-        let listener = Arc::new(Self { written: AtomicBool::new(false), wake });
+        let listener = Arc::new(Self { topic, written: AtomicBool::new(false), wake });
         let mut listeners = LISTENERS.lock().unwrap_or_else(PoisonError::into_inner);
         listeners.retain(|listener| listener.strong_count() > 0);
         listeners.push(Arc::downgrade(&listener));
@@ -121,12 +168,12 @@ impl Listener {
         self.written.swap(false, Ordering::AcqRel)
     }
 
-    fn notify_all() {
+    fn notify(topic: Topic) {
         let listeners: Vec<_> = {
             let listeners = LISTENERS.lock().unwrap_or_else(PoisonError::into_inner);
             listeners.iter().filter_map(Weak::upgrade).collect()
         };
-        for listener in listeners {
+        for listener in listeners.iter().filter(|listener| listener.topic == topic) {
             listener.written.store(true, Ordering::Release);
             (listener.wake.lock().unwrap_or_else(PoisonError::into_inner))();
         }
@@ -249,6 +296,7 @@ impl Writer {
             Ok(thread) => Some(Self { config, sender, thread }),
             Err(err) => {
                 warn!("Command history is unavailable: {err}");
+                RecorderState::Unavailable.set();
                 None
             },
         }
@@ -260,10 +308,12 @@ impl Writer {
             Err(err) => {
                 let path = config.resolved_path();
                 warn!("Command history is unavailable ({}): {err}", path.display());
+                RecorderState::Unavailable.set();
                 return;
             },
         };
 
+        RecorderState::Recording.set();
         let handle = recorder.handle();
         while let Ok(command) = receiver.recv() {
             handle.record(command);
@@ -272,7 +322,7 @@ impl Writer {
             }
             // Waits until they are in the database, for those who want to look at them there.
             if handle.flush().is_ok() {
-                Listener::notify_all();
+                Listener::notify(Topic::Written);
             }
         }
 

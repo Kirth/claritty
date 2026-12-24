@@ -35,7 +35,7 @@ use alacritty_terminal::term::{ClipboardType, Term, TermMode, point_to_viewport}
 use alacritty_terminal::vi_mode::ViMotion;
 use alacritty_terminal::vte::ansi::{ClearMode, Handler};
 
-use crate::claritty::overlay::{self, DemoLayer, HistoryLayer};
+use crate::claritty::overlay::{self, DemoLayer, HistoryLayer, StatusBarLayer};
 use crate::clipboard::Clipboard;
 #[cfg(target_os = "macos")]
 use crate::config::window::Decorations;
@@ -415,6 +415,19 @@ impl<T: EventListener> Execute<T> for Action {
             Action::ToggleHistorySearch => {
                 if let Some(history) = ctx.display().overlay.layer_mut::<HistoryLayer>() {
                     history.toggle();
+                    ctx.mark_dirty();
+                }
+            },
+            Action::ToggleStatusBar => {
+                if let Some(bar) = ctx.display().overlay.layer_mut::<StatusBarLayer>() {
+                    bar.toggle();
+                    ctx.display().pending_update.dirty = true;
+                }
+            },
+            Action::NotifyWhenDone => {
+                if let Some(bar) = ctx.display().overlay.layer_mut::<StatusBarLayer>()
+                    && bar.toggle_notify()
+                {
                     ctx.mark_dirty();
                 }
             },

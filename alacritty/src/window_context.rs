@@ -29,7 +29,9 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::tty;
+use claritty_core::CommandRecord;
 
+use crate::claritty::overlay::StatusBarLayer;
 use crate::claritty::{overlay, shell_integration};
 use crate::cli::{ParsedOptions, WindowOptions};
 use crate::clipboard::Clipboard;
@@ -296,6 +298,7 @@ impl WindowContext {
         if window_config.padding(1.) != self.config.window.padding(1.)
             || window_config.dynamic_padding != self.config.window.dynamic_padding
             || window_config.resize_increments != self.config.window.resize_increments
+            || old_config.status_bar != self.config.status_bar
         {
             self.display.pending_update.dirty = true;
         }
@@ -501,6 +504,15 @@ impl WindowContext {
             && !matches!(event, WinitEvent::WindowEvent { event: WindowEvent::RedrawRequested, .. })
         {
             self.display.window.request_redraw();
+        }
+    }
+
+    /// A command reported by the shell finished.
+    pub fn command_finished(&mut self, record: &CommandRecord) {
+        let focused = self.terminal.lock().is_focused;
+        let Some(bar) = self.display.overlay.layer_mut::<StatusBarLayer>() else { return };
+        if bar.command_finished(record, focused) && !focused {
+            self.display.window.set_urgent(true);
         }
     }
 

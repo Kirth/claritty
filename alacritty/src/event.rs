@@ -468,7 +468,8 @@ impl ApplicationHandler<Event> for Processor {
             },
             // Not batched, so it is not lost when the window closes right after.
             (EventType::Terminal(TerminalEvent::CommandFinished(record)), Some(window_id)) => {
-                if let Some(window_context) = self.windows.get(window_id) {
+                if let Some(window_context) = self.windows.get_mut(window_id) {
+                    window_context.command_finished(&record);
                     self.history.record(*window_id, &window_context.config().history, record);
                 }
             },

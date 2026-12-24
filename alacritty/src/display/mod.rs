@@ -36,7 +36,7 @@ use alacritty_terminal::term::{
 };
 use alacritty_terminal::vte::ansi::{CursorShape, NamedColor};
 
-use crate::claritty::overlay::{CellRange, Overlay};
+use crate::claritty::overlay::{BarPosition, CellRange, Overlay};
 use crate::config::UiConfig;
 use crate::config::debug::RendererPreference;
 use crate::config::font::Font;
@@ -76,6 +76,12 @@ const BACKWARD_SEARCH_LABEL: &str = "Backward Search: ";
 
 /// The character used to shorten the visible text like uri preview or search regex.
 const SHORTENER: char = '…';
+
+/// Fewest lines a window needs for a status bar: one is left while searching.
+const MIN_STATUS_BAR_LINES: usize = 3;
+
+/// Most padding of the window the status bar uses, relative to the height of a line.
+const MAX_STATUS_BAR_PADDING: f32 = 0.35;
 
 /// Color which is used to highlight damaged rects when debugging.
 const DAMAGE_RECT_COLOR: Rgb = Rgb::new(255, 0, 255);
@@ -159,8 +165,14 @@ pub struct SizeInfo<T = f32> {
     /// Horizontal window padding.
     padding_x: T,
 
-    /// Vertical window padding.
+    /// Space between the top of the window and the grid, with a status bar at the top included.
     padding_y: T,
+
+    /// Vertical window padding below the grid, without anything drawn there.
+    padding_bottom: T,
+
+    /// Position and height of Claritty's status bar, which is on neither if it has no height.
+    status_bar: (T, T),
 
     /// Number of lines in the viewport.
     screen_lines: usize,
@@ -178,6 +190,8 @@ impl From<SizeInfo<f32>> for SizeInfo<u32> {
             cell_height: size_info.cell_height as u32,
             padding_x: size_info.padding_x as u32,
             padding_y: size_info.padding_y as u32,
+            padding_bottom: size_info.padding_bottom as u32,
+            status_bar: (size_info.status_bar.0 as u32, size_info.status_bar.1 as u32),
             screen_lines: size_info.screen_lines,
             columns: size_info.columns,
         }
@@ -225,6 +239,11 @@ impl<T: Clone + Copy> SizeInfo<T> {
     pub fn padding_y(&self) -> T {
         self.padding_y
     }
+
+    #[inline]
+    pub fn padding_bottom(&self) -> T {
+        self.padding_bottom
+    }
 }
 
 impl SizeInfo<f32> {
@@ -256,9 +275,47 @@ impl SizeInfo<f32> {
             cell_height,
             padding_x: padding_x.floor(),
             padding_y: padding_y.floor(),
+            padding_bottom: padding_y.floor(),
+            status_bar: (0., 0.),
             screen_lines,
             columns,
         }
+    }
+
+    /// Take a row from the grid for Claritty's status bar.
+    ///
+    /// The bar is at the edge of the window, and higher than a row if there is padding to use. It
+    /// has to be reserved before anything else, see [`Self::available_lines`]. Nothing happens if
+    /// the window is too small to share.
+    pub fn reserve_status_bar(&mut self, position: BarPosition) {
+        if self.screen_lines < MIN_STATUS_BAR_LINES {
+            return;
+        }
+        self.reserve_lines(1);
+
+        let extra = self.padding_y.min((self.cell_height * MAX_STATUS_BAR_PADDING).floor());
+        let height = self.cell_height + extra;
+        let y = match position {
+            BarPosition::Top => {
+                self.padding_y += self.cell_height;
+                0.
+            },
+            BarPosition::Bottom => self.height - height,
+        };
+        self.status_bar = (y, height);
+    }
+
+    /// Top and height of the status bar.
+    #[inline]
+    pub fn status_bar(&self) -> Option<(f32, f32)> {
+        Some(self.status_bar).filter(|(_, height)| *height > 0.)
+    }
+
+    /// Lines for the grid, the search and the message bar together.
+    pub fn available_lines(&self) -> usize {
+        let height = self.height - self.padding_y - self.padding_bottom;
+        let is_below = self.status_bar().is_some_and(|(y, _)| y > 0.);
+        ((height / self.cell_height) as usize).saturating_sub(usize::from(is_below))
     }
 
     #[inline]
@@ -454,7 +511,7 @@ impl Display {
         let viewport_size = window.inner_size();
 
         // Create new size with at least one column and row.
-        let size_info = SizeInfo::new(
+        let mut size_info = SizeInfo::new(
             viewport_size.width as f32,
             viewport_size.height as f32,
             cell_width,
@@ -463,6 +520,9 @@ impl Display {
             padding.1,
             config.window.dynamic_padding && config.window.dimensions().is_none(),
         );
+        if let Some(position) = config.status_bar.reserved() {
+            size_info.reserve_status_bar(position);
+        }
 
         info!("Cell size: {cell_width} x {cell_height}");
         info!("Padding: {} x {}", size_info.padding_x(), size_info.padding_y());
@@ -709,6 +769,11 @@ impl Display {
             config.window.dynamic_padding,
         );
 
+        // From the edge of the window: status bar, message bar, search, grid.
+        if let Some(position) = self.overlay.status_bar_position() {
+            new_size.reserve_status_bar(position);
+        }
+
         // Update number of column/lines in the viewport.
         let search_active = search_state.history_index.is_some();
         let message_bar_lines = message_buffer.message().map_or(0, |m| m.text(&new_size).len());
@@ -739,6 +804,9 @@ impl Display {
             // Queue renderer update.
             let renderer_update = self.pending_renderer_update.get_or_insert(Default::default());
             renderer_update.resize = true;
+
+            // The grid may have moved without changing its size.
+            self.damage_tracker.frame().mark_fully_damaged();
 
             // Clear focused search match.
             search_state.clear_focused_match();
@@ -1654,7 +1722,9 @@ fn window_size(
     let padding = config.window.padding(scale_factor);
 
     let grid_width = cell_width * dimensions.columns.max(MIN_COLUMNS) as f32;
-    let grid_height = cell_height * dimensions.lines.max(MIN_SCREEN_LINES) as f32;
+    let status_bar_lines = usize::from(config.status_bar.reserved().is_some());
+    let lines = dimensions.lines.max(MIN_SCREEN_LINES) + status_bar_lines;
+    let grid_height = cell_height * lines as f32;
 
     let width = (padding.0).mul_add(2., grid_width).floor();
     let height = (padding.1).mul_add(2., grid_height).floor();

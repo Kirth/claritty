@@ -52,6 +52,9 @@ pub struct FrameInfo {
     pub search_active: bool,
     /// One of Alacritty's own hints (URLs, `OSC 8` links) is highlighted under the pointer.
     pub terminal_hint: bool,
+    /// The [status bar](super::StatusBarLayer), in points. It is outside of the grid, at the top
+    /// or bottom edge of the window.
+    pub status_bar: Option<Rect>,
     /// Colors and fonts derived from the terminal configuration.
     pub theme: Theme,
 }
@@ -72,6 +75,11 @@ impl FrameInfo {
         display_offset: usize,
         theme: Theme,
     ) -> Self {
+        let pixels_per_point = pixels_per_point.max(f32::EPSILON);
+        let status_bar = size.status_bar().map(|(y, height)| {
+            let size = vec2(size.width(), height) / pixels_per_point;
+            Rect::from_min_size(pos2(0., y / pixels_per_point), size)
+        });
         Self {
             width: size.width(),
             height: size.height(),
@@ -81,12 +89,13 @@ impl FrameInfo {
             padding_y: size.padding_y(),
             screen_lines: size.screen_lines(),
             columns: size.columns(),
-            pixels_per_point: pixels_per_point.max(f32::EPSILON),
+            pixels_per_point,
             display_offset,
             pointer: None,
             pointer_covered: false,
             search_active: false,
             terminal_hint: false,
+            status_bar,
             theme,
         }
     }

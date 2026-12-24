@@ -941,7 +941,7 @@ fn place_chips(widths: &[f32], spaces: [f32; 2]) -> (usize, usize) {
 }
 
 /// Duration of a finished command, in at most six characters or so.
-fn format_duration(duration: Duration) -> String {
+pub(super) fn format_duration(duration: Duration) -> String {
     let millis = duration.as_millis();
     let seconds = duration.as_secs();
     let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86400);
@@ -956,7 +956,7 @@ fn format_duration(duration: Duration) -> String {
     }
 }
 
-fn elapsed(started_at: Option<SystemTime>) -> Duration {
+pub(super) fn elapsed(started_at: Option<SystemTime>) -> Duration {
     started_at.and_then(|start| start.elapsed().ok()).unwrap_or_default()
 }
 
@@ -969,7 +969,7 @@ fn format_elapsed(elapsed: Duration) -> String {
 }
 
 /// Time until the timer of a running command changes.
-fn until_next_second(elapsed: Duration) -> Duration {
+pub(super) fn until_next_second(elapsed: Duration) -> Duration {
     Duration::from_secs(1) - Duration::from_nanos(elapsed.subsec_nanos().into()) + TICK_MARGIN
 }
 

@@ -124,6 +124,14 @@ impl Theme {
         mix(self.background, self.foreground, amount)
     }
 
+    /// A color made more like the foreground until text in it is readable on the background.
+    pub fn readable(&self, color: Color32) -> Color32 {
+        (0..=10)
+            .map(|step| mix(color, self.foreground, step as f32 / 10.))
+            .find(|color| contrast(*color, self.background) >= MIN_ACCENT_CONTRAST)
+            .unwrap_or(self.foreground)
+    }
+
     /// Whether the terminal has a dark background.
     pub fn is_dark(&self) -> bool {
         luminance(self.background) < luminance(self.foreground)
