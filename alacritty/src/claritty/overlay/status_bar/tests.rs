@@ -130,6 +130,48 @@ fn typing_after_a_click_takes_it_back() {
 }
 
 #[test]
+fn scopes_are_shown_as_a_chain() {
+    let mut fixture = Fixture::new();
+    let scope = |what: &str| format!("\x1b]133;P;k=scope;{what}\x07");
+    let run = |command: &str| format!("\r\n\x1b]133;C;cmdline_url={command}\x07");
+    let chain = |fixture: &mut Fixture| {
+        fixture.update();
+        let host = fixture.layer.host.clone()?;
+        Some(host.outer.into_iter().chain([host.name]).collect::<Vec<_>>().join(" › "))
+    };
+
+    fixture.print(&scope("here=id=r"));
+    fixture.prompt("box", "/home/me");
+    fixture.print(&(run("nix-shell") + &scope("enter=id=n&kind=nix&name=ops")));
+    assert_eq!(chain(&mut fixture).as_deref(), Some("nix: ops"));
+    fixture.print(&scope("here=id=n"));
+    fixture.report("nix=impure&nix_name=ops");
+    fixture.prompt("box", "/home/me");
+    assert_eq!(chain(&mut fixture).as_deref(), Some("nix: ops"));
+    assert!(fixture.layer.model().badges.is_empty());
+    // Still on this machine.
+    assert_eq!(fixture.layer.directory[0].label, "~");
+
+    fixture.print(&(run("ssh%20jump") + &scope("enter=id=a&kind=ssh&label=deploy@jump&host=jump")));
+    assert_eq!(chain(&mut fixture).as_deref(), Some("nix: ops › deploy@jump"));
+    assert!(fixture.layer.directory.is_empty());
+    fixture.print(&scope("here=id=A"));
+    fixture.prompt("jump", "/srv");
+    // A shell that was not announced, and has not reported anything.
+    fixture.print(&run("ssh%20worker"));
+    assert_eq!(chain(&mut fixture).as_deref(), Some("nix: ops › deploy@jump › worker"));
+    fixture.print("\x1b]133;D;0\x07");
+
+    fixture.print(&scope("exit=id=a&reason=lost&status=255"));
+    fixture.print("\x1b]133;D;255\x07");
+    fixture.prompt("box", "/home/me");
+    assert_eq!(chain(&mut fixture).as_deref(), Some("nix: ops"));
+    fixture.print(&scope("here=id=r"));
+    fixture.prompt("box", "/home/me");
+    assert_eq!(chain(&mut fixture), None);
+}
+
+#[test]
 fn remote_shells_have_a_host() {
     let mut fixture = Fixture::new();
     fixture.prompt("box", "/srv");

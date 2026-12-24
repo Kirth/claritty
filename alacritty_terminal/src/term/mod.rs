@@ -31,6 +31,7 @@ pub mod blocks;
 mod capture;
 pub mod cell;
 pub mod color;
+pub mod scopes;
 pub mod search;
 
 use crate::term::blocks::Blocks;

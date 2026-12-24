@@ -37,6 +37,29 @@
 //! takes longer than that for a shell to run as many commands, and pasting more of them only costs
 //! their output in the history.
 //!
+//! # Scopes
+//!
+//! A command can start another shell, which opens a [scope](super::scopes). While one is open:
+//!
+//! - The block of the command that opened it, its header, is in [`BlockState::Scope`]. It stays the
+//!   active block until the shell inside says something, with everything printed being its output.
+//! - The first `A`, `B`, `C` or `P ; k=c` after that is from the shell inside. The header is set
+//!   aside, along with the output captured so far, and a block in the scope starts. From there on
+//!   marks mean what they always do. A shell announced not to have the integration has to report
+//!   itself first (`here`), its marks are ignored until then.
+//! - `D` does not end the header, as it is still running.
+//! - The scope is closed by its `exit`, or by a sign of a shell further out: its prompt (`here`), or
+//!   that it opens another scope. The scopes within are closed first. Whatever ran in them ends
+//!   without a status, and the header continues to run. It gets no more rows if there were blocks
+//!   in the scope, but further output is still captured. Its own shell reports its end as usual.
+//!
+//! `here` of an unknown shell while a command runs is from one that nobody announced, so the scope
+//! is inferred from the command line. Without a scope that has any use for it, a mark means what it
+//! would mean if there were no scopes.
+//!
+//! All of this can be forged like other marks. A scope is only opened by a running command, within a
+//! shell that did report itself, so that the next prompt of that shell closes it.
+//!
 //! All line based queries refer to the primary screen; blocks never live on the alternate screen.
 
 use std::cmp::{max, min};
@@ -45,9 +68,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use claritty_core::scope::{ScopeEnter, infer_scope};
 use claritty_core::{
-    BlockId, BlockState, CommandRecord, EnvironmentKey, RowKind, ShellEnvironment, ShellMark,
-    WorkingDirectory, parse_shell_mark, parse_working_directory,
+    BlockId, BlockState, CommandRecord, EnvironmentKey, RowKind, ScopeId, ScopeMark, ScopeReason,
+    ScopeTarget, ShellEnvironment, ShellMark, WorkingDirectory, parse_shell_mark,
+    parse_working_directory,
 };
 use log::debug;
 
@@ -56,6 +81,7 @@ use crate::grid::{Dimensions, Grid, RowMark};
 use crate::index::{Column, Line, Point};
 use crate::term::capture::Capture;
 use crate::term::cell::{Cell, Flags, LineLength};
+use crate::term::scopes::{Integration, MAX_OPEN_SCOPES, Scope, Scopes, Surroundings};
 use crate::term::{Term, TermMode};
 use crate::vte::ansi::Handler;
 
@@ -108,6 +134,12 @@ pub struct Block {
     /// Whether the prompt is showing, the command is running or it finished.
     pub state: BlockState,
 
+    /// Innermost scope at the time the prompt was drawn.
+    pub scope: ScopeId,
+
+    /// The last scope the command opened, if it did.
+    pub launched: Option<ScopeId>,
+
     /// Command line, once the command was started.
     pub command: Option<String>,
 
@@ -152,6 +184,7 @@ pub enum ContextChange {
 impl Block {
     fn new(
         id: BlockId,
+        scope: ScopeId,
         cwd: Option<PathBuf>,
         host: Option<String>,
         environment: Arc<ShellEnvironment>,
@@ -159,6 +192,8 @@ impl Block {
         Self {
             id,
             state: BlockState::Prompt,
+            scope,
+            launched: None,
             command: None,
             alias: None,
             cwd,
@@ -263,7 +298,7 @@ struct Extent {
 
 /// The block whose prompt is showing or whose command is running.
 #[derive(Debug)]
-struct Active {
+pub(super) struct Active {
     id: BlockId,
 
     /// Start of the user's input (`B`), as rows below the prompt line and column.
@@ -289,6 +324,9 @@ struct Active {
 
     /// Whether the command line was read back from the screen, as the shell did not report it.
     read_back: bool,
+
+    /// There are blocks below, of a scope the command opened. It gets no more rows.
+    has_inner_blocks: bool,
 
     /// Lowest line the cursor was moved up from while the command is running. A progress display
     /// drawing over itself does not make the block any shorter.
@@ -330,6 +368,7 @@ pub struct Blocks {
     blocks: VecDeque<Block>,
     next_id: u64,
     active: Option<Active>,
+    scopes: Scopes,
     last_finished: Option<BlockId>,
     working_directory: Option<WorkingDirectory>,
 
@@ -362,6 +401,7 @@ impl Blocks {
             blocks: VecDeque::new(),
             next_id: 0,
             active: None,
+            scopes: Scopes::new(),
             last_finished: None,
             working_directory: None,
             host: None,
@@ -443,7 +483,13 @@ impl Blocks {
         let id = BlockId(self.next_id);
         self.next_id += 1;
 
-        let block = Block::new(id, self.cwd(), self.host.clone(), self.environment.clone());
+        let block = Block::new(
+            id,
+            self.scopes.top().scope.id,
+            self.cwd(),
+            self.host.clone(),
+            self.environment.clone(),
+        );
         self.text_bytes += block.text_bytes();
         self.blocks.push_back(block);
         self.active = Some(Active {
@@ -456,17 +502,22 @@ impl Blocks {
             has_context: false,
             started: None,
             read_back: false,
+            has_inner_blocks: false,
             output_end: None,
         });
 
         id
     }
 
-    /// Keep only blocks in `live` (sorted) and the active block.
+    /// Keep only blocks in `live` (sorted), the active block and the headers of open scopes.
     fn retain_live(&mut self, live: &[BlockId], rows: usize) {
         let active = self.active.as_ref().map(|active| active.id);
-        self.blocks
-            .retain(|block| Some(block.id) == active || live.binary_search(&block.id).is_ok());
+        let scopes = &self.scopes;
+        self.blocks.retain(|block| {
+            Some(block.id) == active
+                || live.binary_search(&block.id).is_ok()
+                || scopes.is_header(block.id)
+        });
         self.text_bytes = self.blocks.iter().map(Block::text_bytes).sum();
         self.prune_threshold =
             max(self.blocks.len() * 2, MIN_PRUNE_THRESHOLD).max(rows / ROWS_PER_BLOCK);
@@ -477,9 +528,12 @@ impl Blocks {
         while self.blocks.len() > 1
             && (self.blocks.len() > MAX_BLOCKS || self.text_bytes > MAX_BLOCK_TEXT_BYTES)
         {
-            if let Some(block) = self.blocks.pop_front() {
-                self.text_bytes -= block.text_bytes();
-            }
+            // Those that opened a scope are still needed. There are few of them, and the newest
+            // block is none if it is in one.
+            let last = self.blocks.len() - 1;
+            let oldest = self.blocks.iter().take(last).position(|b| !self.scopes.is_header(b.id));
+            let Some(block) = oldest.and_then(|index| self.blocks.remove(index)) else { break };
+            self.text_bytes -= block.text_bytes();
         }
     }
 }
@@ -508,6 +562,21 @@ impl<T> Term<T> {
     /// Home directory of the shell whose prompt is showing, if it reported one.
     pub fn shell_home(&self) -> Option<&str> {
         self.blocks.shell_home.as_deref()
+    }
+
+    /// Shells that are open, each started from the one before. The first one is always there.
+    pub fn scopes(&self) -> impl DoubleEndedIterator<Item = &Scope> + ExactSizeIterator {
+        self.blocks.scopes.open()
+    }
+
+    /// The innermost scope, where the next command runs.
+    pub fn current_scope(&self) -> &Scope {
+        &self.blocks.scopes.top().scope
+    }
+
+    /// Look up a scope, `None` once it was closed and many others were since then.
+    pub fn scope(&self, id: ScopeId) -> Option<&Scope> {
+        self.blocks.scopes.get(id)
     }
 
     /// The most recently finished block, while it is still known.
@@ -1044,7 +1113,10 @@ impl<T> Term<T> {
             if active.has_context {
                 self.primary_grid_mut().update_marks(line, |marks| marks.context_to_prompt(block));
             }
-        } else if state == Some(BlockState::Running) && is_active(RowKind::Output) {
+        } else if matches!(state, Some(BlockState::Running | BlockState::Scope))
+            && !active.has_inner_blocks
+            && is_active(RowKind::Output)
+        {
             let grid = self.primary_grid_mut();
             let cursor = grid.cursor.point;
             let last_mark = grid.last_mark_below(line);
@@ -1166,6 +1238,7 @@ impl<T: EventListener> Term<T> {
             self.set_environment(ShellEnvironment::default());
         }
         self.blocks.host = host.clone();
+        self.blocks.scopes.top_mut().has_directory = true;
         self.blocks.working_directory = (!too_long).then_some(working_directory);
         let cwd = self.blocks.cwd();
 
@@ -1192,7 +1265,24 @@ impl<T: EventListener> Term<T> {
         // Blocks live on the primary screen only, but a command may end while a program still
         // shows the alternate screen.
         let alt_screen = self.mode.contains(TermMode::ALT_SCREEN);
+        let starts_block = matches!(
+            mark,
+            ShellMark::PromptStart
+                | ShellMark::InputStart
+                | ShellMark::ContextRow
+                | ShellMark::OutputStart { .. }
+        );
+        if starts_block
+            && !alt_screen
+            && self.blocks.active_state() == Some(BlockState::Scope)
+            && !self.suspend_header()
+        {
+            debug!("Ignoring semantic prompt mark of a shell without integration");
+            return;
+        }
+
         match mark {
+            ShellMark::Scope(mark) => self.scope_mark(mark, alt_screen),
             ShellMark::CommandEnd { exit_code } => self.command_end(exit_code),
             _ if alt_screen => debug!("Ignoring semantic prompt mark on the alternate screen"),
             ShellMark::PromptStart => self.prompt_start(),
@@ -1470,7 +1560,159 @@ impl<T: EventListener> Term<T> {
             Some(BlockState::Running) => self.finish_active(exit_code),
             // Nothing ran: an empty command line or an interrupted prompt.
             Some(BlockState::Prompt) => self.abandon_active(),
+            // The shell inside had nothing to run yet. The command itself is still running.
+            Some(BlockState::Scope) => (),
             _ => self.blocks.active = None,
+        }
+    }
+
+    /// `OSC 133 ; P ; k=scope`: something about a shell inside of another.
+    fn scope_mark(&mut self, mark: ScopeMark, alt_screen: bool) {
+        match mark {
+            ScopeMark::Enter(_) if alt_screen => debug!("Ignoring scope on the alternate screen"),
+            ScopeMark::Enter(enter) => self.enter_scope(*enter),
+            ScopeMark::Up { id } => {
+                let index = self.blocks.scopes.position(&id);
+                if let Some(scope) = index.and_then(|index| self.blocks.scopes.get_mut(index)) {
+                    scope.is_connected = Some(true);
+                }
+            },
+            ScopeMark::Exit { id, status, reason } => {
+                // The first shell takes the terminal along.
+                if let Some(index) = self.blocks.scopes.position(&id).filter(|index| *index > 0) {
+                    self.close_scopes(index, reason, status);
+                }
+            },
+            ScopeMark::Here { id, shell } => self.shell_reported(id, shell),
+        }
+    }
+
+    /// The running command starts a shell.
+    fn enter_scope(&mut self, enter: ScopeEnter) {
+        // Whatever is further in than the shell that sent this is gone.
+        let parent = enter.parent.as_ref().and_then(|id| self.blocks.scopes.position(id));
+        if let Some(parent) = parent {
+            self.close_scopes(parent + 1, ScopeReason::Unknown, None);
+        }
+
+        if self.blocks.scopes.position(&enter.id).is_none()
+            && let Some(header) = self.next_header()
+        {
+            let outside = self.surroundings();
+            let scope = self.blocks.scopes.enter(enter, header, outside);
+            self.launch(header, scope);
+        }
+    }
+
+    /// The block that can open a scope, if there is one.
+    fn next_header(&self) -> Option<BlockId> {
+        let scopes = &self.blocks.scopes;
+        let block = self.blocks.active().filter(|block| block.state == BlockState::Running)?;
+        // Without the prompt of the shell around it nothing would close it for sure.
+        (scopes.top().scope.is_reporting() && scopes.depth() < MAX_OPEN_SCOPES).then_some(block.id)
+    }
+
+    fn launch(&mut self, header: BlockId, scope: ScopeId) {
+        self.blocks.shell_home = None;
+        if let Some(block) = self.blocks.get_mut(header) {
+            block.state = BlockState::Scope;
+            block.launched = Some(scope);
+        }
+    }
+
+    fn surroundings(&self) -> Surroundings {
+        Surroundings {
+            working_directory: self.blocks.working_directory.clone(),
+            host: self.blocks.host.clone(),
+            environment: self.blocks.environment.clone(),
+        }
+    }
+
+    /// A shell is about to show its prompt.
+    fn shell_reported(&mut self, id: String, shell: Option<String>) {
+        if let Some(index) = self.blocks.scopes.position(&id) {
+            self.close_scopes(index + 1, ScopeReason::Unknown, None);
+            self.blocks.scopes.top_mut().scope.report(id, shell);
+            return;
+        }
+
+        // The first one within a scope is the shell that was announced.
+        let state = self.blocks.active_state();
+        if state != Some(BlockState::Running) {
+            self.blocks.scopes.top_mut().scope.report(id, shell);
+            return;
+        }
+
+        let Some(header) = self.next_header() else { return };
+        let inferred = self
+            .blocks
+            .get(header)
+            .and_then(|block| infer_scope(block.command.as_deref()?, block.alias.as_deref()));
+        let (kind, target) =
+            inferred.unwrap_or((claritty_core::ScopeKind::Shell, ScopeTarget::default()));
+        let outside = self.surroundings();
+        let scope = self.blocks.scopes.infer(kind, target, header, outside);
+        self.blocks.scopes.top_mut().scope.report(id, shell);
+        self.launch(header, scope);
+    }
+
+    /// A shell inside starts to report commands, so the block of the command that started it is set
+    /// aside. Returns `false` if that shell should not be doing this.
+    fn suspend_header(&mut self) -> bool {
+        let Some(active) = &mut self.blocks.active else { return false };
+        let frame = self.blocks.scopes.top_mut();
+        if frame.scope.integration == Integration::Absent {
+            return false;
+        }
+        frame.scope.integration = Integration::Present;
+        active.has_inner_blocks = true;
+        frame.suspended =
+            self.blocks.active.take().map(|active| (active, self.blocks.capture.take()));
+
+        // It is somewhere else, so what the outer shell said does not apply.
+        if frame.scope.is_remote() && !frame.has_directory {
+            self.blocks.host = frame.scope.target.host.clone();
+            self.blocks.working_directory = None;
+            self.blocks.environment = Arc::default();
+        }
+        true
+    }
+
+    /// Close the scope at `index` of the stack and those within.
+    fn close_scopes(&mut self, index: usize, reason: ScopeReason, status: Option<i32>) {
+        while self.blocks.scopes.depth() > max(index, 1) {
+            let is_last = self.blocks.scopes.depth() == index + 1;
+            let (reason, status) = match reason {
+                reason if is_last => (reason, status),
+                // It is on the other end of that connection.
+                ScopeReason::Lost => (reason, None),
+                _ => (ScopeReason::Unknown, None),
+            };
+            self.close_scope(reason, status);
+        }
+    }
+
+    fn close_scope(&mut self, reason: ScopeReason, status: Option<i32>) {
+        let has_blocks = self.blocks.scopes.top().suspended.is_some();
+        if has_blocks {
+            match self.blocks.active_state() {
+                Some(BlockState::Prompt) => self.abandon_active(),
+                Some(_) => self.finish_active(None),
+                None => (),
+            }
+        }
+
+        let Some(closed) = self.blocks.scopes.close(reason, status) else { return };
+        if let Some((active, capture)) = closed.suspended {
+            self.blocks.active = Some(active);
+            self.blocks.capture = capture;
+        }
+        self.blocks.shell_home = None;
+        self.blocks.working_directory = closed.outside.working_directory;
+        self.blocks.host = closed.outside.host;
+        self.blocks.environment = closed.outside.environment;
+        if let Some(block) = closed.header.and_then(|header| self.blocks.get_mut(header)) {
+            block.state = BlockState::Running;
         }
     }
 
@@ -1504,6 +1746,18 @@ impl<T: EventListener> Term<T> {
             output.text = String::new();
         }
 
+        // Leaving a shell is nothing that was done in it. Not all shells report the end of that.
+        let command = self.blocks.get(active.id).and_then(|block| block.command.as_deref());
+        let program = command.and_then(|command| command.split_whitespace().next());
+        let is_exit = matches!(program, Some("exit" | "logout"));
+        let scope = &mut self.blocks.scopes.top_mut().scope;
+        if !is_exit {
+            scope.commands = scope.commands.saturating_add(1);
+            let is_failure = exit_code.is_some_and(|code| code != 0);
+            scope.failures = scope.failures.saturating_add(is_failure.into());
+        }
+        let scopes = scope.chain.clone();
+
         let Some(block) = self.blocks.get_mut(active.id) else { return };
         block.state = BlockState::Finished;
         block.exit_code = exit_code;
@@ -1517,6 +1771,7 @@ impl<T: EventListener> Term<T> {
             command: block.command.clone().filter(|_| is_known).unwrap_or_default(),
             cwd: block.cwd.clone().filter(|_| is_known),
             host: block.host.clone().filter(|_| is_known),
+            scopes,
             exit_code,
             started_at: block.started_at.unwrap_or_else(SystemTime::now),
             duration,
@@ -1631,6 +1886,7 @@ mod tests {
     use claritty_core::{CapturedOutput, TRUNCATION_MARKER, percent_encode};
 
     use crate::term::Config;
+    use crate::term::scopes::MAX_CLOSED_SCOPES;
     use crate::term::test::TermSize;
     use crate::vte::ansi::Processor;
 
@@ -1780,10 +2036,47 @@ mod tests {
                 assert!(block.prompt.is_none_or(|line| range.contains(&line)), "{visible:?}");
                 assert!(block.output.is_none_or(|line| range.contains(&line)), "{visible:?}");
             }
+            self.check_scopes();
             for line in (top.0..=bottom.0).step_by(7).map(Line) {
                 assert!(self.term.prev_prompt(line).is_none_or(|prompt| prompt < line));
                 assert!(self.term.next_prompt(line).is_none_or(|prompt| prompt > line));
             }
+        }
+
+        /// Check that scopes and blocks agree about each other.
+        fn check_scopes(&self) {
+            let blocks = self.term.blocks();
+            let open: Vec<_> = self.term.scopes().collect();
+            assert!((1..=MAX_OPEN_SCOPES).contains(&open.len()));
+            assert!(blocks.scopes.closed() <= MAX_CLOSED_SCOPES);
+            assert_eq!((open[0].id, open[0].header), (ScopeId::ROOT, None));
+            for (depth, scope) in open.iter().enumerate() {
+                assert!(scope.end.is_none());
+                assert_eq!(scope.chain.len(), depth);
+                if depth > 0 {
+                    assert!(open[depth - 1].id < scope.id);
+                    assert_eq!(scope.parent, Some(open[depth - 1].id));
+                    let header = self.term.block(scope.header.unwrap()).unwrap();
+                    assert_eq!(header.state, BlockState::Scope);
+                    assert_eq!(
+                        (header.scope, header.launched),
+                        (open[depth - 1].id, Some(scope.id))
+                    );
+                }
+            }
+            let headers = blocks.iter().filter(|block| block.state == BlockState::Scope).count();
+            assert_eq!(headers, open.len() - 1);
+
+            let top = open[open.len() - 1];
+            if let Some(active) = blocks.active() {
+                match active.state {
+                    BlockState::Scope => assert_eq!(top.header, Some(active.id)),
+                    _ => assert_eq!(active.scope, top.id),
+                }
+            }
+            let is_open =
+                |block: &&Block| matches!(block.state, BlockState::Prompt | BlockState::Running);
+            assert!(blocks.iter().filter(is_open).count() <= 1);
         }
 
         fn row_text(&self, line: i32) -> String {
@@ -3643,6 +3936,21 @@ mod tests {
             K,
             "\x1b]133;P;k=c\x07\r\n\x1b]133;A\x07",
             "\x1b]133;P;k=e;env=branch=main&aws=x\x07",
+            "\x1b]133;P;k=scope;here=id=r\x07",
+            "\x1b]133;P;k=scope;here=id=r\x07",
+            "\x1b]133;P;k=scope;here=id=a\x07",
+            "\x1b]133;P;k=scope;here=id=x\x07",
+            "\x1b]133;P;k=scope;here=id=y\x07",
+            "\x1b]133;C;cmdline_url=ssh%20a\x07\x1b]133;P;k=scope;enter=id=a&kind=ssh&host=a\x07",
+            "\x1b]133;C;cmdline_url=ssh%20b\x07\x1b]133;P;k=scope;enter=id=b&parent=a&kind=ssh&up=0\x07",
+            "\x1b]133;C\x07\x1b]133;P;k=scope;enter=id=c&kind=nix\x07\x1b]133;P;k=scope;here=id=c\x07",
+            "\x1b]133;P;k=scope;enter=id=c&kind=nix\x07",
+            "\x1b]133;P;k=scope;enter=id=d&kind=sudo&si=0\x07",
+            "\x1b]133;P;k=scope;up=id=b\x07",
+            "\x1b]133;P;k=scope;exit=id=a&reason=lost&status=255\x07",
+            "\x1b]133;P;k=scope;exit=id=b&reason=exit&status=1\x07",
+            "\x1b]133;P;k=scope;exit=id=d\x07",
+            "\x1b]133;P;k=scope;exit=id=unknown\x07",
             "\x1b]133;P;k=e\x07",
             "\x1b]7;file://other/\x07",
             A,
@@ -3765,6 +4073,252 @@ mod tests {
         });
     }
 
+    fn scope(what: &str) -> String {
+        format!("\x1b]133;P;k=scope;{what}\x07")
+    }
+
+    impl Harness {
+        /// Draw a prompt of the shell `id`, as the integration does, and type a command.
+        fn start(&mut self, id: &str, command: &str) {
+            self.feed(&scope(&format!("here=id={id}&shell=zsh")));
+            self.prompt();
+            let encoded = percent_encode(command.as_bytes());
+            self.feed(&format!("{command}\r\n\x1b]133;C;cmdline_url={encoded}\x07"));
+        }
+
+        fn run_in(&mut self, id: &str, command: &str, exit_code: i32) {
+            self.start(id, command);
+            self.feed(&format!("out of {command}\r\n\x1b]133;D;{exit_code}\x07"));
+        }
+
+        fn chain(&self) -> Vec<String> {
+            self.term.current_scope().chain.iter().map(ToString::to_string).collect()
+        }
+
+        fn active_command(&self) -> Option<(&str, BlockState)> {
+            let block = self.term.blocks().active()?;
+            Some((block.command.as_deref().unwrap_or_default(), block.state))
+        }
+    }
+
+    #[test]
+    fn nested_scopes() {
+        let mut h = Harness::new(40, 30);
+        h.feed("\x1b]7;file://angar/home/me\x07");
+        h.start("r", "ssh jump");
+        h.feed(&scope("enter=id=a&parent=r&kind=ssh&user=deploy&host=jump&up=0"));
+        assert_eq!(h.active_command(), Some(("ssh jump", BlockState::Scope)));
+        assert_eq!(h.term.current_scope().is_connected, Some(false));
+        h.feed(&scope("up=id=a"));
+        assert_eq!(h.term.current_scope().is_connected, Some(true));
+        h.feed("Welcome\r\n");
+        h.check_invariants();
+
+        // The shell over there has another name for itself.
+        h.run_in("A", "ls", 0);
+        assert_eq!(h.last_record().host.as_deref(), Some("jump"));
+        assert_eq!(h.last_record().cwd, None);
+        h.feed("\x1b]7;file://jump-1/srv\x07");
+        h.run_in("A", "false", 1);
+        assert_eq!(h.last_record().host.as_deref(), Some("jump-1"));
+        assert_eq!(h.last_record().output.text, "out of false\n");
+        h.check_invariants();
+
+        h.start("A", "ssh worker");
+        h.feed(&scope("enter=id=b&parent=A&kind=ssh&host=worker"));
+        h.run_in("B", "uptime", 0);
+        assert_eq!(h.chain(), ["deploy@jump", "worker"]);
+        let levels = h.last_record().scopes.clone();
+        assert_eq!(
+            levels.iter().map(|l| l.host.as_deref()).collect::<Vec<_>>(),
+            [Some("jump"), Some("worker")]
+        );
+        h.check_invariants();
+
+        // Leaving the inner one.
+        h.start("B", "exit");
+        h.feed(&format!("logout\r\n{}", scope("exit=id=b&status=0&reason=exit")));
+        assert_eq!(h.active_command(), Some(("ssh worker", BlockState::Running)));
+        assert_eq!(h.term.working_directory().unwrap().path, PathBuf::from("/srv"));
+        h.feed("\x1b]133;D;0\x07");
+        assert_eq!(h.last_record().command, "ssh worker");
+        assert_eq!(h.last_record().scopes.len(), 1);
+        let inner = h.term.scope(ScopeId(2)).unwrap();
+        assert_eq!((inner.commands, inner.failures), (1, 0));
+        assert_eq!(inner.end.unwrap().reason, ScopeReason::Exit);
+        h.check_invariants();
+
+        // The connection breaks while a command runs.
+        h.start("A", "sleep 100");
+        h.feed(&scope("exit=id=a&status=255&reason=lost"));
+        assert_eq!(h.last_record().command, "sleep 100");
+        assert_eq!(h.last_record().exit_code, None);
+        h.feed("\x1b]133;D;255\x07");
+        let record = h.last_record();
+        assert_eq!((record.command.as_str(), record.exit_code), ("ssh jump", Some(255)));
+        assert_eq!((record.host.as_deref(), record.scopes.len()), (Some("angar"), 0));
+        assert_eq!(record.output.text, "Welcome\n");
+        let outer = h.term.scope(ScopeId(1)).unwrap();
+        assert_eq!((outer.commands, outer.failures), (4, 1));
+        assert_eq!(outer.end.unwrap().reason, ScopeReason::Lost);
+        assert_eq!(h.term.block(record.block).unwrap().launched, Some(outer.id));
+        assert_eq!(h.chain(), [""; 0]);
+        h.run_in("r", "ls", 0);
+        assert_eq!(h.last_record().host.as_deref(), Some("angar"));
+        h.check_invariants();
+
+        // Rows belong to the innermost block.
+        let lines = h.term.block_lines(record.block).unwrap();
+        assert_eq!((lines.start, lines.end), (Line(0), Line(1)));
+        let ls = h.term.block_at(Line(2)).unwrap();
+        assert_eq!(h.term.block(ls).unwrap().command.as_deref(), Some("ls"));
+        assert_eq!(h.term.block(ls).unwrap().scope, ScopeId(1));
+    }
+
+    #[test]
+    fn scope_without_integration() {
+        let mut h = Harness::new(40, 20);
+        h.start("r", "ssh box");
+        h.feed(&scope("enter=id=a&kind=ssh&host=box"));
+        h.feed("$ ls\r\na.txt\r\n\x1b]133;D\x07$ exit\r\n");
+        assert_eq!(h.term.current_scope().integration, Integration::Unknown);
+        assert!(h.records().is_empty());
+        h.feed(&scope("exit=id=a&status=0&reason=exit"));
+        h.feed("\x1b]133;D;0\x07");
+        assert_eq!(h.last_record().output.text, "$ ls\na.txt\n$ exit\n");
+        assert_eq!(h.term.scope(ScopeId(1)).unwrap().integration, Integration::Absent);
+        h.check_invariants();
+
+        // One that is known to have none has to say otherwise.
+        h.start("r", "sudo -i");
+        h.feed(&scope("enter=id=b&kind=sudo&user=root&si=0"));
+        h.prompt();
+        assert_eq!(h.active_command(), Some(("sudo -i", BlockState::Scope)));
+        h.feed(&scope("here=id=B"));
+        h.prompt();
+        assert_eq!(h.active_command(), Some(("", BlockState::Prompt)));
+        h.check_invariants();
+    }
+
+    #[test]
+    fn scope_of_a_failed_connection() {
+        let mut h = Harness::new(40, 20);
+        h.start("r", "ssh nowhere");
+        h.feed(&scope("enter=id=a&kind=ssh&host=nowhere&up=0"));
+        h.feed(&scope("exit=id=a&status=255&reason=lost"));
+        assert_eq!(h.term.scope(ScopeId(1)).unwrap().end.unwrap().reason, ScopeReason::Failed);
+    }
+
+    #[test]
+    fn prompt_of_an_outer_shell_closes_scopes() {
+        let mut h = Harness::new(40, 30);
+        h.start("r", "nix-shell");
+        h.feed(&scope("enter=id=a&kind=nix&name=ops"));
+        h.start("a", "ssh box");
+        h.feed(&scope("enter=id=b&kind=ssh&host=box"));
+        h.start("B", "vim");
+        assert_eq!(h.chain(), ["nix: ops", "box"]);
+        // Also when the other screen is still showing.
+        h.feed("\x1b[?1049h");
+        h.feed(&format!("{}\x1b]133;D;7\x07\x1b[?1049l", scope("here=id=r")));
+        let records = h.records();
+        let ended: Vec<_> = records.iter().map(|r| (r.command.as_str(), r.exit_code)).collect();
+        assert_eq!(ended, [("vim", None), ("ssh box", None), ("nix-shell", Some(7))]);
+        assert_eq!(h.term.scope(ScopeId(1)).unwrap().end.unwrap().reason, ScopeReason::Unknown);
+        h.prompt();
+        h.check_invariants();
+    }
+
+    #[test]
+    fn unannounced_scopes_are_inferred() {
+        let mut h = Harness::new(40, 30);
+        h.start("r", "command ssh me@box");
+        h.run_in("B", "ls", 0);
+        let scope = h.term.current_scope();
+        assert!(scope.is_inferred);
+        assert_eq!(
+            (scope.kind, scope.integration),
+            (claritty_core::ScopeKind::Ssh, Integration::Present)
+        );
+        assert_eq!(h.chain(), ["me@box"]);
+        h.run_in("r", "ls", 0);
+        assert_eq!(h.chain(), [""; 0]);
+        h.check_invariants();
+    }
+
+    #[test]
+    fn command_with_several_scopes() {
+        let mut h = Harness::new(40, 30);
+        h.start("r", "ssh a; ssh b");
+        for host in ["a", "b"] {
+            h.feed(&scope(&format!("enter=id={host}&kind=ssh&host={host}")));
+            h.run_in(&host.to_uppercase(), "ls", 0);
+            h.feed(&scope(&format!("exit=id={host}&status=0&reason=exit")));
+            h.feed("closed\r\n");
+            h.check_invariants();
+        }
+        h.feed("\x1b]133;D;0\x07");
+        assert_eq!(h.last_record().output.text, "closed\nclosed\n");
+        assert_eq!(h.term.block(BlockId(0)).unwrap().launched, Some(ScopeId(2)));
+    }
+
+    #[test]
+    fn forged_scopes() {
+        // Not without a shell that reports itself, a running command, or for unknown ids.
+        let mut h = Harness::new(40, 30);
+        h.prompt();
+        h.feed(&format!("x\r\n{C}"));
+        h.feed(&scope("here=id=evil"));
+        h.feed(&scope("enter=id=a&kind=ssh"));
+        assert_eq!(h.term.scopes().len(), 1);
+        h.feed("\x1b]133;D;0\x07");
+        assert_eq!(h.records().len(), 1);
+        h.feed(&scope("here=id=r"));
+        h.feed(&scope("enter=id=a&kind=ssh"));
+        assert_eq!(h.term.scopes().len(), 1);
+        h.feed(&scope("exit=id=r"));
+
+        // As deep as it goes, and all gone with the next prompt.
+        h.start("r", "cat evil");
+        for i in 0..100 {
+            h.feed(&scope(&format!("enter=id=e{i}&kind=ssh")));
+            h.feed(&format!("{}{A}{B}{C}", scope(&format!("here=id=h{i}"))));
+        }
+        assert_eq!(h.term.scopes().len(), MAX_OPEN_SCOPES);
+        h.check_invariants();
+        h.feed(&scope("here=id=r"));
+        h.feed("\x1b]133;D;3\x07");
+        assert_eq!(
+            (h.last_record().command.as_str(), h.last_record().exit_code),
+            ("cat evil", Some(3))
+        );
+
+        for i in 0..2 * MAX_CLOSED_SCOPES {
+            h.start("r", "x");
+            h.feed(&scope(&format!("enter=id=e{i}&kind=ssh")));
+            h.feed(&scope(&format!("exit=id=e{i}")));
+        }
+        h.check_invariants();
+        assert!(h.term.scope(ScopeId(1)).is_none());
+    }
+
+    #[test]
+    fn headers_outlive_their_rows() {
+        let mut h = Harness::with_config(20, 5, config(10, 1000));
+        h.start("r", "nix-shell");
+        h.feed(&scope("enter=id=a&kind=nix"));
+        for i in 0..200 {
+            h.run_in("a", &format!("echo {i}"), 0);
+        }
+        h.feed("\x1b[2J\x1b[3J");
+        h.check_invariants();
+        h.feed(&scope("exit=id=a&status=0&reason=exit"));
+        h.feed("\x1b[2J\x1b[H\x1b]133;D;0\x07");
+        assert_eq!(h.last_record().command, "nix-shell");
+        h.run_in("r", "ls", 0);
+        h.check_invariants();
+    }
+
     #[test]
     fn mark_floods_are_cheap() {
         // An active prompt whose mark was scrolled away or erased, below a full history.
@@ -3803,6 +4357,7 @@ mod tests {
             command: String::new(),
             cwd: None,
             host: None,
+            scopes: Arc::default(),
             exit_code: None,
             started_at: SystemTime::UNIX_EPOCH,
             duration: Duration::ZERO,

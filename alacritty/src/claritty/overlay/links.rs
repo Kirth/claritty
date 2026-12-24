@@ -30,8 +30,9 @@
 //! that, or if something else scrolled below the pointer, the pointer has to move first.
 //!
 //! Only paths on this machine can be checked, so output of shells on other hosts has no links.
-//! Those are recognised by the host they report, if they have the shell integration. If not, all
-//! there is to go by is the [command](is_remote_shell) which started them here, with its alias
+//! Nothing in a [scope](alacritty_terminal::term::scopes) on another machine has any. Otherwise
+//! they are recognised by the host they report, if they have the shell integration. If not, all
+//! there is to go by is the [command](claritty_core::scope::is_remote_command) which started them here, with its alias
 //! expanded. A remote shell hidden in a function or script is not recognised: names in its output
 //! are links if they happen to exist in the local directory it was started in.
 
@@ -651,7 +652,9 @@ impl Prompt {
     pub fn of<T>(terminal: &Term<T>, local_host: Option<&str>) -> Self {
         let is_showing = !terminal.mode().contains(TermMode::ALT_SCREEN)
             && terminal.blocks().active().is_none_or(|block| {
-                block.state == BlockState::Prompt && is_local(block.host.as_deref(), local_host)
+                block.state == BlockState::Prompt
+                    && is_local(block.host.as_deref(), local_host)
+                    && !terminal.current_scope().chain.iter().any(|level| level.kind.is_remote())
             });
         Self { is_showing, is_empty: is_showing && terminal.prompt_input_is_empty() == Some(true) }
     }
@@ -719,26 +722,6 @@ pub(super) fn is_local(host: Option<&str>, local_host: Option<&str>) -> bool {
         None | Some("" | "localhost") => true,
         Some(host) => local_host.is_some_and(|local| short(local) == short(host)),
     }
-}
-
-/// Whether a command runs a shell or program somewhere else, going by its words.
-///
-/// This is no shell parser: a single remote command makes the whole line remote, and quotes are
-/// ignored. Mistakes that way only cost links.
-pub(super) fn is_remote_shell(command: &str) -> bool {
-    command.split(['\n', ';', '&', '|', '(', ')', '`']).any(|command| {
-        let mut words = command.split_whitespace().skip_while(|word| {
-            let is_wrapper = ["sudo", "doas", "env", "exec", "command", "nohup", "time"];
-            word.starts_with('-') || word.contains('=') || is_wrapper.contains(word)
-        });
-        let program = words.next().unwrap_or_default();
-        match program.rsplit('/').next().unwrap_or_default() {
-            "ssh" | "mosh" | "telnet" => true,
-            // Options may come first, and `docker compose` has it as well.
-            "kubectl" | "docker" | "podman" => words.any(|word| word == "exec"),
-            _ => false,
-        }
-    })
 }
 
 pub(super) fn editor(config: &UiConfig) -> Editor {

@@ -34,7 +34,7 @@ use alacritty_terminal::term::blocks::{Block, VisibleBlock};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
-use claritty_core::{BlockId, BlockState, RowKind};
+use claritty_core::{BlockId, BlockState, RowKind, ScopeKind, ScopeReason};
 
 use crate::claritty::overlay::{
     FrameInfo, GridPress, MapMode, OverlayAction, OverlayLayer, PointerState, Theme,
@@ -107,19 +107,53 @@ impl Default for BlocksConfig {
 /// How a command is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
-    Running { started_at: Option<SystemTime> },
-    Finished { exit_code: Option<i32>, duration: Option<Duration> },
+    Running {
+        started_at: Option<SystemTime>,
+    },
+    /// It started a shell that is still there.
+    Scope {
+        kind: ScopeKind,
+        is_connecting: bool,
+        entered_at: SystemTime,
+    },
+    Finished {
+        exit_code: Option<i32>,
+        duration: Option<Duration>,
+        scope: Option<ScopeSummary>,
+    },
+}
+
+/// What happened in the shell a command started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScopeSummary {
+    reason: ScopeReason,
+    commands: u32,
+    failures: u32,
 }
 
 impl Status {
     /// Status of a block to decorate, `None` when there is nothing to say about it.
-    fn of(block: &Block) -> Option<Self> {
+    fn of<T>(term: &Term<T>, block: &Block) -> Option<Self> {
         block.command.as_ref()?;
+        let scope = block.launched.and_then(|id| term.scope(id));
         match block.state {
             BlockState::Prompt | BlockState::Abandoned => None,
             BlockState::Running => Some(Self::Running { started_at: block.started_at }),
+            BlockState::Scope => scope.map(|scope| Self::Scope {
+                kind: scope.kind,
+                is_connecting: scope.is_connected == Some(false),
+                entered_at: scope.entered_at,
+            }),
             BlockState::Finished => {
-                Some(Self::Finished { exit_code: block.exit_code, duration: block.duration })
+                let summary = scope.and_then(|scope| {
+                    let (commands, failures) = (scope.commands, scope.failures);
+                    Some(ScopeSummary { reason: scope.end?.reason, commands, failures })
+                });
+                // A shell exits with the status of its last command, which has its own block.
+                let is_ordinary =
+                    summary.is_some_and(|scope| scope.commands > 0 && scope.error().is_none());
+                let exit_code = block.exit_code.filter(|_| !is_ordinary);
+                Some(Self::Finished { exit_code, duration: block.duration, scope: summary })
             },
         }
     }
@@ -134,11 +168,54 @@ impl Status {
 
     fn color(self, theme: &Theme) -> Color32 {
         match self {
-            Self::Running { .. } => theme.accent,
+            Self::Running { .. } | Self::Scope { .. } => theme.accent,
             Self::Finished { exit_code: Some(0), .. } => theme.green(),
             Self::Finished { exit_code: Some(_), .. } => theme.red(),
             Self::Finished { exit_code: None, .. } => theme.shade(0.3),
         }
+    }
+}
+
+impl ScopeSummary {
+    /// What went wrong with the connection, if something did.
+    fn error(self) -> Option<&'static str> {
+        match self.reason {
+            ScopeReason::Lost => Some("connection lost"),
+            ScopeReason::Failed => Some("connection failed"),
+            _ => None,
+        }
+    }
+
+    /// Like ` · 14 commands · 2 failed`.
+    fn counts(self) -> String {
+        let mut text = match self.commands {
+            0 => return String::new(),
+            1 => " · 1 command".to_owned(),
+            commands => format!(" · {commands} commands"),
+        };
+        if self.failures > 0 {
+            text += &format!(" · {} failed", self.failures);
+        }
+        text
+    }
+}
+
+/// Where someone is that is in a scope, and for how long in minutes.
+fn scope_text(kind: ScopeKind, is_connecting: bool, elapsed: Duration) -> String {
+    let place = match kind {
+        _ if is_connecting => "connecting",
+        ScopeKind::Shell => "in shell",
+        ScopeKind::Nix => "in nix shell",
+        ScopeKind::Ssh => "in ssh",
+        ScopeKind::Sudo => "in sudo shell",
+        ScopeKind::Su => "in su shell",
+        ScopeKind::Kube => "in pod",
+        ScopeKind::Docker => "in container",
+    };
+    match elapsed.as_secs() / 60 {
+        0 => place.into(),
+        minutes @ 1..60 => format!("{place} · {minutes}m"),
+        _ => format!("{place} · {}", format_duration(elapsed)),
     }
 }
 
@@ -319,8 +396,16 @@ impl BlocksLayer {
                     chips.push(look.chip(painter, &text, look.running, look.running_border));
                 }
             },
-            Status::Finished { exit_code, duration } => {
-                match exit_code {
+            Status::Scope { kind, is_connecting, entered_at } => {
+                let text = scope_text(kind, is_connecting, elapsed(Some(entered_at)));
+                chips.push(look.chip(painter, &text, look.running, look.running_border));
+            },
+            Status::Finished { exit_code, duration, scope } => {
+                let error = scope.and_then(ScopeSummary::error);
+                if let Some(error) = error {
+                    chips.push(look.chip(painter, error, look.bad, look.bad_border));
+                }
+                match exit_code.filter(|_| error.is_none()) {
                     Some(0) => chips.push(look.chip(painter, "ok", look.good, look.border)),
                     Some(code) => {
                         let text = format!("exit {code}");
@@ -329,7 +414,8 @@ impl BlocksLayer {
                     None => (),
                 }
                 if let Some(duration) = duration {
-                    let text = format_duration(duration);
+                    let counts = scope.map(ScopeSummary::counts).unwrap_or_default();
+                    let text = format_duration(duration) + &counts;
                     chips.push(look.chip(painter, &text, look.dim, look.border));
                 }
             },
@@ -339,7 +425,16 @@ impl BlocksLayer {
 
     /// Repaint when the timer of a running command changes, if it is one of the `shown` chips.
     fn schedule_tick(&self, ctx: &egui::Context, status: Status, shown: usize) {
-        let Status::Running { started_at } = status else { return };
+        let started_at = match status {
+            Status::Running { started_at } => started_at,
+            Status::Scope { entered_at, .. } if self.config.chips && shown > 0 => {
+                let seconds = elapsed(Some(entered_at)).as_secs() % 60;
+                let next_minute = Duration::from_secs(60 - seconds) + TICK_MARGIN;
+                ctx.request_repaint_after(next_minute);
+                return;
+            },
+            _ => return,
+        };
         let elapsed = elapsed(started_at);
         if self.config.chips && (shown > 0 || elapsed < MIN_ELAPSED) {
             ctx.request_repaint_after(until_next_second(elapsed));
@@ -676,7 +771,7 @@ impl View {
             let first = start.max(top);
             let last = visible.last.min(bottom);
             let Some(block) = term.block(visible.id) else { continue };
-            let Some(status) = Status::of(block).filter(|_| first <= last) else { continue };
+            let Some(status) = Status::of(term, block).filter(|_| first <= last) else { continue };
             let command = block.command.as_deref().unwrap_or_default();
 
             // A row shared with the previous block belongs to this one.
@@ -1149,6 +1244,42 @@ mod tests {
         assert_eq!(format(3_599_999), "59m59s");
         assert_eq!(format(3_840_000), "1h04m");
         assert_eq!(format(86_400_000 + 7_200_000), "1d02h");
+    }
+
+    #[test]
+    fn scopes_on_the_command_that_opened_them() {
+        let scope = |what: &str| format!("\x1b]133;P;k=scope;{what}\x07");
+        let open = "\x1b]133;C;cmdline_url=nix-shell\x07";
+        let start = format!("{}{PROMPT}nix-shell\r\n{open}", scope("here=id=r"));
+        let enter = scope("enter=id=a&kind=nix&name=ops");
+        let inner = scope("here=id=a") + &command("false", "", 1) + &command("true", "", 0);
+        let mut term = term(40, 20, &(start + &enter));
+        let status = view(&term).blocks[0].status;
+        let Status::Scope { kind, is_connecting: false, .. } = status else {
+            panic!("{status:?}");
+        };
+        assert_eq!(scope_text(kind, false, Duration::from_secs(59)), "in nix shell");
+        assert_eq!(scope_text(kind, false, Duration::from_secs(750)), "in nix shell · 12m");
+        assert_eq!(scope_text(ScopeKind::Ssh, true, Duration::ZERO), "connecting");
+
+        write(&mut term, &inner);
+        write(&mut term, &scope("exit=id=a&status=1&reason=exit"));
+        write(&mut term, "\x1b]133;D;1\x07");
+        let view = view(&term);
+        assert_eq!(view.blocks.len(), 3);
+        let Status::Finished { exit_code: None, scope: Some(summary), .. } = view.blocks[0].status
+        else {
+            panic!("{:?}", view.blocks[0]);
+        };
+        assert_eq!(
+            (summary.error(), summary.counts().as_str()),
+            (None, " · 2 commands · 1 failed")
+        );
+        let lost = ScopeSummary { reason: ScopeReason::Lost, commands: 1, failures: 0 };
+        assert_eq!(
+            (lost.error(), lost.counts().as_str()),
+            (Some("connection lost"), " · 1 command")
+        );
     }
 
     #[test]

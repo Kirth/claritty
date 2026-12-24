@@ -32,6 +32,8 @@ pub struct Model {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Host {
+    /// Shells around the one it is about, outermost first.
+    pub outer: Vec<String>,
     pub name: String,
     pub label: Option<String>,
     /// A rule matched.
@@ -181,6 +183,8 @@ enum Step {
     Usual,
     Lines,
     Badges,
+    /// One more of the shells around the current one.
+    OuterScope,
     Git,
     FirstDirectory,
     Duration,
@@ -200,6 +204,7 @@ struct Omitted {
     usual: bool,
     lines: bool,
     badges: bool,
+    outer_scopes: usize,
     git: bool,
     first_directory: bool,
     duration: bool,
@@ -219,6 +224,7 @@ impl Omitted {
             Step::Usual => self.usual = true,
             Step::Lines => self.lines = true,
             Step::Badges => self.badges = true,
+            Step::OuterScope => self.outer_scopes += 1,
             Step::Git => self.git = true,
             Step::FirstDirectory => self.first_directory = true,
             Step::Duration => self.duration = true,
@@ -278,26 +284,20 @@ impl Model {
     /// What to leave out, least important first.
     fn steps(&self) -> impl Iterator<Item = Step> + use<> {
         let middle = self.directory.len().saturating_sub(2);
+        let scopes = self.host.as_ref().map_or(0, |host| host.outer.len());
         [Step::Clock, Step::Recording, Step::Notify, Step::Changes, Step::AheadBehind]
             .into_iter()
             .chain(std::iter::repeat_n(Step::MiddleDirectory, middle))
-            .chain([
-                Step::Usual,
-                Step::Lines,
-                Step::Badges,
-                Step::Git,
-                Step::FirstDirectory,
-                Step::Duration,
-                Step::Directory,
-                Step::Host,
-            ])
+            .chain([Step::Usual, Step::Lines, Step::Badges])
+            .chain(std::iter::repeat_n(Step::OuterScope, scopes))
+            .chain([Step::Git, Step::FirstDirectory, Step::Duration, Step::Directory, Step::Host])
     }
 
     fn compose(&self, omitted: &Omitted) -> Bar {
         let mut bar = Bar::default();
 
         if let Some(host) = self.host.as_ref().filter(|_| !omitted.host) {
-            bar.left.push(host.segment());
+            bar.left.push(host.segment(omitted));
         }
         if !self.directory.is_empty() && !omitted.directory {
             bar.left.push(directory_segment(&self.directory, omitted));
@@ -336,11 +336,18 @@ impl Model {
 }
 
 impl Host {
-    fn segment(&self) -> Segment {
+    fn segment(&self, omitted: &Omitted) -> Segment {
         let tone = if self.highlighted { Tone::Host } else { Tone::Normal };
         let mut pieces = Vec::new();
         if let Some(label) = &self.label {
             pieces.push(Piece::text(format!("{label} "), tone));
+        }
+        if omitted.outer_scopes > 0 && !self.outer.is_empty() {
+            pieces.push(Piece::text(format!("{ELLIPSIS} › "), Tone::Dim));
+        }
+        for outer in self.outer.iter().skip(omitted.outer_scopes) {
+            pieces.push(Piece::text(outer, Tone::Normal));
+            pieces.push(Piece::text(" › ", Tone::Dim));
         }
         let name = Content::Elastic(self.name.clone(), MIN_DIRECTORY);
         pieces.push(Piece::new(name, if self.highlighted { Tone::Normal } else { tone }));
@@ -698,8 +705,19 @@ mod tests {
     }
 
     #[test]
+    fn outer_scopes_are_left_out_first() {
+        let outer = vec!["nix: ops".into(), "jump".into()];
+        let host = Host { outer, name: "worker".into(), ..Default::default() };
+        let model = Model { host: Some(host), ..Default::default() };
+        assert_eq!(fit(&model, 100), "nix: ops › jump › worker||");
+        assert_eq!(fit(&model, 25), "… › jump › worker||");
+        assert_eq!(fit(&model, 14), "… › worker||");
+    }
+
+    #[test]
     fn hosts_are_highlighted_by_rules() {
         let host = |highlighted: bool| Host {
+            outer: Vec::new(),
             name: "deploy@api".into(),
             label: highlighted.then(|| "PROD".into()),
             highlighted,

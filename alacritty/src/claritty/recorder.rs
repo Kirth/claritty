@@ -354,6 +354,7 @@ mod tests {
             command: command.into(),
             cwd: None,
             host: None,
+            scopes: Default::default(),
             exit_code: Some(0),
             started_at: SystemTime::now(),
             duration: Duration::from_millis(1),

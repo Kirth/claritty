@@ -32,7 +32,8 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Line;
 use alacritty_terminal::term::{Term, TermMode};
 use claritty_core::{
-    BlockId, BlockState, CommandRecord, RowKind, ShellEnvironment, WorkingDirectory,
+    BlockId, BlockState, CommandRecord, RowKind, ScopeId, ScopeKind, ScopeLevel, ShellEnvironment,
+    WorkingDirectory,
 };
 use claritty_store::local_hostname;
 
@@ -109,8 +110,8 @@ pub struct StatusBarLayer {
     /// Where to draw, as of the last frame.
     area: Option<Rect>,
 
-    /// What the shell last reported, and the command that was running then.
-    context: (Option<WorkingDirectory>, Option<BlockId>),
+    /// What the shell last reported, the command that was running then, and in which scope.
+    context: (Option<WorkingDirectory>, Option<BlockId>, ScopeId),
     /// Directory on this machine whose repository is of interest.
     repository_directory: Option<PathBuf>,
     host: Option<model::Host>,
@@ -121,6 +122,10 @@ pub struct StatusBarLayer {
 
     /// The running command has a shell somewhere else, which reports nothing.
     is_command_remote: bool,
+    /// The shell in the innermost scope reported nothing yet.
+    is_scope_silent: bool,
+    /// One of the scopes is a Nix shell.
+    is_in_nix_scope: bool,
     /// Last report of the shell, `None` to look at it again.
     environment: Option<ShellEnvironment>,
     badges: Vec<Badge>,
@@ -253,13 +258,15 @@ impl StatusBarLayer {
             worker: None,
             recorder: None,
             area: None,
-            context: (None, None),
+            context: (None, None, ScopeId::ROOT),
             repository_directory: None,
             host: None,
             host_color: None,
             directory: Vec::new(),
             git: GitState::default(),
             is_command_remote: false,
+            is_scope_silent: false,
+            is_in_nix_scope: false,
             environment: None,
             badges: Vec::new(),
             finished: None,
@@ -313,7 +320,7 @@ impl StatusBarLayer {
         self.area = frame.status_bar;
         if self.area.is_none() {
             // Start over when the bar is back.
-            self.context = (None, None);
+            self.context = (None, None, ScopeId::ROOT);
             self.environment = None;
             self.finished = None;
             self.menu = None;
@@ -394,23 +401,37 @@ impl StatusBarLayer {
     fn update_context<T>(&mut self, terminal: &Term<T>) -> bool {
         let directory = terminal.working_directory();
         let running = self.running.as_ref().map(|running| running.block);
-        if self.context.0.as_ref() == directory && self.context.1 == running {
+        let scope = terminal.current_scope();
+        // While nothing is known about it the command that opened it is still the active block.
+        let is_silent =
+            terminal.blocks().active().is_some_and(|block| block.state == BlockState::Scope);
+        if self.context.0.as_ref() == directory
+            && (self.context.1, self.context.2) == (running, scope.id)
+            && self.is_scope_silent == is_silent
+        {
             return false;
         }
-        self.context = (directory.cloned(), running);
+        self.context = (directory.cloned(), running, scope.id);
+        self.is_scope_silent = is_silent;
+        self.is_in_nix_scope = scope.chain.iter().any(|level| level.kind == ScopeKind::Nix);
 
         let is_shell_local =
             is_local(directory.and_then(|directory| directory.host.as_deref()), self.local_host());
         let block = running.and_then(|block| terminal.block(block));
-        let is_command_remote = block.is_some_and(|block| self.reader.is_remote(terminal, block));
+        // A command in a remote shell is where that is, unless it connects to yet another one.
+        let destination = block.and_then(remote::block_destination);
+        let is_scope_remote = scope.chain.iter().any(|level| level.kind.is_remote());
+        let is_command_remote = destination.is_some()
+            || block
+                .is_some_and(|block| !is_scope_remote && self.reader.is_remote(terminal, block))
+            || (is_silent && scope.is_remote());
         self.is_command_remote = is_command_remote;
+        let is_shell_local = is_shell_local && !is_scope_remote;
 
         // A command that connects somewhere matters more than where it was started.
         let destination = match block.filter(|_| is_command_remote) {
-            Some(block) => {
-                let destination = remote::block_destination(block);
-                Some(destination.unwrap_or_else(|| "remote".into()))
-            },
+            Some(_) => Some(destination.unwrap_or_else(|| "remote".into())),
+            None if !scope.chain.is_empty() => None,
             None => directory.and_then(|directory| directory.host.as_deref()).and_then(|host| {
                 let destination = || {
                     remote::find_destination(terminal, host)
@@ -420,7 +441,8 @@ impl StatusBarLayer {
             }),
         };
         let reported = directory.and_then(|directory| directory.host.as_deref());
-        self.set_host(destination, reported.filter(|_| !is_shell_local && !is_command_remote));
+        let reported = reported.filter(|_| !is_shell_local && !is_command_remote);
+        self.set_host(&scope.chain, destination, reported);
 
         // There is no telling what the directory is over there.
         let directory = directory.filter(|_| !is_command_remote);
@@ -477,13 +499,22 @@ impl StatusBarLayer {
         self.local_host.as_deref()
     }
 
-    /// Show a host as `name`, which calls itself `reported`.
-    fn set_host(&mut self, name: Option<String>, reported: Option<&str>) {
-        let Some(name) = name else {
+    /// Show the scopes in `chain`, and in those a host as `name` if there is one. The innermost host
+    /// calls itself `reported`.
+    fn set_host(&mut self, chain: &[ScopeLevel], name: Option<String>, reported: Option<&str>) {
+        let mut outer: Vec<_> = chain.iter().map(ToString::to_string).collect();
+        let level =
+            chain.iter().rev().find(|level| level.host.is_some()).filter(|_| name.is_none());
+        let known = level.into_iter().flat_map(|level| {
+            [Some(level.label.as_str()), level.host.as_deref(), level.address.as_deref()]
+        });
+        let known: Vec<_> = known.flatten().map(ToOwned::to_owned).collect();
+        let Some(name) = name.or_else(|| outer.pop()) else {
             self.host = None;
             return;
         };
         let names = [name.as_str(), remote::host_of(&name)].into_iter().chain(reported);
+        let names = names.chain(known.iter().map(String::as_str));
         let rule = self.config.host_rule(names);
         let label = rule.and_then(|rule| rule.label.clone()).filter(|label| !label.is_empty());
         let highlighted = rule.is_some();
@@ -491,7 +522,7 @@ impl StatusBarLayer {
             let (r, g, b) = color.as_tuple();
             egui::Color32::from_rgb(r, g, b)
         });
-        self.host = Some(model::Host { name, label, highlighted });
+        self.host = Some(model::Host { outer, name, label, highlighted });
     }
 
     /// Ask for the state of the repository.
@@ -609,7 +640,9 @@ impl StatusBarLayer {
             },
             git,
             badges: if shows(SegmentName::Environment) && !self.is_command_remote {
-                self.badges.clone()
+                // The scope says so already.
+                let is_known = |badge: &&Badge| self.is_in_nix_scope && badge.label == "nix";
+                self.badges.iter().filter(|badge| !is_known(badge)).cloned().collect()
             } else {
                 Vec::new()
             },
@@ -802,7 +835,7 @@ impl OverlayLayer for StatusBarLayer {
         self.editor = editor(config);
 
         // Look at everything again: rules and segments may be others.
-        self.context = (None, None);
+        self.context = (None, None, ScopeId::ROOT);
         self.environment = None;
         self.repository_directory = None;
         self.finished = None;

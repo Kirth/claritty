@@ -2,80 +2,18 @@
 
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::blocks::Block;
+use claritty_core::scope::infer_scope;
 use claritty_store::same_host;
-
-use crate::claritty::overlay::links::is_remote_shell;
 
 /// Blocks searched for the command that connected to a host.
 const MAX_BLOCKS: usize = 256;
-
-/// Longest name to show.
-const MAX_LENGTH: usize = 80;
-
-/// Options of `ssh` that are followed by a value.
-const SSH_OPTIONS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 
 /// What a command says about where it runs a shell, like `user@host`.
 ///
 /// `alias` is what its first word stands for.
 pub fn destination(command: &str, alias: Option<&str>) -> Option<String> {
-    let expanded = alias.map(|alias| {
-        let command = command.trim_start();
-        let arguments = command.find(char::is_whitespace).map_or("", |start| &command[start..]);
-        format!("{alias}{arguments}")
-    });
-    let command = expanded.as_deref().unwrap_or(command);
-
-    // The same way `is_remote_shell` reads it.
-    let command = command
-        .split(['\n', ';', '&', '|', '(', ')', '`'])
-        .find(|command| is_remote_shell(command))?;
-    let mut words = command.split_whitespace().skip_while(|word| program(word).is_none());
-    match words.next().and_then(program)? {
-        "ssh" | "mosh" | "telnet" => ssh_destination(words),
-        name => Some(format!("{name} exec")),
-    }
-}
-
-/// Name of a program that starts remote shells.
-fn program(word: &str) -> Option<&str> {
-    let name = word.rsplit('/').next()?;
-    ["ssh", "mosh", "telnet", "kubectl", "docker", "podman"].contains(&name).then_some(name)
-}
-
-fn ssh_destination<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<String> {
-    let mut user = None;
-    let host = loop {
-        let word = words.next()?;
-        let Some(option) = word.strip_prefix('-').filter(|option| !option.is_empty()) else {
-            break word;
-        };
-        if option.starts_with('-') {
-            continue;
-        }
-        // Flags can be combined, the last one may have its value in the same word.
-        let Some(at) = option.find(|c| SSH_OPTIONS.contains(c)) else { continue };
-        let value = &option[at + 1..];
-        let value = if value.is_empty() { words.next()? } else { value };
-        if option[at..].starts_with('l') {
-            user = Some(value);
-        }
-    };
-
-    let host = host.trim_matches(['"', '\'']);
-    let host = match host.strip_prefix("ssh://") {
-        Some(uri) => {
-            let uri = uri.trim_end_matches('/');
-            uri.rsplit_once(':').map_or(uri, |(host, _)| host)
-        },
-        None => host,
-    };
-    let name = match user {
-        Some(user) if !host.contains('@') => format!("{user}@{host}"),
-        _ => host.to_owned(),
-    };
-    let plain = !host.is_empty() && !name.chars().any(|c| c.is_control() || "$<>".contains(c));
-    plain.then(|| name.chars().take(MAX_LENGTH).collect())
+    let (kind, target) = infer_scope(command, alias).filter(|(kind, _)| kind.is_remote())?;
+    Some(target.label(kind)).filter(|label| !label.is_empty())
 }
 
 /// Name of a host without the user.

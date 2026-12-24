@@ -177,6 +177,7 @@ mod tests {
                 command: command.into(),
                 cwd: Some(cwd.into()),
                 host: Some(host.into()),
+                scopes: Default::default(),
                 exit_code: Some(exit_code),
                 started_at: SystemTime::now(),
                 duration: Duration::from_secs(seconds),

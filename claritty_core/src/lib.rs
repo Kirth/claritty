@@ -23,6 +23,7 @@
 //! | `OSC 133 ; P ; k=r ; end ST`               | A right prompt ends.                            |
 //! | `OSC 133 ; P ; k=c ST`                     | The line of the cursor is a context row.        |
 //! | `OSC 133 ; P ; k=e ; env=FACTS ST`         | What the shell knows about its environment.     |
+//! | `OSC 133 ; P ; k=scope ; WHAT=FACTS ST`    | A shell inside of another, see [`scope`].       |
 //!
 //! `C` also has the option `alias_url=EXPANSION`, sent when the first word of the command line is
 //! an alias. `EXPANSION` is what the shell replaces that word with, percent-encoded. If it starts
@@ -47,7 +48,12 @@
 
 use std::fmt::{self, Display, Formatter};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+pub mod scope;
+
+pub use scope::{ScopeId, ScopeKind, ScopeLevel, ScopeMark, ScopeReason, ScopeTarget};
 
 /// OSC number announcing the working directory.
 pub const OSC_WORKING_DIRECTORY: &[u8] = b"7";
@@ -93,6 +99,9 @@ pub enum ShellMark {
 
     /// `P ; k=e`: what the shell knows about its environment.
     Environment(ShellEnvironment),
+
+    /// `P ; k=scope`: something about a shell started from a shell.
+    Scope(ScopeMark),
 
     /// `C`: the command was accepted, everything printed from here on is its output.
     OutputStart {
@@ -198,17 +207,7 @@ impl ShellEnvironment {
     /// Parse `key=value` pairs separated by `&`.
     fn parse(encoded: &[u8]) -> Self {
         let mut environment = Self::default();
-        let mut bytes = 0;
-        for pair in encoded.split(|byte| *byte == b'&') {
-            bytes += pair.len() + 1;
-            if bytes > MAX_ENVIRONMENT_BYTES + 1 {
-                break;
-            }
-            let Some(separator) = pair.iter().position(|byte| *byte == b'=') else { continue };
-            let (key, value) = (&pair[..separator], sanitize(&pair[separator + 1..]));
-            if value.is_empty() || value.len() > MAX_ENVIRONMENT_VALUE_BYTES {
-                continue;
-            }
+        for (key, value) in facts(encoded) {
             if key == b"branch" {
                 environment.branch = Some(value);
             } else if key == b"home" {
@@ -262,6 +261,23 @@ impl ShellEnvironment {
     }
 }
 
+/// Pairs of `key=value` separated by `&`, without those that are empty or beyond the limits.
+fn facts(encoded: &[u8]) -> impl Iterator<Item = (&[u8], String)> {
+    let mut bytes = 0;
+    encoded
+        .split(|byte| *byte == b'&')
+        .take_while(move |pair| {
+            bytes += pair.len() + 1;
+            bytes <= MAX_ENVIRONMENT_BYTES + 1
+        })
+        .filter_map(|pair| {
+            let separator = pair.iter().position(|byte| *byte == b'=')?;
+            let value = sanitize(&pair[separator + 1..]);
+            let fits = !value.is_empty() && value.len() <= MAX_ENVIRONMENT_VALUE_BYTES;
+            fits.then_some((&pair[..separator], value))
+        })
+}
+
 /// Decode a value, dropping characters that change how the text around them looks.
 fn sanitize(encoded: &[u8]) -> String {
     let is_format = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
@@ -301,6 +317,10 @@ pub enum BlockState {
 
     /// The command is running.
     Running,
+
+    /// The command started a shell, which is still there. What runs in that has blocks of its own,
+    /// if it is reported.
+    Scope,
 
     /// The command finished, see the block's exit code.
     Finished,
@@ -353,6 +373,10 @@ pub struct CommandRecord {
     /// Host the shell reported, `None` for a shell that never sent `OSC 7`.
     pub host: Option<String>,
 
+    /// Shells the command ran in, outermost first and without the first one of the terminal. Empty
+    /// for a command that was started there.
+    pub scopes: Arc<[ScopeLevel]>,
+
     /// Exit status, `None` when the shell did not report one.
     pub exit_code: Option<i32>,
 
@@ -392,6 +416,9 @@ pub fn parse_shell_mark(params: &[&[u8]]) -> Option<ShellMark> {
             let facts = options.iter().find_map(|option| option.strip_prefix(b"env="));
             let environment = ShellEnvironment::parse(facts.unwrap_or_default());
             Some(ShellMark::Environment(environment))
+        },
+        b"P" if options.contains(&&b"k=scope"[..]) => {
+            ScopeMark::parse(options).map(ShellMark::Scope)
         },
         // Of the prompts only right ones are of interest, `A` is enough for the others.
         b"P" if options.contains(&&b"k=r"[..]) => Some(if options.contains(&&b"end"[..]) {

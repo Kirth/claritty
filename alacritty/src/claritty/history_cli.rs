@@ -696,6 +696,7 @@ mod tests {
                 command: command.into(),
                 cwd: Some(cwd.into()),
                 host: Some(host.into()),
+                scopes: Default::default(),
                 exit_code: exit,
                 started_at: at(started),
                 duration: Duration::from_millis(started * 2),

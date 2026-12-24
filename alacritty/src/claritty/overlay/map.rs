@@ -110,7 +110,7 @@ impl Kind {
     fn of(extent: &BlockExtent) -> Option<Self> {
         match (extent.state, extent.exit_code) {
             (BlockState::Prompt, _) => None,
-            (BlockState::Running, _) => Some(Self::Running),
+            (BlockState::Running | BlockState::Scope, _) => Some(Self::Running),
             (BlockState::Finished, Some(0)) => Some(Self::Good),
             (BlockState::Finished, Some(_)) => Some(Self::Failed),
             (BlockState::Finished, None) | (BlockState::Abandoned, _) => Some(Self::Unknown),
@@ -308,6 +308,7 @@ impl Details {
     fn status(&self) -> String {
         match (self.state, self.exit_code) {
             (BlockState::Running, _) => "running".into(),
+            (BlockState::Scope, _) => "open".into(),
             (_, Some(0)) => "ok".into(),
             (_, Some(code)) => format!("exit {code}"),
             (BlockState::Finished, None) => "finished".into(),
@@ -587,7 +588,7 @@ impl MapLayer {
         let color = if known { theme.foreground } else { theme.dim() };
         let command = layout(LayoutJob::single_section(command, format(color)), MAX_COMMAND_ROWS);
         let status_color = match (details.state, details.exit_code) {
-            (BlockState::Running, _) => theme.accent,
+            (BlockState::Running | BlockState::Scope, _) => theme.accent,
             (_, Some(0)) => theme.readable_ansi(2),
             (_, Some(_)) => theme.readable_ansi(1),
             _ => theme.dim(),

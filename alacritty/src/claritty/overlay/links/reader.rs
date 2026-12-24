@@ -19,13 +19,14 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::blocks::Block;
 use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::scopes::Scope;
+use claritty_core::scope::is_remote_command;
 use claritty_core::{BlockId, RowKind};
 
 use super::helpers::shell::first_word;
 use super::helpers::{
     self, BlockContext, Helper, Item, LineAbove, LinesAbove, Paragraph, ParsedCommand, RowsView,
 };
-use super::is_remote_shell;
 use super::row::Row;
 
 /// Most rows looked at above a line to find where its paragraph starts.
@@ -126,9 +127,10 @@ impl<T> LinesAbove for Above<'_, T> {
 }
 
 impl Reader {
-    /// Whether the command of a block runs a shell or program somewhere else.
+    /// Whether the command of a block ran somewhere else, or runs a shell or program there.
     pub fn is_remote<T>(&mut self, terminal: &Term<T>, block: &Block) -> bool {
-        self.command(terminal, block).is_some_and(|command| command.is_remote)
+        is_in_remote_scope(terminal, block)
+            || self.command(terminal, block).is_some_and(|command| command.is_remote)
     }
 
     /// Items at a character of a line, best first. `None` if this is for the default helper.
@@ -198,14 +200,23 @@ impl Reader {
             };
             self.command = Some(Command {
                 block: block.id,
-                is_remote: is_remote_shell(line)
-                    || alias.is_some_and(is_remote_shell)
-                    || own_alias.is_some_and(is_remote_shell),
+                is_remote: is_remote_command(line)
+                    || alias.is_some_and(is_remote_command)
+                    || own_alias.is_some_and(is_remote_command),
                 helper: parsed.and_then(|parsed| Some((helpers::find(&parsed)?, parsed))),
             });
         }
         self.command.as_ref()
     }
+}
+
+/// Whether a block is in a shell on another machine, or opened one.
+fn is_in_remote_scope<T>(terminal: &Term<T>, block: &Block) -> bool {
+    let is_remote = |scope: &Scope| scope.chain.iter().any(|level| level.kind.is_remote());
+    [Some(block.scope), block.launched]
+        .into_iter()
+        .flatten()
+        .any(|id| terminal.scope(id).is_some_and(is_remote))
 }
 
 impl ReadLine {

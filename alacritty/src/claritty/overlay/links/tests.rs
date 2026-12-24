@@ -12,6 +12,7 @@ use alacritty_terminal::index::{Line, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+use claritty_core::scope::is_remote_command;
 
 use crate::claritty::overlay::Theme;
 use crate::display::SizeInfo;
@@ -510,7 +511,7 @@ fn remote_shells() {
         "docker compose exec web bash",
         "podman exec web ls",
     ] {
-        assert!(is_remote_shell(command), "{command}");
+        assert!(is_remote_command(command), "{command}");
     }
 
     for command in [
@@ -528,7 +529,7 @@ fn remote_shells() {
         "docker build .",
         "kubectl get pods",
     ] {
-        assert!(!is_remote_shell(command), "{command}");
+        assert!(!is_remote_command(command), "{command}");
     }
 }
 
