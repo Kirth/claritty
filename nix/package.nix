@@ -84,8 +84,10 @@ rustPlatform.buildRustPackage {
       --replace-fail "Name=Alacritty" "Name=Claritty" \
       --replace-fail "Exec=alacritty" "Exec=claritty" \
       --replace-fail "StartupWMClass=Alacritty" "StartupWMClass=Claritty"
-    install -D extra/logo/compat/alacritty-term.svg \
-      $out/share/icons/hicolor/scalable/apps/Claritty.svg
+    for size in 32 48 64 128 256 512; do
+      install -D extra/logo/claritty/claritty-$size.png \
+        $out/share/icons/hicolor/''${size}x$size/apps/Claritty.png
+    done
 
     # patchelf generates an ELF that binutils' strip rejects, so strip first.
     $STRIP -S $out/bin/claritty
