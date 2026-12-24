@@ -38,6 +38,7 @@ size = 11.0
 # The map shows while scrolled up, and for a moment longer. Only the block-map* scenarios want that.
 [blocks]
 map = "Never"
+context_rows = false
 
 [cursor]
 style = { shape = "Block", blinking = "Never" }
@@ -47,9 +48,6 @@ unfocused_hollow = true
 # the prompt and context rows turn these on with `#@option`.
 [prompt]
 managed = false
-
-[blocks]
-context_rows = false
 
 [mouse]
 hide_when_typing = false
