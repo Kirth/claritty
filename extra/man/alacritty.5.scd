@@ -724,6 +724,8 @@ with the commands run in the current directory or below it.
 :  Search this directory or all of them
 |  _Alt|E_, _Alt|H_, _Alt|B_, _Alt|T_
 :  Filter by exit status, this host, the current git branch, time
+|  _F1_, or _?_ in the empty text field
+:  Show the search syntax
 |  _Escape_
 :  Close the palette
 
@@ -781,6 +783,79 @@ the configuration file is reloaded or they are changed with
 	end. _0_ records no output.
 
 	Default: _524288_
+
+*index_output* = _true_ | _false_
+
+	Keep an index over the recorded output for searches with _out:_. It needs about
+	a quarter of the size of the database in addition. After an update, or when this
+	is turned on, existing output is indexed in the background. Without the index
+	_out:_ only searches the newest 2000 commands that match the rest of the search.
+
+	Default: _true_
+
+# SEARCH SYNTAX
+
+This section documents what can be typed into the history palette and given to
+*alacritty history*.
+
+Words are separated by spaces and must all occur in the command, in any order.
+Filters have the form _key:value_. Both can be negated, and everything must hold.
+
+[[ *Example*
+:[ *Finds commands*
+|  _cargo test_
+:  with both words
+|  _"cargo test"_
+:  with exactly this text. Quotes also take the meaning from _\*_, _?_, _:_ and
+   from a leading _-_, _!_ or _^_
+|  _-word_, _!word_, _-"a phrase"_, _-host:web_
+:  that do not match. Words starting with _--_ are not negated
+|  _^git_, _push$_
+:  that start or end with the word
+|  _git\*push_, _v?.txt_
+:  with any text in place of _\*_ and one character in place of _?_
+|  _exit:fail_, _exit:ok_, _exit:101_, _exit:>0_
+:  by exit status
+|  _dir:._, _dir:~/src_, _dir:/srv_, _dir:foo\*/_, _dir:\*_
+:  by directory, see below
+|  _host:web-\*_, _host:._
+:  by host, _._ is this one
+|  _branch:feat/\*_, _branch:._
+:  by git branch, _._ is the current one
+|  _since:2d_, _since:yesterday_, _before:2026-12-01_
+:  by start time: an age in _m_, _h_, _d_ or _w_, _today_, _yesterday_, a date, or
+   a local time like _2026-12-01T09:30_
+|  _took:>30s_, _took:<1s_, _took:>=2m_
+:  by duration in _ms_, _s_, _m_ or _h_
+|  _out:panicked_, _out:"no such file"_, _out:err\*42_
+:  by recorded output. Wildcards stay within a line
+
+Several values, separated by commas or in filters with the same key, are
+alternatives: _exit:1,2_. Of negated ones none may match.
+
+Case only matters for words and values with a capital letter.
+
+Directories that start with _/_, _~_, _./_ or _../_, and _._ and _.._ themselves,
+include everything below. Others match the names of directories anywhere:
+
+[[ *Example*
+:[ *Directories*
+|  _dir:foo\*_
+:  called _foo_ and something: _/srv/foo1_, not _/srv/foo1/src_
+|  _dir:foo\*/_
+:  the same and everything below them
+|  _dir:foo\*/src_
+:  called _src_ directly in one of them
+|  _dir:~/src/\*\*/test_
+:  _test_ at any depth in _~/src_. _\*_ and _?_ stay within a name, _\*\*_ does not
+|  _dir:\*_
+:  all of them
+
+The palette searches the current directory unless there is a _dir:_ filter. Its
+buttons and _Alt_ keys change the filters in the text.
+
+Filters with an invalid value are ignored with a message. Text with a colon that is
+not a known filter is an ordinary word.
 
 # OVERLAY
 

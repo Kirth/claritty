@@ -111,6 +111,20 @@ set of features with high performance.
 	configuration file. This respects _--config-file_ in front of the subcommand.
 	If the configuration file cannot be loaded nothing is searched or deleted.
 
+	The query has the syntax of the history palette, see SEARCH SYNTAX in
+	*alacritty*(5). The shell needs quotes of its own, and a query that starts with
+	_-_ has to follow _--_:
+
+		alacritty history 'dir:\* "cargo test" !clippy took:>30s'++
+alacritty history -- -cargo exit:fail
+
+	Options like *--failed* are combined with the query. One about the same thing
+	as a filter in the query is ignored, with a note.
+
+	*--explain*
+
+		Print what the query means instead of searching.
+
 	*--db* _<PATH>_
 
 		Use this database, without reading the configuration file.

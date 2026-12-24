@@ -1,0 +1,99 @@
+# Searching the command history
+
+The history palette (`Ctrl+Shift+R`) and `alacritty history` take the same queries. In the palette,
+`F1` (or `?` in the empty text field) shows a summary.
+
+## Syntax
+
+A query is a list of words and `key:value` filters separated by spaces. The order does not matter
+and everything has to hold.
+
+| query | finds commands |
+| --- | --- |
+| `cargo test` | with both words |
+| `"cargo test"` | with exactly this text; quotes also make `*`, `?`, `:` and a leading `-`, `!` or `^` ordinary characters |
+| `-word`, `!word`, `-"a phrase"` | without it |
+| `^git`, `push$` | that start or end with it |
+| `git*push`, `v?.txt` | with any text for `*` and one character for `?`, anywhere in the command |
+| `exit:fail`, `exit:ok`, `exit:101`, `exit:1,2`, `exit:>0` | by exit status |
+| `dir:.`, `dir:~/Computer`, `dir:/srv`, `dir:foo*/`, `dir:*` | by directory, see below |
+| `host:angar`, `host:.`, `host:controller-*` | by host; `.` is this machine, and the domain may be left out |
+| `branch:main`, `branch:.`, `branch:feat/*` | by git branch; `.` is the current one |
+| `since:2d`, `since:yesterday`, `since:2026-12-01`, `before:2026-12-01T09:30` | by start time; units are `m h d w`, dates are local time |
+| `took:>30s`, `took:<1s`, `took:>=2m` | by duration; units are `ms s m h` |
+| `out:panicked`, `out:"no such file"`, `out:err*42` | by recorded output; wildcards stay within a line |
+
+- **Alternatives.** Commas and repeated keys mean "or": `exit:1,2` is `exit:1 exit:2`. Different
+  keys all have to match. For a range of durations negate one end: `took:>10s -took:>1m`.
+- **Negation.** `-` or `!` works in front of filters too: `-host:web-*`. Of several negated values
+  none may match. Commands for which the property is unknown are kept. Words that start with `--`,
+  like `--release`, are ordinary words; a short option needs quotes, `"-p"`.
+- **Case** matters only for words and values that contain a capital letter.
+- **Mistakes.** A filter with an invalid value is ignored and explained, it never empties the list.
+  Text with a colon that is not a known key, like `http://localhost:8000`, is an ordinary word.
+- In a word, a quote is only special at its start, because commands are full of quotes. In the value
+  of a filter it works anywhere. Within quotes, `\"` and `\\` are a quote and a backslash.
+
+### Directories
+
+Patterns that start with `/`, `~`, `./` or `../`, as well as `.` and `..`, refer to one place and
+include everything below it. All others are compared with the names of directories, wherever they
+are. `*` and `?` stay within a name, `**` does not.
+
+| filter | `~/demo/foo1` | `~/demo/foo1/src` | `~/demo/foobar/src` | `/srv/xfoo` |
+| --- | --- | --- | --- | --- |
+| `dir:foo*` | yes | | | |
+| `dir:foo*/` | yes | yes | yes | |
+| `dir:foo1/src` | | yes | | |
+| `dir:foo*/src` | | yes | yes | |
+| `dir:~/demo/foo1` | yes | yes | | |
+| `dir:~/**/src` | | yes | yes | |
+| `dir:*foo` | | | | yes |
+| `dir:*` | yes | yes | yes | yes |
+
+`dir:.` is the current directory of the terminal and everything below. The palette uses it as long
+as there is no `dir:` in the text.
+
+## In the palette
+
+The text is all there is to a search. The buttons below it show its filters, and clicking them or
+pressing `Alt+D`, `E`, `H`, `B` or `T` changes the text:
+
+- directory: this one (no filter in the text), `dir:*`
+- exit status: any, `exit:fail`, `exit:ok`
+- host: any, `host:.`
+- branch: any, `branch:.`
+- time: any, `since:1d`, `since:7d`, `since:30d`
+
+A filter that is none of these is shown as typed, and the button removes it. With `out:` the
+preview starts at the first match.
+
+## On the command line
+
+    alacritty history 'dir:* "cargo test" !clippy took:>30s'
+    alacritty history --failed 'since:yesterday out:panicked'
+    alacritty history -- -cargo exit:fail
+    alacritty history --explain 'dir:foo*/ exit:1,2'
+
+The query needs quotes for the shell, and `--` in front if it starts with `-`. Without a `dir:`
+filter or `--here` all directories are searched. Options are combined with the query; one about the
+same property as a filter in the query is ignored, with a note. `--explain` prints how the query is
+understood. Problems and notes go to standard error.
+
+## The index over the output
+
+`out:` uses an index (SQLite FTS5, trigrams) in the history database. It holds nothing that the
+recorded output does not, which has its secrets redacted, and what is deleted from the history is
+removed from it as well.
+
+- **Size.** On a generated history of 200,000 commands the database grew from 411 MB to 507 MB.
+- **Existing histories** are indexed by the first terminal that is started after the update, in
+  small steps, newest commands first. That took 43 seconds for the history above. It continues where
+  it stopped if the terminal is closed. Until it is done `out:` finds what is indexed so far, and the
+  palette shows the progress.
+- **Older versions** of Claritty cannot open the database after the update.
+- **Short text.** The index needs three characters in a row that are not wildcards. Otherwise, as
+  well as without the index, `out:` only searches the newest 2000 commands that match the rest of the
+  query, and says so.
+- **Turning it off.** `index_output = false` in the `[history]` section removes the index. Turning it
+  on again creates it anew.
