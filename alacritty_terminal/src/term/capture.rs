@@ -252,6 +252,20 @@ impl Capture {
         }
     }
 
+    /// What follows is the output of something else, until [`Self::resume`]. This ends the line, so
+    /// there is nothing to keep in place while the terminal is resized.
+    pub fn suspend(&mut self) {
+        self.remove_eol_mark();
+        self.clear();
+    }
+
+    /// Go on after [`Self::suspend`], with the cursor at terminal column `column`.
+    pub fn resume(&mut self, column: usize) {
+        // What is left of the output does not belong to it.
+        self.line = vec![CapturedCell::new(SKIPPED); column];
+        self.is_plain = column == 0;
+    }
+
     /// `count` cells were deleted at `column`, shifting the rest of the row left.
     pub fn delete(&mut self, column: usize, count: usize) {
         self.expand();

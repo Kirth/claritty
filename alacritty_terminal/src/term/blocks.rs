@@ -1756,8 +1756,11 @@ impl<T: EventListener> Term<T> {
         frame.scope.integration = Integration::Present;
         active.has_inner_blocks = true;
         self.blocks.scope_change = Some(ScopeChange::Entered(frame.scope.id));
-        frame.suspended =
-            self.blocks.active.take().map(|active| (active, self.blocks.capture.take()));
+        let mut capture = self.blocks.capture.take();
+        if let Some(capture) = &mut capture {
+            capture.suspend();
+        }
+        frame.suspended = self.blocks.active.take().map(|active| (active, capture));
 
         // It is somewhere else, so what the outer shell said does not apply.
         if frame.scope.is_remote() && !frame.has_directory {
@@ -1830,7 +1833,11 @@ impl<T: EventListener> Term<T> {
         let id = self.blocks.scopes.top().scope.id;
         let Some(closed) = self.blocks.scopes.close(reason, status) else { return };
         self.blocks.scope_change = Some(ScopeChange::Left(id));
-        if let Some((active, capture)) = closed.suspended {
+        if let Some((active, mut capture)) = closed.suspended {
+            if let Some(capture) = &mut capture {
+                let cursor = &self.primary_grid().cursor;
+                capture.resume(cursor.point.column.0 + usize::from(cursor.input_needs_wrap));
+            }
             self.blocks.active = Some(active);
             self.blocks.capture = capture;
         }
@@ -4635,6 +4642,52 @@ mod tests {
         h.feed("\x1b]133;D;0\x07");
         assert_eq!(h.last_record().output.text, "closed\nclosed\n");
         assert_eq!(h.term.block(BlockId(0)).unwrap().launched, Some(ScopeId(2)));
+    }
+
+    #[test]
+    fn output_around_a_scope() {
+        for columns in [60, 10] {
+            let mut h = Harness::new(60, 30);
+            h.start("r", "ssh a");
+            h.feed(&scope("enter=id=a&parent=r&kind=ssh&host=a"));
+            h.feed("one\r\nlast line without end");
+            h.run_in("a", "ls", 0);
+            h.feed("in");
+            h.term.resize(TermSize::new(columns, 30));
+            h.feed(&scope("exit=id=a&status=0&reason=exit"));
+            h.feed("side\r\nclosed\r\n\x1b]133;D;0\x07");
+            let text = &h.last_record().output.text;
+            assert_eq!(text, "one\nlast line without end\nside\nclosed\n");
+            h.check_invariants();
+        }
+
+        // Neither blanks nor the mark of zsh are a line.
+        let mut h = Harness::new(10, 30);
+        h.start("r", "bash");
+        h.feed(&scope("enter=id=a&parent=r&kind=shell"));
+        h.feed(&format!("out\r\n\x1b[7m%\x1b[0m{:9}\r \r", ""));
+        h.run_in("a", "ls", 0);
+        h.feed(&scope("here=id=r"));
+        h.feed("\x1b]133;D;0\x07");
+        assert_eq!(h.last_record().output.text, "out\n");
+    }
+
+    #[test]
+    fn resizing_with_output_around_a_scope() {
+        for seed in 0..500usize {
+            let mut h = Harness::new(5 + seed % 40, 5);
+            h.start("r", "ssh a");
+            h.feed(&scope("enter=id=a&parent=r&kind=ssh&host=a"));
+            h.feed(&"x".repeat(seed % 97));
+            h.run_in("a", "ls", 0);
+            h.term.resize(TermSize::new(2 + seed * 7 % 60, 3 + seed % 5));
+            h.feed(&scope("exit=id=a&status=0&reason=exit"));
+            h.feed("cl\x1b[1Ko\x1b[2Ps\x1b[3@ed\x1b[K\tq\r\n\x1b]133;D;0\x07");
+            let record = h.last_record();
+            let first = record.output.text.lines().next();
+            assert!(seed % 97 == 0 || first == Some(&"x".repeat(seed % 97)), "{record:?}");
+            h.check_invariants();
+        }
     }
 
     #[test]
