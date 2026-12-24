@@ -178,6 +178,7 @@ mod tests {
                 cwd: Some(cwd.into()),
                 host: Some(host.into()),
                 scopes: Default::default(),
+                is_scope_uncertain: false,
                 exit_code: Some(exit_code),
                 started_at: SystemTime::now(),
                 duration: Duration::from_secs(seconds),

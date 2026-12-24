@@ -27,6 +27,9 @@ pub const MAX_OPEN_SCOPES: usize = 16;
 /// Most closed scopes to remember.
 pub const MAX_CLOSED_SCOPES: usize = 256;
 
+/// Most identifiers a shell goes by besides its first one. Further ones are not remembered.
+const MAX_ALIASES: usize = 4;
+
 /// Most questions about a single scope that are answered. Its wrapper has one.
 const MAX_ANSWERS: u8 = 4;
 
@@ -72,6 +75,12 @@ pub struct Scope {
     /// The shell was not announced, so `kind` and `target` come from the command line.
     pub is_inferred: bool,
 
+    /// Prompts are showing that may be those of another shell than the one of this scope, so where
+    /// commands run is not known. In particular, that is not to be taken for the shell further out
+    /// that is left when scopes were closed. This ends when the shell of the scope reports itself.
+    /// Scopes opened in the meantime stay uncertain until they are closed.
+    pub is_uncertain: bool,
+
     pub integration: Integration,
 
     /// Whether there is a connection, if that is known.
@@ -97,12 +106,61 @@ pub struct Scope {
     /// Questions about it that were answered.
     answers: u8,
 
-    /// Identifiers in the wire format: as announced, and what the shell calls itself.
-    announced: Option<String>,
+    /// Identifiers in the wire format: as announced, and what the shell called itself first. Others
+    /// that were reported later are in `aliases`. They may well be forged.
+    pub(super) announced: Option<String>,
     reported: Option<String>,
+    aliases: Vec<String>,
+
+    /// The scope around it was uncertain.
+    is_uncertain_around: bool,
+
+    /// A scope in it was closed, but its shell did not report itself since then.
+    is_unconfirmed: bool,
+
+    /// The closed scope it was really started from, if it was opened again without that one: the
+    /// outer shell only learns which one continues a job, and that may be a shell further in.
+    origin: Option<ScopeId>,
+}
+
+/// How well a scope is known by an identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Name {
+    /// It was announced with it, or it is the first one the shell reported.
+    Own,
+    Alias,
 }
 
 impl Scope {
+    fn new(id: ScopeId, kind: ScopeKind, target: ScopeTarget) -> Self {
+        Self {
+            id,
+            kind,
+            target,
+            parent: None,
+            header: None,
+            chain: Arc::default(),
+            is_inferred: false,
+            is_uncertain: false,
+            integration: Integration::Unknown,
+            is_connected: None,
+            entered_at: SystemTime::now(),
+            commands: 0,
+            failures: 0,
+            end: None,
+            started: Instant::now(),
+            connected: None,
+            is_ready: false,
+            answers: 0,
+            announced: None,
+            reported: None,
+            aliases: Vec::new(),
+            is_uncertain_around: false,
+            is_unconfirmed: false,
+            origin: None,
+        }
+    }
+
     /// Whether its files are not those of the shell it was started from.
     pub fn is_remote(&self) -> bool {
         self.kind.is_remote()
@@ -111,6 +169,37 @@ impl Scope {
     /// Whether the shell said who it is, which it does at every prompt.
     pub(super) fn is_reporting(&self) -> bool {
         self.reported.is_some()
+    }
+
+    /// Whether it goes by an identifier of the wire format.
+    fn name(&self, name: &str) -> Option<Name> {
+        let is_name = |known: &Option<String>| known.as_deref() == Some(name);
+        if is_name(&self.announced) || is_name(&self.reported) {
+            Some(Name::Own)
+        } else {
+            self.aliases.iter().any(|alias| alias == name).then_some(Name::Alias)
+        }
+    }
+
+    /// Whether `name` is the identifier it was announced with, which is that of no other scope.
+    fn is_announced_as(&self, name: &str) -> bool {
+        self.announced.as_deref() == Some(name)
+    }
+
+    /// A scope in it was closed, which does not mean that its shell is back.
+    fn expect_shell(&mut self) {
+        self.is_unconfirmed = true;
+    }
+
+    /// The shell of the scope is certainly the one that shows prompts.
+    pub(super) fn confirm(&mut self) {
+        self.is_unconfirmed = false;
+        self.is_uncertain = self.is_uncertain_around;
+    }
+
+    /// A prompt is about to show.
+    pub(super) fn prompt(&mut self) {
+        self.is_uncertain |= self.is_unconfirmed;
     }
 
     /// The connection was made.
@@ -146,8 +235,15 @@ impl Scope {
     }
 
     /// The shell of the scope is there, and calls itself `id`.
+    ///
+    /// Its first identifier is never forgotten, whatever comes after it.
     pub(super) fn report(&mut self, id: String, shell: Option<String>) {
-        self.reported = Some(id);
+        if self.reported.is_none() {
+            self.aliases.retain(|alias| *alias != id);
+            self.reported = Some(id);
+        } else if self.name(&id).is_none() && self.aliases.len() < MAX_ALIASES {
+            self.aliases.push(id);
+        }
         self.integration = Integration::Present;
         self.is_connected = self.is_connected.map(|_| true);
         // What it runs is of interest when there is nothing better to say.
@@ -158,7 +254,7 @@ impl Scope {
 }
 
 /// What the terminal knew about the shell around a scope.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Surroundings {
     pub working_directory: Option<WorkingDirectory>,
     pub host: Option<String>,
@@ -192,27 +288,7 @@ pub(super) struct Scopes {
 
 impl Scopes {
     pub fn new() -> Self {
-        let root = Scope {
-            id: ScopeId::ROOT,
-            kind: ScopeKind::Shell,
-            target: ScopeTarget::default(),
-            parent: None,
-            header: None,
-            chain: Arc::default(),
-            is_inferred: false,
-            integration: Integration::Unknown,
-            is_connected: None,
-            entered_at: SystemTime::now(),
-            commands: 0,
-            failures: 0,
-            end: None,
-            started: Instant::now(),
-            connected: None,
-            is_ready: false,
-            answers: 0,
-            announced: None,
-            reported: None,
-        };
+        let root = Scope::new(ScopeId::ROOT, ScopeKind::Shell, ScopeTarget::default());
         let outside = Surroundings::default();
         let root = Frame { scope: root, outside, suspended: None, has_directory: false };
         Self { open: vec![root], closed: VecDeque::new(), next_id: 1, answers: None }
@@ -230,6 +306,23 @@ impl Scopes {
     #[cfg(test)]
     pub fn closed(&self) -> usize {
         self.closed.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn frames(&self) -> &[Frame] {
+        &self.open
+    }
+
+    /// All identifiers of open scopes.
+    #[cfg(test)]
+    pub fn names(&self) -> Vec<&str> {
+        let names = self.open().flat_map(|scope| {
+            // Most shells are told what to call themselves.
+            let reported =
+                scope.reported.iter().filter(|name| scope.announced.as_ref() != Some(name));
+            scope.announced.iter().chain(reported).chain(&scope.aliases)
+        });
+        names.map(String::as_str).collect()
     }
 
     /// The innermost scope.
@@ -253,8 +346,26 @@ impl Scopes {
 
     /// Position of an open scope in the stack by an identifier of the wire format.
     pub fn position(&self, name: &str) -> Option<usize> {
-        let is_name = |known: &Option<String>| known.as_deref() == Some(name);
-        self.open().rposition(|scope| is_name(&scope.announced) || is_name(&scope.reported))
+        self.find(name).map(|(index, _)| index)
+    }
+
+    /// Like [`Self::position`], with what kind of identifier it is.
+    pub fn find(&self, name: &str) -> Option<(usize, Name)> {
+        self.open().enumerate().rev().find_map(|(index, scope)| Some((index, scope.name(name)?)))
+    }
+
+    /// The last one that was closed of those with an identifier of the wire format.
+    fn find_closed(&self, name: &str) -> Option<&Scope> {
+        self.closed.iter().rev().find(|scope| scope.name(name).is_some())
+    }
+
+    /// Whether the innermost scope can take `name` as the one of its shell. `is_new` if nothing is
+    /// known of what runs in it yet.
+    ///
+    /// It cannot if that is the shell of another scope, no matter if that is still open. Only in one
+    /// that is new this may be a shell which outlived an earlier connection.
+    pub fn is_free(&self, name: &str, is_new: bool) -> bool {
+        self.find_closed(name).is_none_or(|scope| is_new && !scope.is_announced_as(name))
     }
 
     /// Answer to a question about an open scope by the identifier it was announced with, if there is
@@ -283,12 +394,21 @@ impl Scopes {
     }
 
     /// Open a scope that was announced.
+    ///
+    /// If there was one with that identifier it is the same again, whatever the target is now.
     pub fn enter(&mut self, enter: ScopeEnter, header: BlockId, outside: Surroundings) -> ScopeId {
-        let id = self.push(enter.kind, enter.target, header, outside);
+        let id = match self.reopen(&enter.id, header, outside.clone()) {
+            Some(id) => id,
+            None => self.push(enter.kind, enter.target, header, outside),
+        };
         let scope = &mut self.top_mut().scope;
-        scope.announced = Some(enter.id);
+        if scope.announced.is_none() {
+            scope.aliases.retain(|alias| *alias != enter.id);
+            scope.announced = Some(enter.id);
+        }
         scope.integration =
             if enter.may_report { Integration::Unknown } else { Integration::Absent };
+        (scope.connected, scope.is_ready) = (None, false);
         scope.is_connected = enter.is_pending.then_some(false);
         id
     }
@@ -306,6 +426,93 @@ impl Scopes {
         id
     }
 
+    /// Open a scope again that was closed. Its shell was only suspended, for example, and there is
+    /// one more command that continues it.
+    ///
+    /// It is another scope with the kind, target and identifiers of the earlier one. The
+    /// scopes around that are in its chain, unless there are others now.
+    pub fn reopen(
+        &mut self,
+        name: &str,
+        header: BlockId,
+        outside: Surroundings,
+    ) -> Option<ScopeId> {
+        let earlier = self.find_closed(name)?.clone();
+        Some(self.open_again(earlier, header, outside))
+    }
+
+    fn open_again(&mut self, earlier: Scope, header: BlockId, outside: Surroundings) -> ScopeId {
+        let around = &self.top().scope.chain;
+        let is_same_place = earlier.chain.len() > around.len() && earlier.chain.starts_with(around);
+        // The one around it may be open by now, as another scope with the same names.
+        let origin = earlier.origin.or(earlier.parent).filter(|_| is_same_place);
+        let origin = origin.and_then(|id| self.closed.iter().rev().find(|scope| scope.id == id));
+        let is_open = |name: &String| self.find(name).is_some();
+        let origin = origin.filter(|s| !s.announced.iter().chain(&s.reported).any(is_open));
+        let origin = origin.map(|scope| scope.id);
+
+        let id = self.push(earlier.kind, earlier.target, header, outside);
+        let scope = &mut self.top_mut().scope;
+        if is_same_place {
+            scope.chain = earlier.chain;
+        }
+        scope.origin = origin;
+        scope.is_inferred = earlier.is_inferred;
+        scope.is_connected = earlier.is_connected.map(|_| true);
+        scope.connected = earlier.connected;
+        scope.is_ready = earlier.is_ready;
+        scope.answers = earlier.answers;
+
+        // An open one may have some of them by now.
+        let is_unused = |name: &String| self.find(name).is_none();
+        let announced = earlier.announced.filter(is_unused);
+        let reported = earlier.reported.filter(is_unused);
+        let aliases = earlier.aliases.into_iter().filter(is_unused).collect();
+        let scope = &mut self.top_mut().scope;
+        (scope.announced, scope.reported, scope.aliases) = (announced, reported, aliases);
+        id
+    }
+
+    /// The scope at `index` of the stack, if it was opened again without the closed scope `name` it
+    /// was started from, directly or not.
+    pub fn find_opened_from(&self, name: &str) -> Option<usize> {
+        self.open().rposition(|scope| {
+            let mut origin = scope.origin;
+            for _ in 0..MAX_OPEN_SCOPES {
+                let Some(id) = origin else { break };
+                let Some(around) = self.closed.iter().rev().find(|scope| scope.id == id) else {
+                    break;
+                };
+                if around.name(name).is_some() {
+                    return true;
+                }
+                origin = around.origin.or(around.parent);
+            }
+            false
+        })
+    }
+
+    /// What to give to [`Self::continue_origin`] once the scope at `index` of the stack is closed.
+    pub fn origin(&self, index: usize) -> Option<(ScopeId, bool)> {
+        let around = &self.open.get(index.checked_sub(1)?)?.scope;
+        Some((self.open.get(index)?.scope.origin?, around.is_unconfirmed))
+    }
+
+    /// A scope was closed that was opened again without the one it was started from. The shell of
+    /// that is the one to come back, so it is opened now.
+    pub fn continue_origin(
+        &mut self,
+        (origin, was_unconfirmed): (ScopeId, bool),
+        header: BlockId,
+        outside: Surroundings,
+    ) -> Option<ScopeId> {
+        let earlier = self.closed.iter().rev().find(|scope| scope.id == origin)?.clone();
+        self.top_mut().scope.is_unconfirmed = was_unconfirmed;
+        let id = self.open_again(earlier, header, outside);
+        self.top_mut().scope.expect_shell();
+        Some(id)
+    }
+
     fn push(
         &mut self,
         kind: ScopeKind,
@@ -317,26 +524,14 @@ impl Scopes {
         self.next_id += 1;
         let parent = &self.top().scope;
         let level = ScopeLevel::new(kind, &target);
+        let is_uncertain = parent.is_uncertain || parent.is_unconfirmed;
         let scope = Scope {
-            id,
-            kind,
-            target,
             parent: Some(parent.id),
             header: Some(header),
             chain: parent.chain.iter().cloned().chain([level]).collect(),
-            is_inferred: false,
-            integration: Integration::Unknown,
-            is_connected: None,
-            entered_at: SystemTime::now(),
-            commands: 0,
-            failures: 0,
-            end: None,
-            started: Instant::now(),
-            connected: None,
-            is_ready: false,
-            answers: 0,
-            announced: None,
-            reported: None,
+            is_uncertain,
+            is_uncertain_around: is_uncertain,
+            ..Scope::new(id, kind, target)
         };
         self.open.push(Frame { scope, outside, suspended: None, has_directory: false });
         id
@@ -364,6 +559,7 @@ impl Scopes {
             self.closed.pop_front();
         }
         self.closed.push_back(scope);
+        self.top_mut().scope.expect_shell();
         Some(Closed { header, outside, suspended })
     }
 }

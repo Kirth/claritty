@@ -779,6 +779,7 @@ impl<T> Term<T> {
 
         mem::swap(&mut self.grid, &mut self.inactive_grid);
         self.mode ^= TermMode::ALT_SCREEN;
+        self.blocks.has_foreign_screen = false;
         self.selection = None;
         self.mark_fully_damaged();
     }

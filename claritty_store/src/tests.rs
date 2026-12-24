@@ -21,6 +21,7 @@ fn record(command: &str, cwd: &str, exit: Option<i32>, started: u64) -> CommandR
         cwd: Some(PathBuf::from(cwd)),
         host: Some("laptop".into()),
         scopes: Default::default(),
+        is_scope_uncertain: false,
         exit_code: exit,
         started_at: t(started),
         duration: Duration::from_millis(1500),

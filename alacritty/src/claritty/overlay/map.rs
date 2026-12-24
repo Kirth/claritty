@@ -507,7 +507,8 @@ impl MapLayer {
         }
         let new = term.blocks().iter().rev().take_while(|block| Some(block.id) > old);
         let failed = new.into_iter().find(|block| block.exit_code.is_some_and(|code| code != 0));
-        let lines = failed.and_then(|block| term.block_lines(block.id));
+        let failed = failed.map(|block| block.continues.unwrap_or(block.id));
+        let lines = failed.and_then(|id| term.block_lines(id));
         lines.is_some_and(|lines| {
             let line = lines.prompt.unwrap_or(lines.start);
             let top = Line(-(term.grid().display_offset() as i32));
@@ -825,6 +826,8 @@ fn failed_jump<T>(term: &Term<T>, direction: Direction) -> Option<(Line, i32)> {
     let mut failed = extents
         .iter()
         .filter(|extent| Kind::of(extent) == Some(Kind::Failed))
+        // What it printed after a scope was left is no other command.
+        .filter(|extent| term.block(extent.id).is_none_or(|block| block.continues.is_none()))
         .map(BlockExtent::top);
     let target = match direction {
         Direction::Left => failed.rfind(|line| *line < top)?,

@@ -377,6 +377,10 @@ pub struct CommandRecord {
     /// for a command that was started there.
     pub scopes: Arc<[ScopeLevel]>,
 
+    /// The command may have run somewhere else than `scopes` say, for example on another host although
+    /// there are none. That is unknown rather than local.
+    pub is_scope_uncertain: bool,
+
     /// Exit status, `None` when the shell did not report one.
     pub exit_code: Option<i32>,
 

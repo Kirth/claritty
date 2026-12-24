@@ -704,6 +704,7 @@ mod tests {
                 cwd: Some(cwd.into()),
                 host: Some(host.into()),
                 scopes: if host == "box" { sudo.clone() } else { Default::default() },
+                is_scope_uncertain: false,
                 exit_code: exit,
                 started_at: at(started),
                 duration: Duration::from_millis(started * 2),

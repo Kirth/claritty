@@ -309,6 +309,7 @@ mod tests {
             cwd: Some("/tmp".into()),
             host: None,
             scopes: Default::default(),
+            is_scope_uncertain: false,
             exit_code: Some(0),
             started_at: SystemTime::now(),
             duration: Duration::ZERO,

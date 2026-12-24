@@ -304,6 +304,100 @@ fn abandoned_screens_are_left() {
     });
 }
 
+/// Output can ask the terminal something and leave the answer to the shell.
+#[test]
+fn answers_do_not_end_up_in_the_command_line() {
+    for (shell, rc, mode) in [
+        ("bash", ".bashrc", "set -o emacs"),
+        ("bash", ".bashrc", "set -o vi"),
+        ("zsh", ".zshrc", "bindkey -e"),
+        ("zsh", ".zshrc", "bindkey -v"),
+        ("fish", ".config/fish/config.fish", ""),
+        ("fish", ".config/fish/config.fish", "fish_vi_key_bindings"),
+    ] {
+        let home = home(rc, mode);
+        let Some(mut session) = start(shell, &home, &[]) else { continue };
+        let what = format!("{shell}, {mode}");
+        run(&mut session, "echo previous");
+        for nonce in [0, 43690, 65535] {
+            let mark = r"\033]133;P;k=scope;";
+            let id = format!("z{nonce}");
+            let forged =
+                format!(r"{mark}enter=id={id}&kind=ssh\007{mark}ask=id={id}&n={nonce}\007");
+            let block = run(&mut session, &format!("printf '{forged}'"));
+            assert!(launched(&session, &block).is_some(), "{what}\n{}", session.dump());
+            for _ in 0..5 {
+                assert!(session.read_for(50));
+            }
+            prompt(&mut session, &what);
+            let count = session.output.len();
+            session.send("\r");
+            session.settle(&what, |session| {
+                session.output.len() > count && session.term.prompt_input_is_empty() == Some(true)
+            });
+            let last = session.term.blocks().last_finished().unwrap().id;
+            assert_eq!(last, block.id, "{what}\n{}", session.dump());
+            let block = run(&mut session, "echo works");
+            assert_eq!(block.command.as_deref(), Some("echo works"), "{what}");
+            assert_eq!(output(&session, &block), "works", "{what}");
+        }
+    }
+}
+
+/// A shell that was suspended is the same one again, and what follows it is not in it.
+#[test]
+fn suspended_shells_are_resumed() {
+    for_all_shells(|shell, rc| {
+        let home = Home::new(&[(rc, ""), (".bashrc", "")]);
+        let Some(mut session) = start(shell, &home, &[]) else { return };
+        let first = enter(&mut session, "bash");
+        run(&mut session, "echo one");
+        session.send("suspend\r");
+        session.settle(shell, |session| {
+            session.term.scopes().len() == 1 && session.term.prompt_input_is_empty() == Some(true)
+        });
+        assert!(!session.term.current_scope().is_uncertain, "{shell}\n{}", session.dump());
+        assert_eq!(run(&mut session, "echo two").scope, ScopeId::ROOT);
+
+        session.send("fg\r");
+        let start = Instant::now();
+        while session.term.scopes().len() == 1 {
+            // It may take a key to have it draw its prompt.
+            session.send("\r");
+            assert!(session.read_for(500));
+            assert!(start.elapsed() < Duration::from_secs(60), "{shell}\n{}", session.dump());
+        }
+        prompt(&mut session, shell);
+        let resumed = session.term.current_scope().clone();
+        assert_eq!((resumed.kind, &resumed.chain), (first.kind, &first.chain), "{shell}");
+        assert!(!resumed.is_inferred && !resumed.is_uncertain, "{shell}\n{}", session.dump());
+        let block = run(&mut session, "echo three");
+        assert_eq!((block.scope, block.is_uncertain), (resumed.id, false), "{shell}");
+        let block = run(&mut session, "exit 3");
+        // Only bash passes the status on.
+        let place = (block.scope, block.command.as_deref());
+        assert_eq!(place, (ScopeId::ROOT, Some("fg")), "{shell}\n{}", session.dump());
+        assert!(!session.term.current_scope().is_uncertain, "{shell}\n{}", session.dump());
+    });
+}
+
+#[test]
+fn output_after_a_shell_is_not_in_it() {
+    for_all_shells(|shell, rc| {
+        let home = Home::new(&[(rc, ""), (".bashrc", "")]);
+        let Some(mut session) = start(shell, &home, &[]) else { return };
+        enter(&mut session, "bash; echo after");
+        run(&mut session, "echo inside");
+        let block = run(&mut session, "exit");
+        assert_eq!(block.command.as_deref(), Some("bash; echo after"), "{shell}");
+        assert_eq!(output(&session, &block), "after", "{shell}\n{}", session.dump());
+        let row = session.screen().iter().rposition(|row| row == "after").unwrap();
+        let more = session.term.block_at(Line(row as i32)).unwrap();
+        let more = session.term.block(more).unwrap();
+        assert_eq!((more.continues, more.depth), (Some(block.id), 0), "{shell}");
+    });
+}
+
 #[test]
 fn functions_of_the_user_stay() {
     for (shell, rc) in SHELLS {
@@ -367,6 +461,7 @@ fn nested_shells() {
             assert_eq!(scope.end.unwrap().reason, ScopeReason::Exit, "{what}");
             // `echo hi` and the shell within.
             assert_eq!((scope.commands, scope.failures), (2, 0), "{what}");
+            assert!(!block.is_uncertain && !session.term.current_scope().is_uncertain, "{what}");
         }
 
         // Scripts and commands are none of this.
