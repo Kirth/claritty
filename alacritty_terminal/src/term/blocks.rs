@@ -20,6 +20,16 @@
 //! [`Term::prev_prompt`] and [`Term::next_prompt`] may walk the whole history and are meant for
 //! user actions.
 //!
+//! # Forged marks
+//!
+//! Any program can print marks, and a mark costs it next to nothing: it can have the same text read
+//! back from the screen as the command line over and over, or have a cursor movement captured as a
+//! long line of blanks. The size of blocks and records is limited, and so is the number of records
+//! with such text: after [`MAX_FULL_RECORDS`] within [`BURST_PERIOD`], further ones only have what
+//! the shell reported. Commands and blocks beyond that are still tracked and reported as usual. It
+//! takes longer than that for a shell to run as many commands, and pasting more of them only costs
+//! their output in the history.
+//!
 //! All line based queries refer to the primary screen; blocks never live on the alternate screen.
 
 use std::cmp::{max, min};
@@ -69,6 +79,13 @@ const MAX_HOST_BYTES: usize = 255;
 
 /// Most rows searched for the prompt when reading back a command line.
 const MAX_COMMAND_ROWS: usize = 10_000;
+
+/// Most finished commands reported within [`BURST_PERIOD`] with text that is not known to have cost
+/// the sender as much, see the [module documentation](self).
+const MAX_FULL_RECORDS: usize = 200;
+
+/// Period over which finished commands are counted, starting with one of them.
+const BURST_PERIOD: Duration = Duration::from_secs(1);
 
 /// New blocks are only checked for evicted ones once there is one per this many rows, to keep the
 /// cost of these sweeps in proportion to the marks causing them.
@@ -210,9 +227,31 @@ struct Active {
     /// When the command started (`C`).
     started: Option<Instant>,
 
+    /// Whether the command line was read back from the screen, as the shell did not report it.
+    read_back: bool,
+
     /// Lowest line the cursor was moved up from while the command is running. A progress display
     /// drawing over itself does not make the block any shorter.
     output_end: Option<Line>,
+}
+
+/// Counts finished commands, to notice when there are too many to be real.
+#[derive(Debug, Default)]
+struct Burst {
+    /// When the current period started.
+    start: Option<Instant>,
+    count: usize,
+}
+
+impl Burst {
+    /// Count a command that finished at `now`, returning whether it is one too many.
+    fn count(&mut self, now: Instant) -> bool {
+        if self.start.is_none_or(|start| now.duration_since(start) >= BURST_PERIOD) {
+            *self = Self { start: Some(now), count: 0 };
+        }
+        self.count += 1;
+        self.count > MAX_FULL_RECORDS
+    }
 }
 
 /// Start of the user's input relative to the prompt, in terms that reflow does not change.
@@ -246,6 +285,8 @@ pub struct Blocks {
 
     /// Bytes of text held by all blocks.
     text_bytes: usize,
+
+    burst: Burst,
 }
 
 impl Blocks {
@@ -261,6 +302,7 @@ impl Blocks {
             capture_limit,
             prune_threshold: MIN_PRUNE_THRESHOLD,
             text_bytes: 0,
+            burst: Burst::default(),
         }
     }
 
@@ -338,6 +380,7 @@ impl Blocks {
             right_prompt_start: None,
             prompt_erased: false,
             started: None,
+            read_back: false,
             output_end: None,
         });
 
@@ -1130,6 +1173,7 @@ impl<T: EventListener> Term<T> {
 
         let Some(id) = self.blocks.active.as_ref().map(|active| active.id) else { return };
 
+        let read_back = command.is_none();
         let command = command.or_else(|| self.read_back_command(id));
         // Leading spaces stay: they are how a command is kept out of the history.
         let command = command.map(|command| {
@@ -1156,6 +1200,7 @@ impl<T: EventListener> Term<T> {
 
         if let Some(active) = &mut self.blocks.active {
             active.started = Some(Instant::now());
+            active.read_back = read_back;
             active.input_start = None;
             active.output_end = None;
         }
@@ -1200,8 +1245,15 @@ impl<T: EventListener> Term<T> {
             Some(capture) => capture.remove_eol_mark(),
             None => self.eol_mark_at_cursor(),
         };
-        let output = capture.map(Capture::finish).unwrap_or_default();
-        let duration = active.started.map(|started| started.elapsed()).unwrap_or_default();
+        let mut output = capture.map(Capture::finish).unwrap_or_default();
+        let now = Instant::now();
+        let duration = active.started.map(|started| now - started).unwrap_or_default();
+
+        let is_excess = self.blocks.burst.count(now);
+        if is_excess {
+            output.truncated_bytes += output.text.len() as u64;
+            output.text = String::new();
+        }
 
         let Some(block) = self.blocks.get_mut(active.id) else { return };
         block.state = BlockState::Finished;
@@ -1209,11 +1261,13 @@ impl<T: EventListener> Term<T> {
         block.duration = Some(duration);
         block.eol_mark = eol_mark;
 
+        // Without a command line there is no use for the directory either.
+        let is_known = !(is_excess && active.read_back);
         let record = CommandRecord {
             block: block.id,
-            command: block.command.clone().unwrap_or_default(),
-            cwd: block.cwd.clone(),
-            host: block.host.clone(),
+            command: block.command.clone().filter(|_| is_known).unwrap_or_default(),
+            cwd: block.cwd.clone().filter(|_| is_known),
+            host: block.host.clone().filter(|_| is_known),
             exit_code,
             started_at: block.started_at.unwrap_or_else(SystemTime::now),
             duration,
@@ -2987,6 +3041,66 @@ mod tests {
             h.feed(&format!("{}\r\n{C}\x1b]133;D\x07", "x".repeat(length)));
             assert_eq!(h.last_record().command.len(), expected);
         }
+    }
+
+    #[test]
+    fn floods_of_forged_commands_are_bounded() {
+        let mut h = Harness::with_config(200, 50, config(0, 100_000));
+        h.feed(&format!("\x1b]7;file:///{}\x07", "d".repeat(1000)));
+        h.feed(&"x".repeat(200 * 19 + 100));
+        let count = 20_000;
+        let forged = format!("\x1b[H{A}{B}\x1b[20;200H{C}\x1b[199Cx\x1b]133;D;1\x07");
+        let input = forged.repeat(count);
+        let start = Instant::now();
+        h.feed(&input);
+        let periods = start.elapsed().as_secs() as usize + 1;
+
+        // All of them are reported, but only some with their text.
+        let records = h.records();
+        assert_eq!(records.len(), count);
+        let is_full = |record: &CommandRecord| !record.command.is_empty();
+        let full = records.iter().filter(|record| is_full(record)).count();
+        assert!((MAX_FULL_RECORDS..=MAX_FULL_RECORDS * periods).contains(&full), "{full}");
+        assert!(records[..MAX_FULL_RECORDS].iter().all(|record| {
+            is_full(record) && !record.output.text.is_empty() && record.cwd.is_some()
+        }));
+        for record in records.iter().filter(|record| !is_full(record)) {
+            assert_eq!((&*record.output.text, record.cwd.as_ref()), ("", None));
+            assert!(record.output.truncated_bytes > 0);
+            assert_eq!((record.exit_code, record.output.total_lines), (Some(1), 1));
+        }
+        let ids: Vec<_> = records.iter().map(|record| record.block.0).collect();
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+        h.check_invariants();
+    }
+
+    #[test]
+    fn commands_from_the_shell_survive_bursts() {
+        let mut h = Harness::with_config(20, 5, config(100, 1000));
+        h.feed("\x1b]7;file:///tmp\x07");
+        for i in 0..=MAX_FULL_RECORDS {
+            h.run(&format!("echo {i}"), "out\r\n", 0);
+        }
+        let start = h.term.blocks.burst.start.unwrap();
+        if start.elapsed() < BURST_PERIOD {
+            let record = h.last_record();
+            assert_eq!(record.command, format!("echo {MAX_FULL_RECORDS}"));
+            assert_eq!(record.cwd, Some(PathBuf::from("/tmp")));
+            let expected =
+                CapturedOutput { text: String::new(), truncated_bytes: 4, total_lines: 1 };
+            assert_eq!(record.output, expected);
+        }
+
+        // Commands that take longer are not part of it.
+        h.term.blocks.burst.start = start.checked_sub(BURST_PERIOD);
+        h.run("echo done", "done\r\n", 0);
+        assert_eq!(h.last_record().output.text, "done\n");
+
+        let mut burst = Burst::default();
+        let period = |burst: &mut Burst, now| (0..300).filter(|_| !burst.count(now)).count();
+        assert_eq!(period(&mut burst, start), MAX_FULL_RECORDS);
+        assert_eq!(period(&mut burst, start + BURST_PERIOD / 2), 0);
+        assert_eq!(period(&mut burst, start + BURST_PERIOD), MAX_FULL_RECORDS);
     }
 
     /// Feed random input and check the invariants after every `check_every`th step.

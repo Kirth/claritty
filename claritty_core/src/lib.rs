@@ -133,7 +133,8 @@ pub struct CapturedOutput {
     /// and the tail are kept, with [`TRUNCATION_MARKER`] on a line of its own between them.
     pub text: String,
 
-    /// Number of bytes dropped from the middle, 0 when nothing was dropped.
+    /// Number of bytes dropped from the middle, 0 when nothing was dropped. All of them when
+    /// commands finish so fast that their output is not worth keeping, `text` is empty then.
     pub truncated_bytes: u64,
 
     /// Number of lines the command printed, including dropped ones.
