@@ -183,6 +183,7 @@ mod tests {
                 started_at: SystemTime::now(),
                 duration: Duration::from_secs(seconds),
                 output: CapturedOutput::default(),
+                flags: Default::default(),
             };
             let session_id = "s".into();
             store.insert(&NewCommand { record, session_id, git: None }).unwrap();

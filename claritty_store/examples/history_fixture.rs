@@ -171,6 +171,7 @@ fn command(random: &mut Random, index: u64, rows: u64, dir: &Path, host: &str) -
         started_at: SystemTime::now() - age,
         duration: Duration::from_millis(random.below(60) * random.below(1200)),
         output: CapturedOutput { text, truncated_bytes: 0, total_lines },
+        flags: Default::default(),
     };
     NewCommand { record, session_id: "fixture".into(), git }
 }
@@ -255,6 +256,7 @@ fn add(path: &Path) -> Result<()> {
                 text,
                 truncated_bytes: 0,
             },
+            flags: Default::default(),
         };
         let branch = (!branch.is_empty()).then(|| branch.to_owned());
         let git = Some(GitContext { branch, commit: None });

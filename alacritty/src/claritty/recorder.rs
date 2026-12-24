@@ -360,6 +360,7 @@ mod tests {
             started_at: SystemTime::now(),
             duration: Duration::from_millis(1),
             output: CapturedOutput::default(),
+            flags: Default::default(),
         })
     }
 

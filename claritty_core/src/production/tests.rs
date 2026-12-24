@@ -473,16 +473,22 @@ fn aliases() {
 
 #[test]
 fn places() {
-    let place = places_of("ssh -J a demo@prod-1", None, None);
+    let place = places_of("ssh -J a demo@prod-1", None, None, false);
     assert_eq!(place.hosts, ["prod-1", "demo@prod-1"]);
-    let place = places_of("cd x && sudo ssh one; ssh two uptime", None, None);
+    let place = places_of("cd x && sudo ssh one; ssh two uptime", None, None, false);
     assert_eq!(place.hosts, ["one", "two"]);
-    assert_eq!(places_of("p", Some("ssh prod-1"), None).hosts, ["prod-1"]);
-    let place = places_of("kubectl --context live-eu exec -it x -- sh", None, Some("dev"));
+    assert_eq!(places_of("p", Some("ssh prod-1"), None, false).hosts, ["prod-1"]);
+    let place = places_of("kubectl --context live-eu exec -it x -- sh", None, Some("dev"), false);
     assert_eq!(place.contexts, ["live-eu"]);
-    let place = places_of("kubectl exec -it x -- sh", None, Some("dev"));
+    let place = places_of("kubectl exec -it x -- sh", None, Some("dev"), false);
     assert_eq!(place.contexts, ["dev"]);
-    assert_eq!(places_of("ls", None, Some("dev")), Place::default());
+    assert_eq!(places_of("ls", None, Some("dev"), false), Place::default());
+
+    // Only where a shell is started.
+    let place = places_of("ssh one uptime; ssh two; kubectl exec x -- ls", None, Some("dev"), true);
+    assert_eq!((place.hosts, place.contexts), (strings(&["two"]), vec![]));
+    let place = places_of("kubectl exec x -- /bin/sh", None, Some("dev"), true);
+    assert_eq!(place.contexts, ["dev"]);
 }
 
 #[test]
@@ -567,7 +573,7 @@ fn random_lines() {
         let line: String = (0..random(24)).map(|_| parts[random(parts.len())]).collect();
         let _ = rules.check(&line, None, &host("prod-1"));
         let _ = rules.check(&line, Some("ssh prod-1"), &context("live-eu"));
-        let _ = places_of(&line, None, None);
+        let _ = places_of(&line, None, None, true);
     }
     for _ in 0..5_000 {
         let bytes: Vec<u8> = (0..random(64)).map(|_| random(256) as u8).collect();

@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand, ValueHint};
 use claritty_store::{
-    BranchFilter, CommandSummary, Context, CwdFilter, ExitFilter, HostFilter, Key, Parsed, Pattern,
-    Store, StoredCommand, git_context, local_hostname, parse, scope_to_json,
+    BranchFilter, CommandFlag, CommandSummary, Context, CwdFilter, ExitFilter, HostFilter, Key,
+    Parsed, Pattern, Store, StoredCommand, git_context, local_hostname, parse, scope_to_json,
 };
 use serde_json::{Map, Value, json};
 
@@ -388,6 +388,7 @@ fn summary_to_json(row: &CommandSummary) -> Map<String, Value> {
         "output_truncated_bytes": row.output_truncated_bytes,
         "total_lines": row.total_lines,
         "scopes": row.scopes.iter().map(scope_to_json).collect::<Vec<_>>(),
+        "flags": CommandFlag::of(&row.flags).map(CommandFlag::name).collect::<Vec<_>>(),
     }) else {
         unreachable!("json! of an object literal is an object")
     };
@@ -709,6 +710,7 @@ mod tests {
                 started_at: at(started),
                 duration: Duration::from_millis(started * 2),
                 output: CapturedOutput { text: output.into(), truncated_bytes: 0, total_lines: 1 },
+                flags: Default::default(),
             };
             let git = branch.map(|b| GitContext { branch: Some(b.into()), commit: None });
             store.insert(&NewCommand { record, session_id: "sess".into(), git }).unwrap();
@@ -752,6 +754,7 @@ mod tests {
                 "output_truncated_bytes": 0,
                 "total_lines": 1,
                 "scopes": [],
+                "flags": [],
             })
         );
         assert_eq!(lines[1]["command"], "cargo build");

@@ -745,6 +745,7 @@ mod tests {
             output_truncated_bytes: 0,
             total_lines: 0,
             scopes: Default::default(),
+            flags: Default::default(),
         }
     }
 

@@ -162,6 +162,15 @@ impl Store {
         if !self.name_conditions(query, &mut statement)? {
             return nothing(note);
         }
+        let has_flags = self.has_flags();
+        statement.values(&query.flag, |statement, flag| {
+            if !has_flags {
+                return "0".into();
+            }
+            statement.arg(flag.bit());
+            // The first part is what the index is for.
+            "(flags != 0 AND flags & ?)".into()
+        });
         value_conditions(query, &mut statement);
 
         let mut sql = String::from("SELECT id FROM commands");

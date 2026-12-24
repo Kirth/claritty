@@ -73,8 +73,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use claritty_core::scope::{ScopeEnter, infer_scope};
 use claritty_core::{
-    BlockId, BlockState, CommandRecord, EnvironmentKey, RowKind, ScopeId, ScopeMark, ScopeReason,
-    ScopeTarget, ShellEnvironment, ShellMark, WorkingDirectory, parse_shell_mark,
+    BlockId, BlockState, CommandFlags, CommandRecord, EnvironmentKey, RowKind, ScopeId, ScopeMark,
+    ScopeReason, ScopeTarget, ShellEnvironment, ShellMark, WorkingDirectory, parse_shell_mark,
     parse_working_directory,
 };
 use log::debug;
@@ -169,6 +169,13 @@ pub struct Block {
     /// Successive blocks share it while it stays the same.
     pub environment: Arc<ShellEnvironment>,
 
+    /// Whether the command runs in production, and was confirmed. While the prompt is showing only
+    /// the former.
+    pub flags: CommandFlags,
+
+    /// Which of the scopes around it are production, see [`RowDepth::production`].
+    pub(super) production_levels: u16,
+
     /// Why there is a context row in front of the prompt, as far as the block before tells.
     pub context_change: Option<ContextChange>,
 
@@ -223,6 +230,8 @@ impl Block {
             cwd,
             host,
             environment,
+            flags: CommandFlags::default(),
+            production_levels: 0,
             context_change: None,
             exit_code: None,
             started_at: None,
@@ -315,6 +324,10 @@ pub struct RowDepth {
 
     /// Whether it is in the innermost scope that is open, and that is not the first shell.
     pub is_current: bool,
+
+    /// Which of the scopes around the line are production, as bits. The lowest one is for the
+    /// outermost scope.
+    pub production: u16,
 }
 
 /// Where a block sits in the grid.
@@ -414,7 +427,7 @@ pub struct Blocks {
 
     /// Whether any of the blocks may be in a scope.
     is_nested: bool,
-    scopes: Scopes,
+    pub(super) scopes: Scopes,
     last_finished: Option<BlockId>,
     working_directory: Option<WorkingDirectory>,
 
@@ -524,7 +537,7 @@ impl Blocks {
         self.blocks.binary_search_by_key(&id, |block| block.id).ok()
     }
 
-    fn get_mut(&mut self, id: BlockId) -> Option<&mut Block> {
+    pub(super) fn get_mut(&mut self, id: BlockId) -> Option<&mut Block> {
         let index = self.index(id)?;
         self.blocks.get_mut(index)
     }
@@ -793,7 +806,8 @@ impl<T> Term<T> {
             // before.
             let is_current = current.header.is_some_and(|header| block.id > header)
                 && (block.scope == current.id || block.depth >= self.blocks.scopes.depth());
-            Some(RowDepth { depth: block.depth, is_current })
+            let production = block.production_levels;
+            Some(RowDepth { depth: block.depth, is_current, production })
         };
 
         let start = max(start, grid.topmost_line());
@@ -1414,6 +1428,7 @@ impl<T: EventListener> Term<T> {
             ShellMark::RightPromptEnd => self.right_prompt_end(),
             ShellMark::OutputStart { command, alias } => self.output_start(command, alias),
             ShellMark::Alias { alias } => self.set_alias(&alias),
+            ShellMark::Guard(question) => self.guard_question(question),
         }
     }
 
@@ -1631,8 +1646,10 @@ impl<T: EventListener> Term<T> {
         let (cwd, host) = (self.blocks.cwd(), self.blocks.host.clone());
         let environment = self.blocks.environment.clone();
         let is_uncertain = self.blocks.scopes.top().scope.is_uncertain;
+        let flags = self.guard_command(command.as_deref(), alias.as_deref());
         let Some(block) = self.blocks.get_mut(id) else { return };
         let old_bytes = block.text_bytes();
+        block.flags = flags;
         block.state = BlockState::Running;
         block.is_uncertain = is_uncertain;
         block.command = command;
@@ -1844,6 +1861,7 @@ impl<T: EventListener> Term<T> {
 
     /// A shell is about to show its prompt.
     fn shell_reported(&mut self, id: String, shell: Option<String>, alt_screen: bool) {
+        self.forget_left_scopes(&id);
         for _ in 0..MAX_OPEN_SCOPES {
             if self.blocks.scopes.position(&id).is_some() {
                 break;
@@ -1998,6 +2016,7 @@ impl<T: EventListener> Term<T> {
             }
         }
 
+        self.keep_left_scope();
         let id = self.blocks.scopes.top().scope.id;
         let Some(closed) = self.blocks.scopes.close(reason, status) else { return };
         self.blocks.scope_change = Some(ScopeChange::Left(id));
@@ -2021,6 +2040,7 @@ impl<T: EventListener> Term<T> {
     /// Create a block, pruning old ones when there are many.
     fn create_block(&mut self) -> BlockId {
         let id = self.blocks.create();
+        self.start_guard(id);
         self.limit_blocks();
         id
     }
@@ -2085,6 +2105,7 @@ impl<T: EventListener> Term<T> {
             started_at: block.started_at.unwrap_or_else(SystemTime::now),
             duration,
             output,
+            flags: block.flags,
         };
 
         if active.has_inner_blocks {
@@ -2211,6 +2232,7 @@ mod tests {
     };
 
     use crate::term::Config;
+    use crate::term::guard::BannerKind;
     use crate::term::scopes::MAX_CLOSED_SCOPES;
     use crate::term::test::TermSize;
     use crate::vte::ansi::Processor;
@@ -2413,6 +2435,22 @@ mod tests {
                     _ => assert_eq!(active.scope, top.id),
                 }
             }
+            // Nothing but the end of the command that opened a production scope makes it any less.
+            let is_production = |scope: &Scope| self.term.scope_production(scope).is_some();
+            let is_left = |scope: &Scope| {
+                let active = blocks.active().filter(|block| block.state == BlockState::Running);
+                is_production(scope) && active.is_some_and(|b| Some(b.id) == scope.header)
+            };
+            if is_production(top) || blocks.scopes.recently_closed().any(is_left) {
+                assert!(self.term.production().is_some());
+            }
+            if let Some(banner) =
+                self.term.guard_banner().filter(|b| b.kind == BannerKind::Unguarded)
+            {
+                let block = banner.block.and_then(|id| blocks.get(id));
+                assert!(block.is_none_or(|block| block.flags.is_unguarded));
+            }
+
             let is_open =
                 |block: &&Block| matches!(block.state, BlockState::Prompt | BlockState::Running);
             let is_open = |block: &&Block| is_open(block) && block.continues.is_none();
@@ -4115,7 +4153,17 @@ mod tests {
     }
 
     fn config(history: usize, limit: usize) -> Config {
-        Config { scrolling_history: history, output_capture_limit: limit, ..Config::default() }
+        let production = claritty_core::production::Rules {
+            hosts: vec!["prod-*".into()],
+            kube_contexts: vec!["prod-*".into()],
+            ..Default::default()
+        };
+        Config {
+            production: Arc::new(production),
+            scrolling_history: history,
+            output_capture_limit: limit,
+            ..Config::default()
+        }
     }
 
     #[test]
@@ -4357,6 +4405,16 @@ mod tests {
             "\x1b]133;P;k=scope;exit=id=d\x07",
             "\x1b]133;P;k=scope;exit=id=unknown\x07",
             "\x1b]133;P;k=e\x07",
+            "\x1b]133;P;k=e;env=kube=prod-x\x07",
+            "\x1b]133;C;cmdline_url=ssh%20prod-1\x07\x1b]133;P;k=scope;enter=id=p&kind=ssh&host=prod-1\x07",
+            "\x1b]133;P;k=scope;here=id=p\x07",
+            "\x1b]133;P;k=scope;exit=id=p&reason=exit&status=0\x07",
+            "\x1b]133;P;k=guard;n=5;line=rm%20-rf%20x\x07",
+            "\x1b]133;P;k=guard;n=5;line=rm%20-rf%20x\x07",
+            "\x1b]133;P;k=guard;n=5;line=%1b%07ls\x07",
+            "\x1b]133;P;k=guard;n=5;long\x07",
+            "\x1b]133;P;k=guard;n=x;line=ls\x07",
+            "\x1b]133;C;cmdline_url=rm%20-rf%20x\x07",
             "\x1b]7;file://other/\x07",
             A,
             B,
@@ -4461,6 +4519,7 @@ mod tests {
                     let limit = min(limits[random(limits.len())], history);
                     h.term.set_options(config(limit, [0, 3, 500][random(3)]));
                 },
+                4 if !is_deep => drop(h.term.dismiss_guard()),
                 4..30 if is_deep => {
                     let id = random(1000);
                     h.feed(&format!("{A}{C}"));
@@ -4541,6 +4600,10 @@ mod tests {
 
         // Nothing but answers, and those are about scopes the terminal knows.
         for answer in h.answers() {
+            // About commands, see below.
+            if answer.starts_with(GUARD_PLACEHOLDER) {
+                continue;
+            }
             let is_known = |nonce| {
                 let ages =
                     (0..=u8::MAX).flat_map(|age| (0..3).map(move |progress| [progress, age]));
@@ -5492,6 +5555,7 @@ mod tests {
             started_at: SystemTime::UNIX_EPOCH,
             duration: Duration::ZERO,
             output: CapturedOutput::default(),
+            flags: CommandFlags::default(),
         };
         assert_eq!(format!("{:?}", Event::CommandFinished(Arc::new(record))), "CommandFinished(7)");
     }

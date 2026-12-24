@@ -1,6 +1,6 @@
 //! Searches on commands with known answers, for everything in the search language.
 
-use claritty_core::{ScopeKind, ScopeLevel, ScopeTarget};
+use claritty_core::{CommandFlags, ScopeKind, ScopeLevel, ScopeTarget};
 
 use super::*;
 
@@ -444,7 +444,8 @@ fn unknown_scopes_are_explained() {
 /// Turn a new database into one of an earlier version.
 fn downgrade(store: Store, version: usize) {
     let mut sql = String::from(
-        "DROP TRIGGER scope_chains_delete; DROP INDEX commands_scope_chain; ALTER TABLE commands \
+        "DROP INDEX commands_flags; ALTER TABLE commands DROP COLUMN flags; \
+         DROP TRIGGER scope_chains_delete; DROP INDEX commands_scope_chain; ALTER TABLE commands \
          DROP COLUMN scope_chain; DROP TABLE scope_chains;",
     );
     for migration in &crate::store::MIGRATIONS[2..version] {
@@ -549,6 +550,76 @@ fn scopes_move_to_a_table_of_their_own() {
     assert_eq!(chain_count(&store), 6);
     store.purge(None).unwrap();
     assert_eq!(chain_count(&store), 0);
+}
+
+/// Commands with the ids 1 to 4: none, in production, confirmed there, and without a question.
+fn flagged_store(dir: &std::path::Path) -> Store {
+    let mut store = Store::open(&dir.join("history.db")).unwrap();
+    for (time, (is_production, is_confirmed, is_unguarded)) in
+        [(false, false, false), (true, false, false), (true, true, false), (true, false, true)]
+            .into_iter()
+            .enumerate()
+    {
+        let mut record = record("rm -rf x", "/", Some(0), time as u64);
+        record.flags = CommandFlags { is_production, is_confirmed, is_unguarded };
+        store.insert(&new(record)).unwrap();
+    }
+    store
+}
+
+#[test]
+fn commands_in_production() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = flagged_store(dir.path());
+    for (search, expected) in [
+        ("is:prod", &[2, 3, 4][..]),
+        ("is:production", &[2, 3, 4]),
+        ("-is:prod", &[1]),
+        ("is:confirmed", &[3]),
+        ("is:confirmed,unguarded", &[3, 4]),
+        ("is:prod -is:confirmed", &[2, 4]),
+        ("is:unguarded", &[4]),
+        ("rm is:prod exit:ok", &[2, 3, 4]),
+    ] {
+        assert_eq!(find(&store, search), expected, "{search}");
+    }
+    let flags = store.get(3).unwrap().unwrap().summary.flags;
+    assert!(flags.is_production && flags.is_confirmed && !flags.is_unguarded);
+    assert_eq!(parse("is:x", &Context::default()).diagnostics.len(), 1);
+}
+
+#[test]
+fn flags_are_added_to_old_databases() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = flagged_store(dir.path());
+    let path = store.path().to_owned();
+    store
+        .conn
+        .execute_batch(
+            "DROP INDEX commands_flags; ALTER TABLE commands DROP COLUMN flags; PRAGMA \
+             user_version = 4;",
+        )
+        .unwrap();
+    drop(store);
+
+    let reader = Store::open_read_only(&path).unwrap();
+    let check = |store: &Store| {
+        assert_eq!(find(store, "rm"), [1, 2, 3, 4]);
+        assert_eq!(find(store, "is:prod"), [] as [i64; 0]);
+        assert_eq!(find(store, "-is:prod"), [1, 2, 3, 4]);
+        assert_eq!(store.get(3).unwrap().unwrap().summary.flags, CommandFlags::default());
+        assert_eq!(store.get(3).unwrap().unwrap().output, "out of rm -rf x\n");
+    };
+    check(&reader);
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.conn_user_version(), SCHEMA_VERSION);
+    check(&store);
+    check(&reader);
+
+    let mut record = record("reboot", "/", Some(0), 100);
+    record.flags.is_production = true;
+    let id = store.insert(&new(record)).unwrap();
+    assert_eq!(find(&reader, "is:prod"), [id]);
 }
 
 /// Without reading all commands.

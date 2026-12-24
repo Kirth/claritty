@@ -20,6 +20,7 @@ use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
 use crate::term::cell::{Cell, Flags, LineLength};
 use crate::term::color::Colors;
+use crate::term::guard::Guard;
 use crate::vi_mode::{ViModeCursor, ViMotion};
 use crate::vte::ansi::{
     self, Attr, CharsetIndex, Color, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
@@ -32,6 +33,7 @@ pub mod blocks;
 mod capture;
 pub mod cell;
 pub mod color;
+pub mod guard;
 pub mod scopes;
 pub mod search;
 
@@ -351,6 +353,9 @@ pub struct Term<T> {
 
     /// Claritty: command blocks reported through shell integration.
     blocks: Blocks,
+
+    /// Claritty: risky commands that wait for confirmation.
+    guard: Guard,
 }
 
 /// Configuration options for the [`Term`].
@@ -461,6 +466,7 @@ impl<T> Term<T> {
 
         Term {
             blocks,
+            guard: Default::default(),
             inactive_grid,
             scroll_region,
             event_proxy,

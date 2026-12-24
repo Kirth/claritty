@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use claritty_core::{BlockId, ScopeKind, ScopeLevel};
+use claritty_core::{BlockId, CommandFlags, ScopeKind, ScopeLevel};
 
+use crate::flags::CommandFlag;
 use crate::pattern::Pattern;
 
 /// Conditions on one property of a command.
@@ -145,6 +146,9 @@ pub struct Query {
     /// User of the innermost scope.
     pub user: Values<Pattern>,
 
+    /// Whether it ran in production, and the like.
+    pub flag: Values<CommandFlag>,
+
     /// Commands that started at or after a time.
     pub since: Values<SystemTime>,
 
@@ -206,6 +210,11 @@ impl Query {
         values(&mut lines, "scope is", &self.scope, |kind| kind.name().into());
         values(&mut lines, "connected through host", &self.via, |name| format!("matching {name}"));
         values(&mut lines, "user of the scope matches", &self.user, Pattern::to_string);
+        values(&mut lines, "command", &self.flag, |flag| match flag {
+            CommandFlag::Production => "ran in production".into(),
+            CommandFlag::Confirmed => "was risky and confirmed".into(),
+            CommandFlag::Unguarded => "was risky and ran without a question".into(),
+        });
         values(&mut lines, "started at or after", &self.since, |time| format_time(*time));
         values(&mut lines, "started before", &self.before, |time| format_time(*time));
         values(&mut lines, "duration", &self.took, |filter| {
@@ -290,6 +299,9 @@ pub struct CommandSummary {
 
     /// The scopes the command ran in, the outermost one first. Empty for the first shell.
     pub scopes: Arc<[ScopeLevel]>,
+
+    /// Whether it ran in production, and was confirmed.
+    pub flags: CommandFlags,
 }
 
 impl CommandSummary {

@@ -11,6 +11,7 @@ use rusqlite::vtab::array;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::error::{Result, StoreError};
+use crate::flags;
 use crate::git::GitContext;
 use crate::output_index;
 use crate::query::{CommandSummary, StoredCommand, from_millis, to_millis};
@@ -31,8 +32,13 @@ pub struct NewCommand {
 }
 
 /// Schema migrations. Entry `n` upgrades `user_version` from `n` to `n + 1`.
-pub(crate) const MIGRATIONS: &[&str] =
-    &[COMMANDS, output_index::MIGRATION, scopes::MIGRATION, scopes::CHAINS_MIGRATION];
+pub(crate) const MIGRATIONS: &[&str] = &[
+    COMMANDS,
+    output_index::MIGRATION,
+    scopes::MIGRATION,
+    scopes::CHAINS_MIGRATION,
+    flags::MIGRATION,
+];
 
 /// First version of the schema.
 pub(crate) const COMMANDS: &str = r#"
@@ -77,7 +83,7 @@ END;
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 /// Oldest schema version that can be read without migrating it: only the index over the output and
-/// the scopes are missing.
+/// the scopes and flags are missing.
 const MIN_READABLE_VERSION: i64 = 1;
 
 /// Commands deleted in one transaction, so others do not wait for the database for long.
@@ -115,6 +121,8 @@ pub struct Store {
     read_only: bool,
     /// The database is known to have scopes, see [`Self::has_scopes`].
     has_scopes: Cell<bool>,
+    /// The same for flags.
+    has_flags: Cell<bool>,
     /// Bytes of output to index in the next batch.
     pub(crate) index_bytes: usize,
 }
@@ -142,6 +150,7 @@ impl Store {
             path: path.to_owned(),
             read_only: false,
             has_scopes: Cell::new(true),
+            has_flags: Cell::new(true),
             index_bytes: output_index::FIRST_BATCH_BYTES,
         };
         store.migrate()?;
@@ -167,6 +176,7 @@ impl Store {
             path: path.to_owned(),
             read_only: true,
             has_scopes: Cell::new(false),
+            has_flags: Cell::new(false),
             index_bytes: 0,
         })
     }
@@ -376,11 +386,19 @@ impl Store {
     /// Whether scopes are stored. They are not in a database that nobody migrated yet, which another
     /// process may do at any time.
     pub(crate) fn has_scopes(&self) -> bool {
-        if !self.has_scopes.get() {
-            let version = user_version(&self.conn).unwrap_or(0);
-            self.has_scopes.set(version >= scopes::VERSION);
+        self.has_version(&self.has_scopes, scopes::VERSION)
+    }
+
+    /// Whether flags are stored.
+    pub(crate) fn has_flags(&self) -> bool {
+        self.has_version(&self.has_flags, flags::VERSION)
+    }
+
+    fn has_version(&self, is_known: &Cell<bool>, version: i64) -> bool {
+        if !is_known.get() {
+            is_known.set(user_version(&self.conn).unwrap_or(0) >= version);
         }
-        self.has_scopes.get()
+        is_known.get()
     }
 
     /// Columns for [`summary_from_row`], of a table that is called `table`.
@@ -391,7 +409,8 @@ impl Store {
         } else {
             "NULL".into()
         };
-        columns.chain([scopes]).collect()
+        let flags = if self.has_flags() { format!(", {table}.flags") } else { ", 0".into() };
+        columns.chain([scopes, flags]).collect()
     }
 
     /// Recorded output of a command, `None` when there is no such command.
@@ -409,7 +428,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(&sql, [id], |row| {
-                Ok(StoredCommand { summary: summary_from_row(row)?, output: row.get(14)? })
+                Ok(StoredCommand { summary: summary_from_row(row)?, output: row.get(15)? })
             })
             .optional()?)
     }
@@ -487,7 +506,8 @@ fn insert_row(conn: &Connection, new: &NewCommand) -> Result<i64> {
     let mut statement = conn.prepare_cached(
         "INSERT INTO commands (session_id, block_id, command, cwd, host, git_branch, git_commit, \
          exit_code, started_at, duration_ms, output, output_truncated_bytes, total_lines, \
-         scope_chain) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+         scope_chain, flags) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
+         ?15)",
     )?;
     statement.execute(params![
         new.session_id,
@@ -504,6 +524,7 @@ fn insert_row(conn: &Connection, new: &NewCommand) -> Result<i64> {
         i64::try_from(record.output.truncated_bytes).unwrap_or(i64::MAX),
         i64::try_from(record.output.total_lines).unwrap_or(i64::MAX),
         chain,
+        flags::encode(&record.flags),
     ])?;
     Ok(conn.last_insert_rowid())
 }
@@ -524,6 +545,7 @@ pub(crate) fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<CommandSummary
         output_truncated_bytes: row.get::<_, i64>(11)?.max(0) as u64,
         total_lines: row.get::<_, i64>(12)?.max(0) as u64,
         scopes: row.get::<_, Option<String>>(13)?.map(|it| scopes::decode(&it)).unwrap_or_default(),
+        flags: flags::decode(row.get(14)?),
     })
 }
 

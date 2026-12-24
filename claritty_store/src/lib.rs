@@ -9,6 +9,7 @@
 
 mod config;
 mod error;
+mod flags;
 mod git;
 mod output_index;
 mod pattern;
@@ -22,6 +23,7 @@ mod store;
 
 pub use config::{StoreConfig, default_db_path};
 pub use error::{Result, StoreError};
+pub use flags::CommandFlag;
 pub use git::{GitContext, git_context};
 pub use output_index::OutputIndex;
 pub use pattern::{Highlighter, Pattern};

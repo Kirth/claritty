@@ -24,6 +24,8 @@
 //! | `OSC 133 ; P ; k=c ST`                     | The line of the cursor is a context row.        |
 //! | `OSC 133 ; P ; k=e ; env=FACTS ST`         | What the shell knows about its environment.     |
 //! | `OSC 133 ; P ; k=scope ; WHAT=FACTS ST`    | A shell inside of another, see [`scope`].       |
+//! | `OSC 133 ; P ; k=guard ; n=N ; line=LINE   | May `LINE` run, or is a confirmation needed?    |
+//! | [; alias_url=EXPANSION] ST`                |                                                 |
 //!
 //! `C` also has the option `alias_url=EXPANSION`, sent when the first word of the command line is
 //! an alias. `EXPANSION` is what the shell replaces that word with, percent-encoded. If it starts
@@ -40,6 +42,13 @@
 //! Everything behind the first [`MAX_ENVIRONMENT_BYTES`] is dropped, and so are values longer than
 //! [`MAX_ENVIRONMENT_VALUE_BYTES`]. The pairs are a single option, as the OSC parser only splits off
 //! a limited number of those. The shell sends them after `OSC 7` and before the prompt.
+//!
+//! The shell asks `k=guard` when Enter was pressed, in places that may be [`production`]. `N` is a
+//! number it chose, and `LINE` the percent-encoded command line, or `long` is there instead of `line=`
+//! if that is longer than [`MAX_CHECKED_BYTES`](production::MAX_CHECKED_BYTES). The terminal types
+//! the answer `CSI ? 133 ; N ; VERDICT ; RULE n`. `VERDICT` is `0` if the command may run and `1` if
+//! it has to be confirmed because of the [rule](production::RULES) with the number `RULE`. The answer
+//! is sent to whatever reads the keyboard, so there is nothing else in it.
 //!
 //! Unknown `key=value` options after the mark letter must be ignored, so the format can grow.
 //!
@@ -108,6 +117,9 @@ pub enum ShellMark {
     /// `P ; k=scope`: something about a shell started from a shell.
     Scope(ScopeMark),
 
+    /// `P ; k=guard`: may this command run?
+    Guard(GuardQuestion),
+
     /// `C`: the command was accepted, everything printed from here on is its output.
     OutputStart {
         /// Command line as reported by the shell, when it sent one.
@@ -126,6 +138,17 @@ pub enum ShellMark {
         /// redrawn without a command having run (empty line, `Ctrl+C` at the prompt).
         exit_code: Option<i32>,
     },
+}
+
+/// Whether a command line may run without being confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardQuestion {
+    /// Repeated in the answer.
+    pub nonce: u32,
+    /// `None` if it is too long.
+    pub line: Option<String>,
+    /// What the first word of it stands for.
+    pub alias: Option<String>,
 }
 
 /// Something a shell reports about its environment.
@@ -361,6 +384,17 @@ pub const TRUNCATION_MARKER: &str = "[… output truncated …]";
 /// Default limit for [`CapturedOutput::text`], split evenly between head and tail.
 pub const DEFAULT_CAPTURE_LIMIT: usize = 512 * 1024;
 
+/// What there is to say about a command with regard to [`production`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct CommandFlags {
+    /// It ran in production.
+    pub is_production: bool,
+    /// It was risky, and confirmed.
+    pub is_confirmed: bool,
+    /// It was risky, but the shell did not ask before running it.
+    pub is_unguarded: bool,
+}
+
 /// A finished command, as the terminal core reports it.
 ///
 /// Context the terminal cannot know (git branch, a session id) is added by the recorder.
@@ -397,6 +431,9 @@ pub struct CommandRecord {
 
     /// What the command printed.
     pub output: CapturedOutput,
+
+    /// Whether it ran in production.
+    pub flags: CommandFlags,
 }
 
 /// Parse the parameters of an `OSC 133` sequence, including the leading `133`.
@@ -428,6 +465,16 @@ pub fn parse_shell_mark(params: &[&[u8]]) -> Option<ShellMark> {
         },
         b"P" if options.contains(&&b"k=scope"[..]) => {
             ScopeMark::parse(options).map(ShellMark::Scope)
+        },
+        b"P" if options.contains(&&b"k=guard"[..]) => {
+            let nonce = options.iter().find_map(|option| option.strip_prefix(b"n="))?;
+            let is_number = nonce.iter().all(u8::is_ascii_digit);
+            let nonce = std::str::from_utf8(nonce).ok().filter(|_| is_number)?.parse().ok()?;
+            let line = decode(b"line=");
+            if line.is_none() && !options.contains(&&b"long"[..]) {
+                return None;
+            }
+            Some(ShellMark::Guard(GuardQuestion { nonce, line, alias: decode(b"alias_url=") }))
         },
         // Of the prompts only right ones are of interest, `A` is enough for the others.
         b"P" if options.contains(&&b"k=r"[..]) => Some(if options.contains(&&b"end"[..]) {
@@ -534,6 +581,32 @@ mod tests {
     fn context_row() {
         assert_eq!(parse_shell_mark(&[b"133", b"P", b"k=c"]), Some(ShellMark::ContextRow));
         assert_eq!(parse_shell_mark(&[b"133", b"P", b"x=1", b"k=c"]), Some(ShellMark::ContextRow));
+    }
+
+    #[test]
+    fn questions_about_commands() {
+        let parse = |options: &[&str]| {
+            let mut params = vec![&b"133"[..], b"P", b"k=guard"];
+            params.extend(options.iter().map(|option| option.as_bytes()));
+            parse_shell_mark(&params)
+        };
+        let question = |line: Option<&str>, alias: Option<&str>| {
+            let (line, alias) = (line.map(Into::into), alias.map(Into::into));
+            Some(ShellMark::Guard(GuardQuestion { nonce: 42, line, alias }))
+        };
+        assert_eq!(parse(&["n=42", "line=rm%20-rf%3B"]), question(Some("rm -rf;"), None));
+        assert_eq!(parse(&["n=42", "line=k", "alias_url=a%20b"]), question(Some("k"), Some("a b")));
+        assert_eq!(parse(&["n=42", "long"]), question(None, None));
+        for options in [
+            &["n=42"][..],
+            &["line=ls"],
+            &["n=", "line=ls"],
+            &["n=+1", "line=ls"],
+            &["n=a", "line=ls"],
+            &["n=99999999999", "line=ls"],
+        ] {
+            assert_eq!(parse(options), None, "{options:?}");
+        }
     }
 
     fn environment(facts: &str) -> ShellEnvironment {

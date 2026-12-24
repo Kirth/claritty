@@ -22,6 +22,7 @@ use std::time::SystemTime;
 
 use claritty_core::ScopeKind;
 
+use crate::flags::CommandFlag;
 use crate::pattern::Pattern;
 use crate::query::{
     BranchFilter, Comparison, CwdFilter, DurationFilter, ExitFilter, HostFilter, Query, Values,
@@ -78,6 +79,7 @@ pub enum Key {
     In,
     Via,
     As,
+    Is,
     Since,
     Before,
     Took,
@@ -85,7 +87,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Exit,
         Self::Dir,
         Self::Host,
@@ -93,6 +95,7 @@ impl Key {
         Self::In,
         Self::Via,
         Self::As,
+        Self::Is,
         Self::Since,
         Self::Before,
         Self::Took,
@@ -109,6 +112,7 @@ impl Key {
             Self::In => "in",
             Self::Via => "via",
             Self::As => "as",
+            Self::Is => "is",
             Self::Since => "since",
             Self::Before => "before",
             Self::Took => "took",
@@ -126,6 +130,7 @@ impl Key {
             Self::In => "ssh, nix, kube, docker, sudo, su or shell",
             Self::Via => "a host like jump-*",
             Self::As => "a user like root",
+            Self::Is => "prod, confirmed or unguarded",
             Self::Since | Self::Before => "2d, 3h, today, yesterday or 2026-12-01",
             Self::Took => ">30s, <1s or >=2m",
             Self::Out => "text in the output",
@@ -309,6 +314,7 @@ enum Filter {
     Scope(ScopeKind),
     Via(Pattern),
     User(Pattern),
+    Flag(CommandFlag),
     Since(SystemTime),
     Before(SystemTime),
     Took(DurationFilter),
@@ -377,7 +383,7 @@ impl Parser<'_> {
                 Key::Via => query.via.include.clear(),
                 Key::As => query.user.include.clear(),
                 Key::Out => query.output.include.clear(),
-                Key::Exit | Key::Since | Key::Before | Key::Took => (),
+                Key::Exit | Key::Is | Key::Since | Key::Before | Key::Took => (),
             }
         }
         self.parsed
@@ -483,6 +489,10 @@ impl Parser<'_> {
             },
             Key::Via => pattern(text).map(Filter::Via),
             Key::As => pattern(text).map(Filter::User),
+            Key::Is => {
+                let flag = CommandFlag::from_name(&text.plain().to_lowercase());
+                Some(Filter::Flag(flag.ok_or(Problem::Unknown)?))
+            },
             Key::Since => Some(Filter::Since(time::point(&text.plain(), context)?)),
             Key::Before => Some(Filter::Before(time::point(&text.plain(), context)?)),
             Key::Took => Some(Filter::Took(duration_filter(&text.plain())?)),
@@ -560,6 +570,7 @@ impl Parser<'_> {
             Filter::Scope(kind) => push(&mut query.scope, kind, negated),
             Filter::Via(pattern) => push(&mut query.via, pattern, negated),
             Filter::User(pattern) => push(&mut query.user, pattern, negated),
+            Filter::Flag(flag) => push(&mut query.flag, flag, negated),
             Filter::Since(time) => push(&mut query.since, time, negated),
             Filter::Before(time) => push(&mut query.before, time, negated),
             Filter::Took(filter) => push(&mut query.took, filter, negated),

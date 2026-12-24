@@ -106,6 +106,9 @@ pub struct Scope {
     /// Questions about it that were answered.
     answers: u8,
 
+    /// What the shell it was started from calls itself.
+    pub(super) opener: Option<String>,
+
     /// Identifiers in the wire format: as announced, and what the shell called itself first. Others
     /// that were reported later are in `aliases`. They may well be forged.
     pub(super) announced: Option<String>,
@@ -152,6 +155,7 @@ impl Scope {
             connected: None,
             is_ready: false,
             answers: 0,
+            opener: None,
             announced: None,
             reported: None,
             aliases: Vec::new(),
@@ -388,6 +392,11 @@ impl Scopes {
         Some(report(nonce, &[progress.code(), age]))
     }
 
+    /// Closed scopes, latest first.
+    pub fn recently_closed(&self) -> impl Iterator<Item = &Scope> {
+        self.closed.iter().rev()
+    }
+
     /// Whether a block is that of a command whose scope is still open.
     pub fn is_header(&self, block: BlockId) -> bool {
         self.open().any(|scope| scope.header == Some(block))
@@ -531,6 +540,7 @@ impl Scopes {
             chain: parent.chain.iter().cloned().chain([level]).collect(),
             is_uncertain,
             is_uncertain_around: is_uncertain,
+            opener: parent.reported.clone(),
             ..Scope::new(id, kind, target)
         };
         self.open.push(Frame { scope, outside, suspended: None, has_directory: false });

@@ -318,6 +318,7 @@ mod tests {
                 truncated_bytes: 0,
                 total_lines: 1,
             },
+            flags: Default::default(),
         };
         let new = NewCommand { record, session_id: "s".into(), git: None };
         Store::open(path).unwrap().insert(&new).unwrap()

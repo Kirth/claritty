@@ -30,6 +30,7 @@ fn record(command: &str, cwd: &str, exit: Option<i32>, started: u64) -> CommandR
             truncated_bytes: 0,
             total_lines: 1,
         },
+        flags: Default::default(),
     }
 }
 

@@ -229,8 +229,14 @@ impl Rules {
     }
 }
 
-/// All places that a command line goes to with `ssh` or `kubectl exec`.
-pub fn places_of(line: &str, alias: Option<&str>, active_context: Option<&str>) -> Place {
+/// All places that a command line goes to with `ssh` or `kubectl exec`, or only those where it
+/// starts a shell.
+pub fn places_of(
+    line: &str,
+    alias: Option<&str>,
+    active_context: Option<&str>,
+    shells_only: bool,
+) -> Place {
     let mut place = Place::default();
     let line = alias.map_or_else(|| line.to_owned(), |alias| format!("{alias}\n{line}"));
     let line: String = line.chars().take(MAX_CHECKED_BYTES).collect();
@@ -240,7 +246,14 @@ pub fn places_of(line: &str, alias: Option<&str>, active_context: Option<&str>) 
         while let Some(rest) = without_prefix(words) {
             words = rest;
         }
-        if let Some(remote) = remote_of(words, &here) {
+        let Some(remote) = remote_of(words, &here) else { continue };
+        let is_shell = match &remote.command {
+            RemoteCommand::Line(line) => line.is_empty(),
+            RemoteCommand::Words(words) => {
+                words.first().is_some_and(|word| SHELLS.contains(&program_of(word)))
+            },
+        };
+        if is_shell || !shells_only {
             place.extend(remote.place);
         }
     }
@@ -489,8 +502,7 @@ impl Checker<'_> {
         }
 
         if first == "docker" || first == "podman" {
-            let words =
-                Arguments::new(arguments, &["-H", "--host", "-c", "--context"]).command();
+            let words = Arguments::new(arguments, &["-H", "--host", "-c", "--context"]).command();
             if words.first().is_some_and(|word| word.text == "exec") {
                 let options = ["-u", "--user", "-e", "--env", "-w", "--workdir"];
                 let words = Arguments::new(&words[1..], &options).command();
