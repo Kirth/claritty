@@ -10,8 +10,14 @@
 _cl_file() { case $1 in
     stage0) printf %s @STAGE0@ ;;
     zshenv) printf %s @ZSHENV@ ;;
-    zsh) printf %s @ZSH@ ;;
-    bash) printf %s @BASH@ ;;
+    # In this order so that what these two have in common is close enough together to be compressed.
+    bash1) printf %s @BASH1@ ;;
+    zsh1) printf %s @ZSH1@ ;;
+    bash2) printf %s @BASH2@ ;;
+    zsh2) printf %s @ZSH2@ ;;
+    bash3) printf %s @BASH3@ ;;
+    zsh3) printf %s @ZSH3@ ;;
+    *) _cl_file "${1}1" && _cl_file "${1}2" && _cl_file "${1}3" ;;
 esac; }
 
 # Percent-decode $1 into _cl_v. Only used for short values.
@@ -38,7 +44,7 @@ _cl_vars() {
         case $_cl_n in
             *[!A-Z_]*) ;;
             SCOPE) CLARITTY_SI_SCOPE=${_cl_p#*=}; export CLARITTY_SI_SCOPE ;;
-            PROMPT | PROMPT_* | CONTEXT_ROWS | SCOPES | SCOPES_*)
+            PROMPT | PROMPT_* | CONTEXT_ROWS | SCOPES | SCOPES_* | PRODUCTION)
                 _cl_decode "${_cl_p#*=}"; export "CLARITTY_$_cl_n=$_cl_v" ;;
         esac
     done

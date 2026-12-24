@@ -18,16 +18,22 @@ const BOOTSTRAP: &str = include_str!("../../../../extra/shell-integration/remote
 /// What the result depends on, apart from the scripts. The number is that of the format, to be changed
 /// with the code below.
 pub const SOURCES: [(&str, &str); 3] =
-    [("carry", "1"), ("stage0.sh", STAGE0), ("bootstrap.sh", BOOTSTRAP)];
+    [("carry", "2"), ("stage0.sh", STAGE0), ("bootstrap.sh", BOOTSTRAP)];
 
 /// Contents of the file. They only depend on the scripts.
 pub fn build() -> io::Result<String> {
     let stage0 = stage0();
     let mut bootstrap = condensed(BOOTSTRAP);
+    let [bash1, bash2, bash3] = parts(script("claritty.bash"));
+    let [zsh1, zsh2, zsh3] = parts(script("claritty.zsh"));
     for (name, contents) in [
         ("@STAGE0@", stage0.clone()),
-        ("@BASH@", condensed(script("claritty.bash"))),
-        ("@ZSH@", condensed(script("claritty.zsh"))),
+        ("@BASH1@", bash1),
+        ("@ZSH1@", zsh1),
+        ("@BASH2@", bash2),
+        ("@ZSH2@", zsh2),
+        ("@BASH3@", bash3),
+        ("@ZSH3@", zsh3),
         ("@ZSHENV@", condensed(script("zsh/.zshenv"))),
     ] {
         bootstrap = bootstrap.replacen(name, &quoted(&contents), 1);
@@ -48,12 +54,26 @@ fn stage0() -> String {
 /// A script without indentation, empty lines, and lines that are nothing but a comment. The first line
 /// stays.
 ///
-/// The scripts for bash and zsh have a part in common, and gzip only finds it again within 32 KiB. So
-/// this saves a third.
+/// This saves a third.
 fn condensed(script: &str) -> String {
     let lines = script.lines().map(str::trim_start).enumerate();
     let lines = lines.filter(|(i, line)| *i == 0 || !(line.is_empty() || line.starts_with('#')));
     lines.flat_map(|(_, line)| [line, "\n"]).collect()
+}
+
+/// A condensed script, in three parts. Those for bash and zsh have the second one in common, but for
+/// some lines. gzip only finds it again within 32 KiB.
+fn parts(script: &str) -> [String; 3] {
+    let line = |text: &str| {
+        let at = script.find(text).expect("no such line in the script");
+        script[..at].rfind('\n').map_or(0, |end| end + 1)
+    };
+    let (start, end) = (line("# --- Scopes: "), line("# --- End of the common part"));
+    let first = condensed(&script[..start]);
+    // The first line of all is kept, but not that of these.
+    let rest = [&script[start..end], &script[end..]].map(|part| condensed(&format!("\n{part}")));
+    let [second, third] = rest.map(|part| part.trim_start_matches('\n').to_owned());
+    [first, second, third]
 }
 
 /// Quoted for a shell.
@@ -83,5 +103,8 @@ mod tests {
     fn condensed_scripts() {
         assert_eq!(condensed("# a\n# b\n\n  # c\n  d # e\n"), "# a\nd # e\n");
         assert_eq!(quoted("it's"), r"'it'\''s'");
+        for name in ["claritty.bash", "claritty.zsh"] {
+            assert_eq!(parts(script(name)).concat(), condensed(script(name)), "{name}");
+        }
     }
 }

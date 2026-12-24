@@ -63,9 +63,9 @@ fi
 exec "$@" "$shell" -l
 "#;
 
-const ON: (&str, &str) = (ENV_SCOPES_REMOTE, "1");
+pub(super) const ON: (&str, &str) = (ENV_SCOPES_REMOTE, "1");
 
-fn home() -> Home {
+pub(super) fn home() -> Home {
     let home = Home::new(&[("bin/ssh", SSH), ("run/x", ""), ("old/x", "")]);
     let base = home.path();
     fs::set_permissions(base.join("bin/ssh"), fs::Permissions::from_mode(0o755)).unwrap();

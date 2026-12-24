@@ -320,7 +320,8 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
     # The managed prompt. Its colors and symbols come from Claritty.
     function __claritty_draw_managed
         set -l color $CLARITTY_PROMPT_ACCENT 36
-        test $status -eq 0; or set color $CLARITTY_PROMPT_ERROR 31
+        # Red in production as well.
+        test $status -eq 0 -a $__claritty_guarding != 1; or set color $CLARITTY_PROMPT_ERROR 31
         string match -rq '^[0-9;]+$' -- $color[1]; or set color $color[-1]
         set -l symbol $CLARITTY_PROMPT_SYMBOL ❯
         fish_is_root_user; and set symbol $CLARITTY_PROMPT_SYMBOL_ROOT '#'
@@ -383,7 +384,7 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
 
     # Tell the terminal which shell is about to show a prompt.
     function __claritty_report_scope
-        printf '\e]133;P;k=scope;here=id=%s&shell=fish\a' $__claritty_scope
+        printf '\e]133;P;k=scope;here=id=%s&shell=fish%s\a' $__claritty_scope "$__claritty_guards"
     end
 
     # Tell the terminal that shell $argv[1] of kind $argv[2] starts. The rest are pairs of facts.
@@ -506,6 +507,8 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         test -z "$__claritty_remote_reason"; or return 0
 
         set -l vars SCOPE=$argv[1]
+        contains -- "$CLARITTY_PRODUCTION" 1 2 3
+        and set vars "$vars&PRODUCTION="(__claritty_guard_level $argv[2] $argv[3] "$argv[4]")
         for name in CONTEXT_ROWS PROMPT PROMPT_SYMBOL PROMPT_SYMBOL_ROOT PROMPT_ACCENT PROMPT_ERROR \
             SCOPES SCOPES_WRAP SCOPES_KEEPALIVE SCOPES_SSH_EXCLUDE SCOPES_REMOTE SCOPES_REMOTE_EXCLUDE \
             SCOPES_REMOTE_REMEMBER SCOPES_REMOTE_MOTD
@@ -548,7 +551,7 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
     # the login, or nothing without an answer.
     function __claritty_remote_ask
         set -l nonce (random 0 65535)
-        set -l fields (__claritty_read_report "ask=id=$argv[1]&n=$nonce" $nonce 2)
+        set -l fields (__claritty_read_report "scope;ask=id=$argv[1]&n=$nonce" $nonce 2 20)
         set -l states none auth ready
         set -q fields[2]; and test $fields[1] -lt 3; or return 1
         printf '%s\n' $states[(math $fields[1] + 1)] $fields[2]
@@ -557,36 +560,35 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
     # Send question $argv[1], which has the number $argv[2], to the terminal, and print the $argv[3] fields
     # of the answer. It consists of cursor keys, one per bit: right is 1 and left is 0. There are 16 for the
     # number, 8 for each field, and one more to the right. The `read` of fish is a line editor, so this
-    # takes a sh.
+    # takes a sh. It waits for $argv[4] tenths of a second.
     function __claritty_read_report
         set -l keys
-        set -l number $argv[2]
-        for bit in (seq 16)
-            set -p keys (test (math "$number % 2") = 1; and echo C; or echo D)
-            set number (math "floor($number / 2)")
+        for bit in 32768 16384 8192 4096 2048 1024 512 256 128 64 32 16 8 4 2 1
+            set -a keys (math "bitand($argv[2], $bit)")
         end
-        set keys (string join '' -- $keys)
+        set keys (string replace -r '^0$' \e'[D' -- $keys | string replace -r '^[0-9]+$' \e'[C' | string join '')
         set -l count (math "8 * $argv[3] + 1")
+        # Every program that starts takes a while, so there are as few as possible.
         set -l reply (command sh -c '
             modes=$(stty -g) || exit
-            stty -echo -icanon min 0 time 20
-            printf "\033]133;P;k=scope;%s\007" "$1" >/dev/tty
+            stty -echo -icanon min 0 time "$4"
+            printf "\033]133;P;k=%s\007" "$1" >/dev/tty
             reply=
-            while part=$(dd bs=256 count=1 2>/dev/null | tr -cd CD) && [ -n "$part" ]; do
+            while part=$(dd bs=512 count=1 2>/dev/null) && [ -n "$part" ]; do
                 reply=$reply$part rest=${reply#*"$2"}
                 [ "$rest" = "$reply" ] || [ ${#rest} -lt "$3" ] || break
             done
             stty "$modes"
             printf %s "$reply"
-        ' sh $argv[1] $keys $count 2>/dev/null | string collect)
+        ' sh $argv[1] $keys (math "3 * $count") $argv[4] 2>/dev/null </dev/tty | string collect)
+        # The one at the end is always there.
+        set reply (string replace -a \e'[' '' -- "$reply" | string collect)
+        set keys (string replace -a \e'[' '' -- $keys)
         set -l bits (string match -r -- "$keys([CD]{"(math $count - 1)"})C" "$reply")[2]
         test -n "$bits"; or return 1
-        for field in (string match -ar -- '.{8}' $bits)
-            set -l value 0
-            for bit in (string split '' -- $field)
-                set value (math "2 * $value + "(test $bit = C; and echo 1; or echo 0))
-            end
-            echo $value
+        for field in (string replace -a C 1 -- $bits | string replace -a D 0 | string match -ar '.{8}')
+            set -l terms (string split '' -- $field)
+            math "128*$terms[1]+64*$terms[2]+32*$terms[3]+16*$terms[4]+8*$terms[5]+4*$terms[6]+2*$terms[7]+$terms[8]"
         end
     end
 
@@ -818,7 +820,8 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
                 CLARITTY_PROMPT_SYMBOL CLARITTY_PROMPT_SYMBOL_ROOT CLARITTY_PROMPT_ACCENT \
                 CLARITTY_PROMPT_ERROR CLARITTY_SCOPES CLARITTY_SCOPES_WRAP CLARITTY_SCOPES_KEEPALIVE \
                 CLARITTY_SCOPES_SSH_EXCLUDE CLARITTY_SCOPES_REMOTE CLARITTY_SCOPES_REMOTE_EXCLUDE \
-                CLARITTY_SCOPES_REMOTE_REMEMBER CLARITTY_SCOPES_REMOTE_MOTD
+                CLARITTY_SCOPES_REMOTE_REMEMBER CLARITTY_SCOPES_REMOTE_MOTD \
+                CLARITTY_PRODUCTION CLARITTY_PRODUCTION_HOSTS CLARITTY_PRODUCTION_CONTEXTS
                 test -n "$$key"; and set line "$line"export" $key="(__claritty_quote "$$key")'; '
             end
             set line "$line"CLARITTY_SI_SCOPE="$id; . "(__claritty_quote $dir/claritty.bash)'; return'
@@ -1337,6 +1340,130 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         end
     end
 
+    # --- Production: asking before a risky command runs ------------------------------------------------
+    #
+    # When Enter is pressed the terminal is asked about the line, see docs/production.md. What is
+    # production and what is risky is up to the terminal. CLARITTY_PRODUCTION only says when asking is
+    # worth it: 1 always, 2 for lines about other places, 3 until an answer told which of these it is.
+
+    set -g __claritty_guarding 0
+    # What an answer said about that, and the Kubernetes context it was for.
+    set -g __claritty_guard_known
+    set -g __claritty_guard_context
+    # The line that waits for another Enter.
+    set -g __claritty_held
+
+    # Print what CLARITTY_PRODUCTION is for host $argv[1] with the address $argv[2] and the user $argv[3].
+    # The patterns do not leave this machine.
+    function __claritty_guard_level
+        test -n "$CLARITTY_PRODUCTION_HOSTS" -a -n "$argv[1]"; or begin
+            echo 3
+            return
+        end
+        for host in $argv[1] $argv[2] $argv[3]@$argv[1] $argv[3]@$argv[2]
+            if __claritty_matches (string lower -- $host) "$CLARITTY_PRODUCTION_HOSTS"
+                echo 1
+                return
+            end
+        end
+        echo 2
+    end
+
+    # Find out when to ask at the next prompt.
+    function __claritty_guard_update
+        set -g __claritty_held
+        set -g __claritty_guarding 0
+        contains -- "$CLARITTY_PRODUCTION" 1 2 3; or return 0
+        set -g __claritty_guarding $CLARITTY_PRODUCTION
+        test $__claritty_guarding = 1; and return 0
+        set -l context (string lower -- "$__claritty_kube_context")
+        if test -n "$CLARITTY_PRODUCTION_CONTEXTS"
+            test -n "$context"; and __claritty_matches "$context" "$CLARITTY_PRODUCTION_CONTEXTS"
+            and set -g __claritty_guarding 1
+        else if test "$context" = "$__claritty_guard_context"
+            test -n "$__claritty_guard_known"; and set -g __claritty_guarding $__claritty_guard_known
+        else
+            set -g __claritty_guarding 3
+        end
+        return 0
+    end
+
+    # In place of Enter: ask the terminal about the line if that is called for.
+    function __claritty_guard_enter
+        set -l text (commandline -b | string collect)
+        if test $__claritty_state = 1 -a $__claritty_guarding != 0; and string match -rq '\S' -- "$text"
+            commandline --is-valid 2>/dev/null
+            # With an error it does not run, and if something is missing there is another line.
+            if not contains -- $status 1 2; and not __claritty_guard_allows "$text"
+                return
+            end
+        end
+        if set -q argv[1]
+            set fish_bind_mode $argv[1]
+            commandline -f repaint-mode
+        end
+        commandline -f execute
+    end
+
+    # Whether a line may run.
+    function __claritty_guard_allows
+        set -l held $__claritty_held
+        set -g __claritty_held
+        set -l expansion (__claritty_alias $argv[1] | string collect)
+        if test $__claritty_guarding = 2
+            string match -rq 'ssh|mosh|context' -- "$argv[1] $expansion"; or return 0
+        end
+
+        set -l question long
+        if test (string length -- "$argv[1]") -le 4096
+            set question line=(string escape --style=url -- $argv[1] | string join '%0A')
+            test -n "$expansion"
+            and set question "$question;alias_url="(string escape --style=url -- $expansion | string join '%0A')
+        end
+        set -l nonce (random 0 65535)
+        # The verdict, the rule, and whether this is production.
+        set -l answer (__claritty_read_report "guard;n=$nonce;$question" $nonce 3 3)
+        if set -q answer[3]
+            set -g __claritty_guard_known (math 2 - $answer[3])
+            set -g __claritty_guard_context (string lower -- "$__claritty_kube_context")
+        end
+        # Somebody else may have asked before, so what the terminal takes for confirmed may not be.
+        test "$answer[1]" = 0; and return 0
+        test "$answer[1]" != 1 -a "$held" = "$argv[1]"; and return 0
+        if test -z "$answer[1]"
+            # Without an answer in time, words that call for care decide.
+            set -l words 'rm|dd|mkfs|shred|wipefs|fdisk|parted|kubectl|helm|terraform|tofu|systemctl|service'
+            set words "$words|shutdown|reboot|poweroff|halt|kill|pkill|killall|drop|truncate|delete|destroy"
+            if not string match -riq "(?<![a-z])(?:$words)(?![a-z])" -- "$argv[1] $expansion"
+                printf '\e]133;P;k=guard;late=run\a'
+                return 0
+            end
+            printf '\e]133;P;k=guard;late=held\a'
+        end
+        set -g __claritty_held $argv[1]
+        return 1
+    end
+
+    # Runs after the startup files, and again as other key bindings may have been chosen since. Keys that
+    # do something else are left alone.
+    function __claritty_bind_enter
+        for mode in default insert replace
+            for key in \r \n
+                set -l binding (bind --preset -M $mode $key 2>/dev/null)
+                string match -rq '\sexecute(?: repaint-mode)?$' -- "$binding[1]"; or continue
+                set -l own (bind --user -M $mode $key 2>/dev/null)
+                and not string match -q '*__claritty_guard_enter*' -- "$own"
+                and continue
+                # With vi keys a line is run from one mode and the next one starts in the other.
+                set -l next (string match -r -- '(?:-m|--sets-mode)[ =](\w+)' "$binding[1]")[2]
+                bind --user -M $mode $key (string join ' ' __claritty_guard_enter $next)
+                set -g __claritty_guards '&guard=1'
+            end
+        end
+        # That was sent before.
+        test "$__claritty_guards" = "$argv[1]"; or __claritty_report_scope
+    end
+
     # Wrap fish_prompt to add the context row and the end-of-prompt mark, or to replace it. Prompt
     # themes define fish_prompt after this file ran, so the wrapper is put back whenever fish_prompt
     # was replaced.
@@ -1390,6 +1517,8 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
                 test "$CLARITTY_PROMPT" = managed; and set -g __claritty_managed 1
         end
         __claritty_report_environment
+        __claritty_guard_update
+        test $__claritty_guarding = 0; or __claritty_bind_enter "$__claritty_guards"
         __claritty_choose_prompt
 
         if test $__claritty_mode != native -o $__claritty_managed = 1 -o "$CLARITTY_CONTEXT_ROWS" = 1

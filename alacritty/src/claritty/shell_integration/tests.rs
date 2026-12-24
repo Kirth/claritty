@@ -11,6 +11,7 @@ use std::os::unix::fs::symlink;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use claritty_core::scope::report;
 use claritty_core::{ShellMark, WorkingDirectory, parse_shell_mark, parse_working_directory};
 use tempfile::TempDir;
 
@@ -24,6 +25,7 @@ use alacritty_terminal::vte::ansi::Processor;
 
 use super::*;
 
+mod production;
 mod prompt;
 mod remote;
 mod scopes;
@@ -105,6 +107,9 @@ struct Session {
     term: Term<Answers>,
     parser: Processor,
     answers: Answers,
+
+    /// Keep answers about commands from the shell.
+    is_mute: bool,
 }
 
 fn window_size(columns: u16, lines: u16) -> WindowSize {
@@ -147,7 +152,7 @@ impl Session {
         let answers = Answers::default();
         let size = TermSize::new(columns.into(), lines.into());
         let term = Term::new(Config::default(), &size, answers.clone());
-        Self { pty, output: Vec::new(), term, parser: Processor::new(), answers }
+        Self { pty, output: Vec::new(), term, parser: Processor::new(), answers, is_mute: false }
     }
 
     fn resize(&mut self, columns: u16, lines: u16) {
@@ -193,7 +198,10 @@ impl Session {
 
         // fish 4 waits for the terminal to answer its queries.
         let answers = mem::take(&mut *self.answers.0.lock().unwrap());
-        self.send(&answers);
+        // Those about commands have three fields.
+        if !(self.is_mute && answers.len() == report(0, &[0; 3]).len()) {
+            self.send(&answers);
+        }
 
         true
     }

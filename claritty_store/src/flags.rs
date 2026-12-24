@@ -23,10 +23,13 @@ pub enum CommandFlag {
     Confirmed,
     /// It was risky and ran without anybody asking.
     Unguarded,
+    /// The scope it ran in may be another one.
+    Uncertain,
 }
 
 impl CommandFlag {
-    pub const ALL: [Self; 3] = [Self::Production, Self::Confirmed, Self::Unguarded];
+    pub const ALL: [Self; 4] =
+        [Self::Production, Self::Confirmed, Self::Unguarded, Self::Uncertain];
 
     /// Name in the search language.
     pub fn name(self) -> &'static str {
@@ -34,6 +37,7 @@ impl CommandFlag {
             Self::Production => "prod",
             Self::Confirmed => "confirmed",
             Self::Unguarded => "unguarded",
+            Self::Uncertain => "uncertain",
         }
     }
 
@@ -47,6 +51,7 @@ impl CommandFlag {
             Self::Production => 1,
             Self::Confirmed => 2,
             Self::Unguarded => 4,
+            Self::Uncertain => 8,
         }
     }
 
@@ -60,6 +65,7 @@ impl CommandFlag {
             Self::Production => flags.is_production,
             Self::Confirmed => flags.is_confirmed,
             Self::Unguarded => flags.is_unguarded,
+            Self::Uncertain => flags.is_uncertain,
         }
     }
 }
@@ -74,5 +80,6 @@ pub(crate) fn decode(stored: i64) -> CommandFlags {
         is_production: has(CommandFlag::Production),
         is_confirmed: has(CommandFlag::Confirmed),
         is_unguarded: has(CommandFlag::Unguarded),
+        is_uncertain: has(CommandFlag::Uncertain),
     }
 }

@@ -561,7 +561,8 @@ fn flagged_store(dir: &std::path::Path) -> Store {
             .enumerate()
     {
         let mut record = record("rm -rf x", "/", Some(0), time as u64);
-        record.flags = CommandFlags { is_production, is_confirmed, is_unguarded };
+        record.flags =
+            CommandFlags { is_production, is_confirmed, is_unguarded, is_uncertain: is_unguarded };
         store.insert(&new(record)).unwrap();
     }
     store
@@ -579,6 +580,7 @@ fn commands_in_production() {
         ("is:confirmed,unguarded", &[3, 4]),
         ("is:prod -is:confirmed", &[2, 4]),
         ("is:unguarded", &[4]),
+        ("is:uncertain", &[4]),
         ("rm is:prod exit:ok", &[2, 3, 4]),
     ] {
         assert_eq!(find(&store, search), expected, "{search}");

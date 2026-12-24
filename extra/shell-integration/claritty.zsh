@@ -50,6 +50,15 @@ builtin typeset -g _claritty_user_transient=
 builtin typeset -g _claritty_facts= _claritty_report=
 builtin typeset -g _claritty_kube_text= _claritty_kube_context= _claritty_kube_namespace=
 
+# Whether to ask about commands, see the part about production below, and what an answer said about that
+# for a Kubernetes context.
+builtin typeset -gi _claritty_guarding=0 _claritty_guard_confirmed=0
+builtin typeset -g _claritty_guard_known= _claritty_guard_context=
+# The line that waits for another Enter, and those before it that were confirmed.
+builtin typeset -g _claritty_held= _claritty_pending=
+# Tells the terminal that this shell asks.
+builtin typeset -g _claritty_guards=
+
 builtin zmodload -F zsh/system b:sysread 2>/dev/null
 
 # Percent-encode $1 into REPLY: everything but unreserved characters and `/`, byte by byte.
@@ -273,8 +282,9 @@ function _claritty_mark_prompts {
         fi
 
         builtin local color=${CLARITTY_PROMPT_ACCENT-} symbol=${CLARITTY_PROMPT_SYMBOL:-❯}
-        (( ! _claritty_status )) || color=${CLARITTY_PROMPT_ERROR-}
-        [[ $color == [0-9\;]## ]] || color=$(( _claritty_status ? 31 : 36 ))
+        # Red in production as well.
+        (( ! _claritty_status && _claritty_guarding != 1 )) || color=${CLARITTY_PROMPT_ERROR-}
+        [[ $color == [0-9\;]## ]] || color=$(( _claritty_status || _claritty_guarding == 1 ? 31 : 36 ))
         (( EUID )) || symbol=${CLARITTY_PROMPT_SYMBOL_ROOT:-#}
         _claritty_symbol=${symbol//\%/%%}
         (( ! bang )) || _claritty_symbol=${_claritty_symbol//\!/!!}
@@ -407,11 +417,12 @@ _claritty_passed_on=(
     CLARITTY_PROMPT_SYMBOL_ROOT CLARITTY_PROMPT_ACCENT CLARITTY_PROMPT_ERROR CLARITTY_SCOPES
     CLARITTY_SCOPES_WRAP CLARITTY_SCOPES_KEEPALIVE CLARITTY_SCOPES_SSH_EXCLUDE CLARITTY_SCOPES_REMOTE
     CLARITTY_SCOPES_REMOTE_EXCLUDE CLARITTY_SCOPES_REMOTE_REMEMBER CLARITTY_SCOPES_REMOTE_MOTD
+    CLARITTY_PRODUCTION CLARITTY_PRODUCTION_HOSTS CLARITTY_PRODUCTION_CONTEXTS
 )
 
 # Tell the terminal which shell is about to show a prompt.
 function _claritty_report_scope {
-    builtin print -rn -- $'\e]133;P;k=scope;here=id='"$_claritty_scope"$'&shell=zsh\a'
+    builtin print -rn -- $'\e]133;P;k=scope;here=id='"$_claritty_scope&shell=zsh$_claritty_guards"$'\a'
 }
 
 # Add the fact $1 with the value $2 to `_claritty_scope_facts`, if there is a value.
@@ -533,7 +544,7 @@ function _claritty_ssh_config {
 function _claritty_ssh_bootstrap_args {
     builtin emulate -L zsh
     builtin local id=$1 host=$2 address=$3 user=$4 key=${4}@${3}:${5}
-    builtin local carry= name value vars line=$'\n' _claritty_reply REPLY
+    builtin local carry= name value vars level line=$'\n' _claritty_reply REPLY
     # The first is what forges use. There is no shell, and they complain about commands.
     builtin local patterns="git@* ${CLARITTY_SCOPES_REMOTE_EXCLUDE-}"
     _claritty_remote_reason=
@@ -554,8 +565,12 @@ function _claritty_ssh_bootstrap_args {
     [[ -z $_claritty_remote_reason ]] || return 0
 
     vars="SCOPE=$id"
+    if [[ ${CLARITTY_PRODUCTION-} == [123] ]]; then
+        _claritty_guard_level "$host" "$address" "$user"
+        vars+="&PRODUCTION=$level"
+    fi
     for name in "${_claritty_passed_on[@]}"; do
-        [[ $name != CLARITTY_SHELL_INTEGRATION_DIR ]] || continue
+        [[ $name != CLARITTY_SHELL_INTEGRATION_DIR && $name != CLARITTY_PRODUCTION* ]] || continue
         builtin eval "value=\${$name-}"
         [[ -n $value ]] || continue
         # Either shell has a variable of its own for the result.
@@ -632,18 +647,26 @@ function _claritty_remote_ask {
 # Read the answer of the terminal to a question with the number $1, which has $2 fields. Sets
 # `_claritty_fields` to them as a single number with 8 bits for each, or to nothing without an answer.
 # It consists of cursor keys, one per bit: right is 1 and left is 0. There are 16 for the number, those of
-# the fields, and one more to the right.
+# the fields, and one more to the right. $3 is how many seconds to wait, 2 without it. What was typed
+# before the answer is in `_claritty_typed`.
 function _claritty_read_report {
     builtin emulate -L zsh
-    builtin local escape=$'\e[' reply= part keys= bit=32768 count=$(( 8 * $2 + 1 )) value=0
-    _claritty_fields=
+    builtin local escape=$'\e[' reply= raw= part= keys= bit=32768 count=$(( 8 * $2 + 1 )) value=0
+    _claritty_fields= _claritty_typed=
     while (( bit )); do
         if (( $1 & bit )); then keys+=C; else keys+=D; fi
         bit=$(( bit / 2 ))
     done
     # Whatever was typed before may be in front of it.
-    while IFS= builtin read -r -s -t 2 -d C part; do
-        reply+=${part//"$escape"/}C
+    # `read` only waits for the first byte that long, so a key that is not a part of an answer would
+    # leave it waiting for the rest. In a widget the terminal is in the right mode to do without.
+    while part= && if (( ${3:-0} )) && builtin zmodload -F zsh/system b:sysread 2>/dev/null; then
+        builtin sysread -t $3 part
+    else
+        IFS= builtin read -r -s -t "${3:-2}" -d C part && part+=C
+    fi; do
+        raw+=$part
+        reply=${raw//"$escape"/}
         part=${reply#*"$keys"}
         [[ $part != "$reply" ]] || continue
         (( ${#part} >= count )) || continue
@@ -655,8 +678,10 @@ function _claritty_read_report {
             part=${part#?}
         done
         _claritty_fields=$value
+        _claritty_typed=${raw%%"$escape"[CD]*}${raw##*"$escape"[CD]}
         return 0
     done
+    _claritty_typed=$raw$part
     return 0
 }
 
@@ -1369,7 +1394,160 @@ function _claritty_install_wrappers {
         builtin eval "function $name { $what \"\$@\"; }"
     done
 }
+# --- Production: asking before a risky command runs -------------------------------------------
+#
+# When Enter is pressed the terminal is asked about the line, see docs/production.md. What is
+# production and what is risky is up to the terminal. CLARITTY_PRODUCTION only says when asking is
+# worth it: 1 always, 2 for lines about other places, 3 until an answer told which of these it is.
+
+# Set `level` to what CLARITTY_PRODUCTION is for host $1 with the address $2 and the user $3. The
+# patterns do not leave the machine Claritty runs on.
+function _claritty_guard_level {
+    builtin local -l host="$1" address="$2" user="$3"
+    level=3
+    [[ -n ${CLARITTY_PRODUCTION_HOSTS-} && -n $host ]] || return 0
+    for host in "$host" "$address" "$user@$host" "$user@$address"; do
+        level=1
+        ! _claritty_matches "$host" "$CLARITTY_PRODUCTION_HOSTS" || return 0
+    done
+    level=2
+}
+
+# Find out when to ask at the next prompt.
+function _claritty_guard_update {
+    builtin local -l context="$_claritty_kube_context"
+    case ${CLARITTY_PRODUCTION-} in
+        1|2|3) _claritty_guarding=$CLARITTY_PRODUCTION ;;
+        *) _claritty_guarding=0 ;;
+    esac
+    (( _claritty_guarding > 1 )) || return 0
+    if [[ -n ${CLARITTY_PRODUCTION_CONTEXTS-} ]]; then
+        if [[ -n $context ]] && _claritty_matches "$context" "$CLARITTY_PRODUCTION_CONTEXTS"; then
+            _claritty_guarding=1
+        fi
+    elif [[ $context == "$_claritty_guard_context" ]]; then
+        _claritty_guarding=${_claritty_guard_known:-$_claritty_guarding}
+    else
+        _claritty_guarding=3
+    fi
+}
+
+# Whether to ask about line $1, with $2 being what its alias stands for.
+function _claritty_guard_wants {
+    [[ $1 == *[![:space:]]* ]] || return 1
+    case $_claritty_guarding in
+        1|3) return 0 ;;
+        2) [[ "$1 $2" == *ssh* || "$1 $2" == *mosh* || "$1 $2" == *context* ]] ;;
+        *) return 1 ;;
+    esac
+}
+
+# Whether there is a word in $1 or $2 that calls for care. Only for when there is no answer.
+function _claritty_guard_suspects {
+    builtin local word
+    builtin local -l text=" $1 $2 "
+    for word in rm dd mkfs shred wipefs fdisk parted kubectl helm terraform tofu systemctl service \
+        shutdown reboot poweroff halt kill pkill killall drop truncate delete destroy; do
+        [[ $text != *[![:alpha:]]${word}[![:alpha:]]* ]] || return 0
+    done
+    return 1
+}
+
+# Take the answer in `_claritty_fields` apart: `verdict`, and whether this is `production`.
+function _claritty_guard_answer {
+    [[ -n $_claritty_fields ]] || return 0
+    verdict=$(( _claritty_fields / 65536 )) production=$(( _claritty_fields % 256 ))
+}
+
+# Whether line $1 may run, by the answer in `verdict` and `production`. $2 is as above. The answer to
+# a question that somebody else asked before may say that the line was confirmed.
+function _claritty_guard_allows {
+    builtin local held="$_claritty_held"
+    builtin local -l context="$_claritty_kube_context"
+    _claritty_held= _claritty_guard_confirmed=0
+    if [[ -n $production ]]; then
+        _claritty_guard_context=$context _claritty_guard_known=$(( 2 - production ))
+    fi
+    [[ $verdict != 0 ]] || return 0
+    if [[ $verdict != 1 && $held == "$1" ]]; then
+        _claritty_guard_confirmed=1
+        return 0
+    fi
+    if [[ -z $verdict ]]; then
+        if ! _claritty_guard_suspects "$1" "$2"; then
+            builtin printf '\e]133;P;k=guard;late=run\a'
+            return 0
+        fi
+        builtin printf '\e]133;P;k=guard;late=held\a'
+    fi
+    _claritty_held=$1
+    return 1
+}
+
 # --- End of the common part -------------------------------------------------------------------
+
+# In place of the widgets that accept a line: ask the terminal about it first if that is called for.
+function _claritty_guard_enter {
+    builtin local aliases_on=0
+    [[ -o aliases ]] && aliases_on=1
+    builtin emulate -L zsh
+    builtin local verdict= production= text=$PREBUFFER$BUFFER REPLY=
+    # Not in `vared` or `select`, nor for lines a command reads.
+    if [[ $CONTEXT == (start|cont) ]] && (( _claritty_state == 1 && _claritty_guarding )); then
+        # What was confirmed before the last line of several.
+        [[ -z $PREBUFFER ]] || text=${text#"$_claritty_pending"}
+        (( ! aliases_on )) || _claritty_alias "$text"
+        builtin local expansion=$REPLY
+        _claritty_guard_confirmed=0
+        if ! _claritty_guard_wants "$text" "$expansion"; then
+            _claritty_held=
+        else
+            _claritty_guard_ask "$text" "$expansion"
+            _claritty_guard_allows "$text" "$expansion" || return 0
+            (( ! _claritty_guard_confirmed )) || _claritty_pending=$PREBUFFER$BUFFER
+        fi
+    fi
+    # Plugins call it by names of their own, with this at the end.
+    for text in accept-and-hold accept-and-infer-next-history accept-line-and-down-history accept-line; do
+        [[ $WIDGET != *$text ]] || break
+    done
+    builtin zle _claritty_$text -- "$@"
+}
+
+# Ask about line $1, which starts with an alias for $2. Sets `verdict` and `production`, unless there is
+# no answer in time.
+function _claritty_guard_ask {
+    builtin emulate -L zsh -o extended_glob
+    builtin local nonce=$RANDOM question=long REPLY _claritty_fields= _claritty_typed=
+    if (( ${#1} <= 4096 )); then
+        _claritty_encode "$1"
+        # Characters may have several bytes.
+        (( ${#REPLY} > 12288 )) || question=line=$REPLY
+        if [[ -n $2 ]]; then
+            _claritty_encode "$2"
+            question+=";alias_url=$REPLY"
+        fi
+    fi
+    builtin print -rn -- $'\e]133;P;k=guard;n='"$nonce;$question"$'\a'
+    # There is nothing on the standard input of a widget.
+    _claritty_read_report $nonce 3 0.3 <$TTY
+    _claritty_guard_answer
+    # Keys that came before the answer.
+    [[ -z $_claritty_typed ]] || builtin zle -U -- "$_claritty_typed"
+}
+
+# Runs once, at the first prompt. Plugins that wrap these widgets later still get here.
+function _claritty_bind_enter {
+    [[ -o zle ]] && builtin zmodload zsh/zle zsh/zleparameter 2>/dev/null || return 0
+    builtin emulate -L zsh
+    builtin local widget keymap
+    for widget in accept-line accept-and-hold accept-and-infer-next-history accept-line-and-down-history; do
+        [[ -n ${widgets[$widget]-} ]] || continue
+        builtin zle -A $widget _claritty_$widget && builtin zle -N $widget _claritty_guard_enter || continue
+        _claritty_guards='&guard=1'
+    done
+    _claritty_report_scope
+}
 
 # Report the end of the last command.
 function _claritty_finish_command {
@@ -1391,6 +1569,12 @@ function _claritty_precmd {
     _claritty_finish_command
     _claritty_report_cwd
     _claritty_report_environment
+    _claritty_guard_update
+    _claritty_pending= _claritty_held=
+    if (( _claritty_guarding )) && [[ -z ${_claritty_enter_bound-} ]]; then
+        builtin typeset -g _claritty_enter_bound=1
+        _claritty_bind_enter
+    fi
     _claritty_mark_prompts
     _claritty_install_widgets
     (( _claritty_wrapped )) || _claritty_install_wrappers

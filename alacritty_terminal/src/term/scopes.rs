@@ -88,6 +88,16 @@ pub struct Scope {
 
     pub entered_at: SystemTime,
 
+    /// The shell says that it asks before it runs a command.
+    pub(super) asks: bool,
+
+    /// The same, and there is no reason to doubt it.
+    pub(super) guards: bool,
+
+    /// Enter was pressed in it before the shell said that it asks. Whoever says so later may be a file
+    /// that is printed.
+    pub(super) is_opaque: bool,
+
     /// Commands that ran in it, and how many of them failed. Those in scopes within do not count.
     pub commands: u32,
     pub failures: u32,
@@ -148,6 +158,9 @@ impl Scope {
             integration: Integration::Unknown,
             is_connected: None,
             entered_at: SystemTime::now(),
+            asks: false,
+            guards: false,
+            is_opaque: false,
             commands: 0,
             failures: 0,
             end: None,
@@ -193,6 +206,13 @@ impl Scope {
     /// A scope in it was closed, which does not mean that its shell is back.
     fn expect_shell(&mut self) {
         self.is_unconfirmed = true;
+    }
+
+    /// The shell called `name` says whether it asks before it runs something. Only one that is certain
+    /// to be the shell of this scope is believed.
+    pub(super) fn set_guards(&mut self, name: &str, asks: bool) {
+        self.asks = asks;
+        self.guards = asks && !self.is_opaque && self.name(name) == Some(Name::Own);
     }
 
     /// The shell of the scope is certainly the one that shows prompts.

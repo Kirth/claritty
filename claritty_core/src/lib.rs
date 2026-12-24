@@ -46,9 +46,12 @@
 //! The shell asks `k=guard` when Enter was pressed, in places that may be [`production`]. `N` is a
 //! number it chose, and `LINE` the percent-encoded command line, or `long` is there instead of `line=`
 //! if that is longer than [`MAX_CHECKED_BYTES`](production::MAX_CHECKED_BYTES). The terminal types
-//! the answer `CSI ? 133 ; N ; VERDICT ; RULE n`. `VERDICT` is `0` if the command may run and `1` if
-//! it has to be confirmed because of the [rule](production::RULES) with the number `RULE`. The answer
-//! is sent to whatever reads the keyboard, so there is nothing else in it.
+//! a [report](scope::report) with the fields verdict, rule and production. The verdict is 0 if the
+//! command may run and 1 if it has to be confirmed because of the [rule](production::RULES) with that
+//! number. It is 2 instead of 1 if the same line was asked about just before, so the shell may run it
+//! if it did hold it. The last one is 1 if the shell is in production. There is one answer for every
+//! time Enter is pressed. If there is none in time the shell decides, and says so with
+//! `k=guard ; late=held` or `late=run`.
 //!
 //! Unknown `key=value` options after the mark letter must be ignored, so the format can grow.
 //!
@@ -120,6 +123,9 @@ pub enum ShellMark {
     /// `P ; k=guard`: may this command run?
     Guard(GuardQuestion),
 
+    /// `P ; k=guard ; late`: there was no answer in time. The command was held anyway, or it runs.
+    GuardLate { is_held: bool },
+
     /// `C`: the command was accepted, everything printed from here on is its output.
     OutputStart {
         /// Command line as reported by the shell, when it sent one.
@@ -144,7 +150,7 @@ pub enum ShellMark {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuardQuestion {
     /// Repeated in the answer.
-    pub nonce: u32,
+    pub nonce: u16,
     /// `None` if it is too long.
     pub line: Option<String>,
     /// What the first word of it stands for.
@@ -393,6 +399,9 @@ pub struct CommandFlags {
     pub is_confirmed: bool,
     /// It was risky, but the shell did not ask before running it.
     pub is_unguarded: bool,
+
+    /// Nobody knows for certain which scope it ran in, see [`CommandRecord::is_scope_uncertain`].
+    pub is_uncertain: bool,
 }
 
 /// A finished command, as the terminal core reports it.
@@ -467,6 +476,9 @@ pub fn parse_shell_mark(params: &[&[u8]]) -> Option<ShellMark> {
             ScopeMark::parse(options).map(ShellMark::Scope)
         },
         b"P" if options.contains(&&b"k=guard"[..]) => {
+            if let Some(late) = options.iter().find_map(|option| option.strip_prefix(b"late=")) {
+                return Some(ShellMark::GuardLate { is_held: late == b"held" });
+            }
             let nonce = options.iter().find_map(|option| option.strip_prefix(b"n="))?;
             let is_number = nonce.iter().all(u8::is_ascii_digit);
             let nonce = std::str::from_utf8(nonce).ok().filter(|_| is_number)?.parse().ok()?;
@@ -597,6 +609,8 @@ mod tests {
         assert_eq!(parse(&["n=42", "line=rm%20-rf%3B"]), question(Some("rm -rf;"), None));
         assert_eq!(parse(&["n=42", "line=k", "alias_url=a%20b"]), question(Some("k"), Some("a b")));
         assert_eq!(parse(&["n=42", "long"]), question(None, None));
+        assert_eq!(parse(&["late=held"]), Some(ShellMark::GuardLate { is_held: true }));
+        assert_eq!(parse(&["late=run"]), Some(ShellMark::GuardLate { is_held: false }));
         for options in [
             &["n=42"][..],
             &["line=ls"],

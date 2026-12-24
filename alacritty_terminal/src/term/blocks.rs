@@ -1429,6 +1429,7 @@ impl<T: EventListener> Term<T> {
             ShellMark::OutputStart { command, alias } => self.output_start(command, alias),
             ShellMark::Alias { alias } => self.set_alias(&alias),
             ShellMark::Guard(question) => self.guard_question(question),
+            ShellMark::GuardLate { is_held } => self.guard_late(is_held),
         }
     }
 
@@ -1729,7 +1730,10 @@ impl<T: EventListener> Term<T> {
                     self.continue_header();
                 }
             },
-            ScopeMark::Here { id, shell } => self.shell_reported(id, shell, alt_screen),
+            ScopeMark::Here { id, shell, guards } => {
+                self.shell_reported(id.clone(), shell, alt_screen);
+                self.blocks.scopes.top_mut().scope.set_guards(&id, guards);
+            },
             ScopeMark::Ready { id, will_report, shell } => {
                 let index = self.blocks.scopes.position(&id).filter(|index| *index > 0);
                 if let Some(scope) = index.and_then(|index| self.blocks.scopes.get_mut(index)) {
@@ -1923,6 +1927,7 @@ impl<T: EventListener> Term<T> {
             inferred.unwrap_or((claritty_core::ScopeKind::Shell, ScopeTarget::default()));
         let outside = self.surroundings();
         let scope = self.blocks.scopes.infer(kind, target, header, outside);
+        self.blocks.scopes.top_mut().scope.is_opaque = self.is_opaque_header();
         self.blocks.scopes.top_mut().scope.report(id, shell);
         self.launch(header, scope);
     }
@@ -2105,7 +2110,7 @@ impl<T: EventListener> Term<T> {
             started_at: block.started_at.unwrap_or_else(SystemTime::now),
             duration,
             output,
-            flags: block.flags,
+            flags: CommandFlags { is_uncertain: block.is_uncertain, ..block.flags },
         };
 
         if active.has_inner_blocks {
@@ -2232,7 +2237,7 @@ mod tests {
     };
 
     use crate::term::Config;
-    use crate::term::guard::BannerKind;
+    use crate::term::guard::{BannerKind, GuardKey};
     use crate::term::scopes::MAX_CLOSED_SCOPES;
     use crate::term::test::TermSize;
     use crate::vte::ansi::Processor;
@@ -4413,6 +4418,9 @@ mod tests {
             "\x1b]133;P;k=guard;n=5;line=rm%20-rf%20x\x07",
             "\x1b]133;P;k=guard;n=5;line=%1b%07ls\x07",
             "\x1b]133;P;k=guard;n=5;long\x07",
+            "\x1b]133;P;k=guard;late=held\x07",
+            "\x1b]133;P;k=guard;late=run\x07",
+            "\x1b]133;P;k=scope;here=id=a&guard=1\x07",
             "\x1b]133;P;k=guard;n=x;line=ls\x07",
             "\x1b]133;C;cmdline_url=rm%20-rf%20x\x07",
             "\x1b]7;file://other/\x07",
@@ -4519,7 +4527,16 @@ mod tests {
                     let limit = min(limits[random(limits.len())], history);
                     h.term.set_options(config(limit, [0, 3, 500][random(3)]));
                 },
-                4 if !is_deep => drop(h.term.dismiss_guard()),
+                4 if !is_deep => {
+                    let keys = [
+                        GuardKey::Enter,
+                        GuardKey::Text("reboot"),
+                        GuardKey::Clear,
+                        GuardKey::Other,
+                    ];
+                    h.term.guard_key(keys[random(keys.len())]);
+                },
+                5 if !is_deep => drop(h.term.guard_paste("rm -rf x\n")),
                 4..30 if is_deep => {
                     let id = random(1000);
                     h.feed(&format!("{A}{C}"));
@@ -4600,8 +4617,13 @@ mod tests {
 
         // Nothing but answers, and those are about scopes the terminal knows.
         for answer in h.answers() {
-            // About commands, see below.
-            if answer.starts_with(GUARD_PLACEHOLDER) {
+            // About a command: the verdict, a rule, and whether it is production.
+            if answer.len() == report(5, &[0; 3]).len() {
+                let rules = 0..=claritty_core::production::RULES.len() as u8;
+                let mut known = rules.flat_map(|rule| {
+                    (0..3).flat_map(move |verdict| (0..2).map(move |prod| [verdict, rule, prod]))
+                });
+                assert!(known.any(|fields| report(5, &fields) == answer), "{answer:?}");
                 continue;
             }
             let is_known = |nonce| {

@@ -31,6 +31,10 @@
 //!   whenever the context changed.
 //! - `CLARITTY_SCOPES` is `0` when the scripts are not to wrap commands that start other shells, and
 //!   the other `CLARITTY_SCOPES_*` say how they do it, see [`ScopesConfig`].
+//! - `CLARITTY_PRODUCTION` says when the scripts ask before a command runs: `1` always, as the shell is
+//!   in production, `2` for commands that name another place, `3` until an answer told which of these
+//!   it is, and `0` never. `CLARITTY_PRODUCTION_HOSTS` and `CLARITTY_PRODUCTION_CONTEXTS` are the
+//!   patterns this depends on. They are not sent to other hosts.
 //! - `carry` in the integration directory is what the scripts send to other hosts, see `carry.rs`.
 //! - `CLARITTY_SI_*` variables carry what the injection changed to the scripts, which remove
 //!   them during startup. They are private.
@@ -49,6 +53,7 @@ use serde::Serialize;
 
 use alacritty_config_derive::ConfigDeserialize;
 use alacritty_terminal::tty::{Options as PtyOptions, Shell};
+use claritty_core::production::Rules;
 
 use crate::claritty::overlay::Theme;
 use crate::config::UiConfig;
@@ -94,6 +99,11 @@ const ENV_SCOPES_REMOTE_EXCLUDE: &str = "CLARITTY_SCOPES_REMOTE_EXCLUDE";
 /// shown, which the server leaves out.
 const ENV_SCOPES_REMOTE_REMEMBER: &str = "CLARITTY_SCOPES_REMOTE_REMEMBER";
 const ENV_SCOPES_REMOTE_MOTD: &str = "CLARITTY_SCOPES_REMOTE_MOTD";
+
+/// When the scripts ask before a command runs, and the patterns that depends on.
+const ENV_PRODUCTION: &str = "CLARITTY_PRODUCTION";
+const ENV_PRODUCTION_HOSTS: &str = "CLARITTY_PRODUCTION_HOSTS";
+const ENV_PRODUCTION_CONTEXTS: &str = "CLARITTY_PRODUCTION_CONTEXTS";
 
 /// Longest symbol of the prompt, in characters.
 const MAX_SYMBOL_CHARS: usize = 16;
@@ -354,6 +364,29 @@ pub fn inject(config: &UiConfig, pty: &mut PtyOptions) {
     pty.env.extend(injection.env);
     pty.env.extend(prompt_env(config, &env));
     pty.env.extend(scopes_env(&config.scopes));
+    pty.env.extend(production_env(&config.production.rules(&config.status_bar)));
+}
+
+/// Variables telling the scripts when to ask before a command runs.
+///
+/// This only saves questions, all decisions are up to the terminal. So a pattern may match more here than
+/// it does there.
+fn production_env(rules: &Rules) -> HashMap<String, String> {
+    let patterns = |patterns: &[String]| {
+        let simple = |c: char| {
+            let is_simple = c.is_ascii_alphanumeric() || "._@:/*?-".contains(c);
+            if is_simple { c.to_ascii_lowercase() } else { '?' }
+        };
+        let patterns: Vec<String> =
+            patterns.iter().map(|pattern| pattern.chars().map(simple).collect()).collect();
+        // Empty means that they are not known, and this does not match anything.
+        if patterns.is_empty() { "-".to_owned() } else { patterns.join(" ") }
+    };
+    HashMap::from([
+        (ENV_PRODUCTION.into(), if rules.is_active() { "2" } else { "0" }.into()),
+        (ENV_PRODUCTION_HOSTS.into(), patterns(&rules.hosts)),
+        (ENV_PRODUCTION_CONTEXTS.into(), patterns(&rules.kube_contexts)),
+    ])
 }
 
 /// Variables telling the scripts how to deal with shells started from the shell.

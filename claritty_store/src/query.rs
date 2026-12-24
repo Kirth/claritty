@@ -214,6 +214,7 @@ impl Query {
             CommandFlag::Production => "ran in production".into(),
             CommandFlag::Confirmed => "was risky and confirmed".into(),
             CommandFlag::Unguarded => "was risky and ran without a question".into(),
+            CommandFlag::Uncertain => "ran in a scope that is uncertain".into(),
         });
         values(&mut lines, "started at or after", &self.since, |time| format_time(*time));
         values(&mut lines, "started before", &self.before, |time| format_time(*time));
