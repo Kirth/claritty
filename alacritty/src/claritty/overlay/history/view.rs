@@ -1,20 +1,21 @@
 //! Drawing and keyboard handling of the history palette.
 
+use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
 use egui::text_edit::TextEditState;
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Galley, Id, Key, Modifiers, Order,
-    Pos2, Rect, ScrollArea, Sense, Shadow, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2,
-    vec2,
+    Color32, CornerRadius, CursorIcon, Event, FontId, Galley, Id, Key, Modifiers, Order, Pos2,
+    Rect, ScrollArea, Sense, Shadow, Stroke, StrokeKind, TextBuffer, TextEdit, Ui, UiBuilder, Vec2,
+    pos2, vec2,
 };
-use std::sync::Arc;
 
-use claritty_store::{CommandSummary, ExitFilter};
+use claritty_store::{CommandSummary, Highlighter, Token, TokenState};
 
 use crate::claritty::history_cli::format_duration;
-use crate::claritty::overlay::history::model::{self, Filter, Filters};
+use crate::claritty::overlay::history::model::{self, Filter, Search, Setting};
 use crate::claritty::overlay::history::palette::{Command, Motion, Palette, Results, Scroll};
 use crate::claritty::overlay::history::worker::Unavailable;
 use crate::claritty::overlay::{FrameInfo, OverlayAction, Theme};
@@ -39,6 +40,32 @@ const AGE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Characters the command line gets before anything else is shown next to it.
 const MIN_COMMAND_COLUMNS: f32 = 36.;
+
+/// Matches highlighted in a command line at most, for every term.
+const MAX_COMMAND_MATCHES: usize = 50;
+
+/// The search syntax: examples and what they find. Headings have no explanation.
+const HELP: &[(&str, &str)] = &[
+    ("Words", ""),
+    ("cargo test", "both words, in any order"),
+    ("\"cargo test\"", "exactly this; also for characters with a meaning"),
+    ("-word  !word", "not this, works for everything below too"),
+    ("^git  push$", "at the start, at the end"),
+    ("git*push  v?.txt", "* is any text, ? one character"),
+    ("Cargo", "a capital letter makes case matter"),
+    ("Filters", ""),
+    ("exit:fail  exit:ok", "how it ended, also exit:101 exit:>0"),
+    ("dir:.  dir:*", "here and below, anywhere"),
+    ("dir:~/src  dir:../x", "this directory and below"),
+    ("dir:foo*/", "a directory called foo… and below"),
+    ("dir:foo*", "just the directory called foo…"),
+    ("host:web-*  host:.", "on these hosts, on this one"),
+    ("branch:feat/*", "on these branches; branch:. is the current one"),
+    ("since:2d  before:1h", "also yesterday, 2026-12-01, 2026-12-01T09:30"),
+    ("took:>30s  took:<1s", "how long it ran, in ms s m h"),
+    ("out:panicked", "in the output, also out:\"no such file\" out:err*42"),
+    ("exit:1,2 exit:3", "one of these"),
+];
 
 /// Sizes that follow from the font.
 struct Metrics {
@@ -74,11 +101,17 @@ impl Metrics {
             }
         })
     }
+
+    /// Height of a row in the explanation of the syntax.
+    fn help_line(&self) -> f32 {
+        (self.small_line * 1.25).round()
+    }
 }
 
 /// Heights of the parts of the panel, 0 for the ones left out.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Sections {
+    hint: f32,
     chips: f32,
     preview: f32,
     footer: f32,
@@ -87,17 +120,20 @@ struct Sections {
 impl Sections {
     /// Distribute `height`, which is what the query field leaves. The list gets the rest.
     ///
-    /// In a small window the preview goes first, then the footer, then the chips.
-    fn new(height: f32, chips: f32, footer: f32, row: f32, full_output: bool) -> Self {
+    /// In a small window the preview goes first, then the footer, then the chips, then the hint.
+    fn new(height: f32, hint: f32, chips: f32, footer: f32, row: f32, full_output: bool) -> Self {
         let min_list = MIN_LIST_ROWS * row;
-        let mut sections = Self { chips, preview: 0., footer };
-        if height - chips - footer < min_list {
+        let mut sections = Self { hint, chips, preview: 0., footer };
+        if height - hint - chips - footer < min_list {
             sections.footer = 0.;
         }
-        if height - chips - sections.footer < min_list {
+        if height - hint - chips - sections.footer < min_list {
             sections.chips = 0.;
         }
-        let rest = height - sections.chips - sections.footer;
+        if height - hint - sections.chips - sections.footer < row {
+            sections.hint = 0.;
+        }
+        let rest = height - sections.hint - sections.chips - sections.footer;
         let preview = (rest * 0.45).min(MAX_PREVIEW_ROWS * row).floor();
         if !full_output && preview >= MIN_PREVIEW_ROWS * row && rest - preview >= min_list {
             sections.preview = preview;
@@ -118,6 +154,9 @@ const fn hint(key: &'static str, label: &'static str, command: Command) -> Hint 
 }
 
 fn hints(palette: &Palette) -> Vec<Hint> {
+    if palette.help {
+        return vec![hint("Esc", "back", Command::ToggleHelp)];
+    }
     let mut hints = Vec::new();
     if palette.selected_row().is_some() {
         hints.push(hint("Enter", "paste", Command::Paste));
@@ -132,17 +171,20 @@ fn hints(palette: &Palette) -> Vec<Hint> {
     }
     for filter in Filter::ALL {
         let (key, label) = match filter {
-            Filter::Directory if palette.filters.here => ("Alt+D", "all dirs"),
-            Filter::Directory => ("Alt+D", "this dir"),
+            Filter::Directory if palette.search.setting(filter) == Setting::Any => {
+                ("Alt+D", "this dir")
+            },
+            Filter::Directory => ("Alt+D", "all dirs"),
             Filter::Exit => ("Alt+E", "exit"),
             Filter::Host => ("Alt+H", "host"),
             Filter::Branch => ("Alt+B", "branch"),
             Filter::Time => ("Alt+T", "time"),
         };
-        if Filters::available(filter, &palette.context) {
+        if palette.search.available(filter) {
             hints.push(hint(key, label, Command::Cycle(filter)));
         }
     }
+    hints.push(hint("F1", "syntax", Command::ToggleHelp));
     hints.push(hint("Esc", "close", Command::Close));
     hints
 }
@@ -172,6 +214,7 @@ fn key_command(key: Key, modifiers: Modifiers) -> Option<Command> {
     match key {
         Key::Tab => return Some(Command::ToggleOutput),
         Key::Enter => return Some(Command::Paste),
+        Key::F1 => return Some(Command::ToggleHelp),
         _ if modifiers.shift => return None,
         _ => (),
     }
@@ -203,7 +246,11 @@ impl Palette {
         let metrics = Metrics::new(ctx, &frame.theme);
         let theme = &frame.theme;
 
-        let row_height = if self.full_output { metrics.line } else { metrics.row };
+        if let Some(wait) = self.follow_indexing() {
+            ctx.request_repaint_after(wait);
+        }
+
+        let row_height = self.row_height(&metrics);
         self.handle_keys(ctx, row_height, actions);
 
         let screen = frame.screen_rect();
@@ -261,6 +308,17 @@ impl Palette {
         self.finish_paste(actions);
     }
 
+    /// Height of the rows that keys scroll through.
+    fn row_height(&self, metrics: &Metrics) -> f32 {
+        if self.help {
+            metrics.help_line()
+        } else if self.full_output {
+            metrics.line
+        } else {
+            metrics.row
+        }
+    }
+
     /// Take the keys that are not for the text field out of the input.
     fn handle_keys(
         &mut self,
@@ -285,6 +343,9 @@ impl Palette {
             }
             let command = match event {
                 Event::Copy if !has_selection => Some((Command::Copy, false)),
+                Event::Text(ref text) if text == "?" && self.text.is_empty() => {
+                    Some((Command::ToggleHelp, false))
+                },
                 Event::Key { key, pressed: true, modifiers, repeat, .. } => {
                     key_command(key, modifiers)
                         .filter(|command| {
@@ -320,10 +381,13 @@ impl Palette {
 
         let query_height = (metrics.line * 1.9).round();
         let chips = self.lay_out_chips(ui, metrics, theme, panel.width());
+        let hint = self.hint(theme);
+        let hint_height = if hint.is_some() { (metrics.small_line * 1.5).round() } else { 0. };
         let hints = hints(self);
         let footer = lay_out_hints(ui, metrics, theme, &hints, panel.width());
         let sections = Sections::new(
             panel.height() - query_height,
+            hint_height,
             chips.height,
             footer.height,
             metrics.row,
@@ -337,9 +401,10 @@ impl Palette {
             rect
         };
         let query_rect = section(query_height);
+        let hint_rect = section(sections.hint);
         let chips_rect = section(sections.chips);
-        let list_height =
-            panel.height() - query_height - sections.chips - sections.preview - sections.footer;
+        let used = sections.hint + sections.chips + sections.preview + sections.footer;
+        let list_height = panel.height() - query_height - used;
         let list_rect = section(list_height.max(0.));
         let preview_rect = section(sections.preview);
         let footer_rect = section(sections.footer);
@@ -350,7 +415,15 @@ impl Palette {
         };
 
         self.query_ui(ui, metrics, theme, query_rect);
-        separator(ui, query_rect.bottom());
+        if sections.hint > 0.
+            && let Some((text, color)) = hint
+        {
+            let width = panel.width() - 2. * metrics.pad;
+            let galley = elided(ui, &text, &metrics.small, color, width);
+            let pos = pos2(panel.left() + metrics.pad, hint_rect.top());
+            ui.painter().galley(pos, galley, color);
+        }
+        separator(ui, hint_rect.bottom());
 
         if sections.chips > 0. {
             self.chips_ui(ui, metrics, theme, chips_rect, &chips, &mut commands);
@@ -361,7 +434,12 @@ impl Palette {
             self.load_output();
         }
 
-        if self.full_output && self.selected_row().is_some() {
+        if self.help {
+            let rect = list_rect.union(preview_rect);
+            ui.painter().rect_filled(rect, 0., theme.background);
+            separator(ui, rect.top());
+            self.help_ui(ui, metrics, theme, rect);
+        } else if self.full_output && self.selected_row().is_some() {
             ui.painter().rect_filled(list_rect, 0., theme.background);
             separator(ui, list_rect.top());
             self.output_ui(ui, metrics, theme, list_rect);
@@ -390,7 +468,7 @@ impl Palette {
             self.confirm_ui(ui, metrics, theme, rect, &mut commands);
         }
 
-        let row_height = if self.full_output { metrics.line } else { metrics.row };
+        let row_height = self.row_height(metrics);
         for command in commands {
             self.execute(command, row_height, actions);
         }
@@ -431,6 +509,24 @@ impl Palette {
         let hint = egui::RichText::new("Search commands")
             .font(metrics.font.clone())
             .color(theme.shade(0.4));
+        if std::mem::take(&mut self.move_cursor) {
+            let index = self.text[..self.cursor].chars().count();
+            let mut state = TextEditState::load(ui.ctx(), query_id()).unwrap_or_default();
+            state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(index))));
+            state.store(ui.ctx(), query_id());
+        }
+
+        let search = &self.search;
+        let mut layouter = |ui: &Ui, text: &dyn TextBuffer, _: f32| {
+            let text = text.as_str();
+            let job = if text == search.text {
+                query_job(metrics, theme, text, &search.parsed.tokens)
+            } else {
+                let changed = Search::new(text.into(), search.context.clone(), SystemTime::now());
+                query_job(metrics, theme, text, &changed.parsed.tokens)
+            };
+            ui.painter().layout_job(job)
+        };
         ui.scope_builder(UiBuilder::new().max_rect(field), |ui| {
             let response = ui.add(
                 TextEdit::singleline(&mut self.text)
@@ -438,6 +534,7 @@ impl Palette {
                     .font(metrics.font.clone())
                     .text_color(theme.foreground)
                     .hint_text(hint)
+                    .layouter(&mut layouter)
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
                     // Keeps Tab from moving the focus.
@@ -448,12 +545,59 @@ impl Palette {
                 response.request_focus();
             }
         });
+
+        let cursor = TextEditState::load(ui.ctx(), query_id())
+            .and_then(|state| state.cursor.char_range())
+            .map_or(usize::MAX, |range| range.primary.index.0);
+        self.cursor =
+            self.text.char_indices().nth(cursor).map_or(self.text.len(), |(index, _)| index);
+    }
+
+    /// The line below the text field: what is wrong with the search, or why results are missing.
+    fn hint(&self, theme: &Theme) -> Option<(String, Color32)> {
+        if let Some(diagnostic) = self.search.parsed.diagnostics.first() {
+            let invalid = self.search.parsed.tokens.iter().any(|token| {
+                token.state == TokenState::Invalid
+                    && token.span.start <= diagnostic.span.start
+                    && diagnostic.span.start < token.span.end
+            });
+            let color = if invalid { theme.red() } else { theme.dim() };
+            return Some((diagnostic.message.clone(), color));
+        }
+        self.note.map(|note| (note.to_string(), theme.yellow()))
+    }
+
+    /// What can be typed into the text field.
+    fn help_ui(&mut self, ui: &mut Ui, metrics: &Metrics, theme: &Theme, rect: Rect) {
+        let rect = rect.shrink2(vec2(1., (metrics.line * 0.35).round()));
+        let line = metrics.help_line();
+        let left = rect.left() + metrics.pad;
+        let width = rect.width() - 2. * metrics.pad;
+        let widest = HELP.iter().map(|(example, _)| example.chars().count()).max().unwrap_or(0);
+        let examples = ((widest + 3) as f32 * metrics.small_char).min(width * 0.45);
+        let content = HELP.len() as f32 * line;
+        let scroll = &mut self.help_scroll;
+        scroll_rows(ui, "history-help", rect, scroll, line, content, HELP.len(), |ui, index| {
+            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), line));
+            let (example, meaning) = HELP[index];
+            let text = |x: f32, text: &str, color, width| {
+                let galley = elided(ui, text, &metrics.small, color, width);
+                let pos = pos2(x, rect.center().y - galley.size().y / 2.);
+                ui.painter().galley(pos, galley, color);
+            };
+            if meaning.is_empty() {
+                text(left, example, theme.dim(), width);
+            } else {
+                text(left, example, theme.accent, examples - metrics.small_char);
+                text(left + examples, meaning, theme.foreground, width - examples);
+            }
+        });
     }
 
     fn lay_out_chips(&self, ui: &Ui, metrics: &Metrics, theme: &Theme, width: f32) -> Flow {
         let home = home::home_dir();
         let galleys = Filter::ALL.map(|filter| {
-            let label = self.filters.label(filter, &self.context, home.as_deref());
+            let label = self.search.label(filter, home.as_deref());
             let (text, ..) = self.chip_colors(filter, theme);
             elided(ui, &label, &metrics.small, text, width - 4. * metrics.pad)
         });
@@ -463,15 +607,16 @@ impl Palette {
 
     /// Text, border and fill of a chip.
     fn chip_colors(&self, filter: Filter, theme: &Theme) -> (Color32, Color32, Color32) {
-        if !Filters::available(filter, &self.context) {
+        if !self.search.available(filter) {
             return (theme.shade(0.35), theme.shade(0.15), Color32::TRANSPARENT);
         }
-        if !self.filters.active(filter, &self.context) {
+        let setting = self.search.setting(filter);
+        if setting == Setting::Any {
             return (theme.dim(), theme.shade(0.28), Color32::TRANSPARENT);
         }
-        let color = match (filter, self.filters.exit) {
-            (Filter::Exit, ExitFilter::Failed) => theme.ansi[9],
-            (Filter::Exit, _) => theme.green(),
+        let color = match (filter, setting) {
+            (Filter::Exit, Setting::Step(0)) => theme.ansi[9],
+            (Filter::Exit, Setting::Step(_)) => theme.green(),
             _ => theme.accent,
         };
         (color, color, color.gamma_multiply(0.14))
@@ -490,7 +635,7 @@ impl Palette {
             let (text, border, mut fill) = self.chip_colors(filter, theme);
             let id = Id::unique(("history-chip", filter));
             let mut response = ui.interact(chip, id, Sense::click());
-            if Filters::available(filter, &self.context) {
+            if self.search.available(filter) {
                 response = response.on_hover_cursor(CursorIcon::PointingHand);
                 if response.hovered() {
                     fill = theme.shade(0.2);
@@ -550,7 +695,7 @@ impl Palette {
         let mut clicked = None;
         let rows = &self.rows;
         let (selected, confirm) = (self.selected, self.confirm_delete);
-        let search = self.text.as_str();
+        let search = &self.search.commands;
         let scroll = &mut self.list_scroll;
         scroll_rows(
             ui,
@@ -616,7 +761,7 @@ impl Palette {
             Results::Ready if self.total == Some(0) => {
                 ("No history yet", "Commands appear here once they finished".into())
             },
-            Results::Ready if self.filters.active(Filter::Directory, &self.context) => {
+            Results::Ready if self.search.setting(Filter::Directory) == Setting::Step(0) => {
                 ("No matching commands in this directory", "Alt+D searches all directories".into())
             },
             Results::Ready => ("No matching commands", String::new()),
@@ -650,7 +795,7 @@ impl Palette {
         let mut top = rect.top();
 
         if full {
-            let command = command_galley(ui, metrics, theme, row, &self.text, width);
+            let command = command_galley(ui, metrics, theme, row, &self.search.commands, width);
             ui.painter().galley(pos2(left, top), command, theme.foreground);
             top += (metrics.line * 1.25).round();
         }
@@ -667,9 +812,9 @@ impl Palette {
             let kilobytes = row.output_truncated_bytes.div_ceil(1024);
             header.push(format!("{} KB left out", model::group_digits(kilobytes)));
         }
-        let filtered = self.filters.active(Filter::Directory, &self.context);
+        let filtered = self.search.setting(Filter::Directory) == Setting::Step(0);
         if let Some(cwd) = &row.cwd
-            && !(filtered && self.context.directory.as_ref() == Some(cwd))
+            && !(filtered && self.search.context.directory.as_ref() == Some(cwd))
         {
             let home = home::home_dir();
             header.push(format!("in {}", model::short_path(cwd, home.as_deref())));
@@ -699,21 +844,29 @@ impl Palette {
         let rewrapped = output.wrap(columns);
         let content = output.rows.len() as f32 * metrics.line;
         let scroll = &mut self.output_scroll;
-        if rewrapped || (scroll.height - view.height()).abs() > 0.5 {
-            // Start at the end, where errors are.
-            scroll.jump = Some(f32::MAX);
+        let reveal = std::mem::take(&mut output.reveal);
+        if rewrapped || reveal || (scroll.height - view.height()).abs() > 0.5 {
+            // Start at what was searched for, or at the end, where errors are.
+            scroll.jump = Some(match output.first_match() {
+                Some(row) => row.saturating_sub(1) as f32 * metrics.line,
+                None => f32::MAX,
+            });
         }
         let salt = if full { "history-output" } else { "history-preview" };
         let count = output.rows.len();
         scroll_rows(ui, salt, view, scroll, metrics.line, content, count, |ui, index| {
             let (_, rect) = ui.allocate_space(vec2(ui.available_width(), metrics.line));
-            ui.painter().text(
-                pos2(left, rect.top()),
-                Align2::LEFT_TOP,
-                &output.text[output.rows[index].clone()],
-                metrics.font.clone(),
-                theme.shade(0.85),
-            );
+            let row = output.rows[index].clone();
+            let format = TextFormat::simple(metrics.font.clone(), theme.shade(0.85));
+            let found = TextFormat {
+                color: theme.yellow(),
+                background: theme.yellow().gamma_multiply(0.22),
+                ..format.clone()
+            };
+            let job =
+                highlighted(&output.text[row.clone()], output.matches_in(&row), format, found);
+            let galley = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(left, rect.top()), galley, theme.foreground);
         });
     }
 
@@ -811,7 +964,7 @@ fn row_ui(
     theme: &Theme,
     rect: Rect,
     row: &CommandSummary,
-    search: &str,
+    search: &Highlighter,
     now: SystemTime,
 ) {
     let center = rect.center().y;
@@ -861,25 +1014,84 @@ fn command_galley(
     metrics: &Metrics,
     theme: &Theme,
     row: &CommandSummary,
-    search: &str,
+    search: &Highlighter,
     width: f32,
 ) -> Arc<Galley> {
     let command = model::single_line(&row.command);
-    let mut job = LayoutJob::default();
-    let mut append = |text: &str, color| {
-        if !text.is_empty() {
-            job.append(text, 0., TextFormat::simple(metrics.font.clone(), color));
-        }
-    };
-    let mut end = 0;
-    for found in model::matches(&command, search) {
-        append(&command[end..found.start], theme.foreground);
-        append(&command[found.clone()], theme.yellow());
-        end = found.end;
-    }
-    append(&command[end..], theme.foreground);
+    let format = |color| TextFormat::simple(metrics.font.clone(), color);
+    let found = search.find(&command, MAX_COMMAND_MATCHES);
+    let (normal, highlight) = (format(theme.foreground), format(theme.yellow()));
+    let mut job = highlighted(&command, found.into_iter(), normal, highlight);
     job.wrap = TextWrapping::truncate_at_width(width.max(metrics.char));
     ui.painter().layout_job(job)
+}
+
+/// Text with some parts of it in another format.
+fn highlighted(
+    text: &str,
+    parts: impl Iterator<Item = Range<usize>>,
+    normal: TextFormat,
+    highlight: TextFormat,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let mut end = 0;
+    for part in parts {
+        if part.start > end {
+            job.append(&text[end..part.start], 0., normal.clone());
+        }
+        end = part.end;
+        job.append(&text[part], 0., highlight.clone());
+    }
+    if end < text.len() || text.is_empty() {
+        job.append(&text[end..], 0., normal);
+    }
+    job.break_on_newline = false;
+    job
+}
+
+/// The text field with its tokens colored.
+fn query_job(metrics: &Metrics, theme: &Theme, text: &str, tokens: &[Token]) -> LayoutJob {
+    // Everything else is plain text.
+    let mut job = LayoutJob {
+        break_on_newline: false,
+        keep_trailing_whitespace: true,
+        ..LayoutJob::default()
+    };
+    let mut append = |range: Range<usize>, color, invalid: bool| {
+        if range.is_empty() {
+            return;
+        }
+        let mut format = TextFormat::simple(metrics.font.clone(), color);
+        format.line_height = Some(metrics.line);
+        if invalid {
+            format.underline = Stroke::new(1.5, theme.red());
+        }
+        job.append(&text[range], 0., format);
+    };
+
+    let mut end = 0;
+    for token in tokens {
+        append(end..token.span.start, theme.foreground, false);
+        let invalid = token.state == TokenState::Invalid;
+        let (plain, syntax) = if token.negated {
+            (theme.dim(), theme.accent.gamma_multiply(0.7))
+        } else {
+            (theme.foreground, theme.accent)
+        };
+        let mut at = token.span.start;
+        // The sign and the key.
+        append(at..token.value.start, syntax, false);
+        at = at.max(token.value.start);
+        for part in token.syntax.iter().filter(|part| part.start >= token.value.start) {
+            append(at..part.start, plain, invalid);
+            append(part.clone(), syntax, invalid);
+            at = part.end;
+        }
+        append(at..token.span.end, plain, invalid);
+        end = token.span.end;
+    }
+    append(end..text.len(), theme.foreground, false);
+    job
 }
 
 /// Text on one line, cut to `width`.
@@ -979,6 +1191,7 @@ fn hints_ui(
 #[cfg(test)]
 mod tests {
     use claritty_core::BlockId;
+    use claritty_store::{Found, SearchNote};
 
     use super::*;
     use crate::claritty::overlay::history::palette::TerminalContext;
@@ -987,21 +1200,26 @@ mod tests {
 
     #[test]
     fn sections_degrade() {
-        let sections = |height| Sections::new(height, 30., 40., 20., false);
+        let sections = |height| Sections::new(height, 0., 30., 40., 20., false);
         let full = sections(600.);
         assert_eq!((full.chips, full.preview, full.footer), (30., 180., 40.));
 
         // The preview goes first, then the footer, then the chips.
-        assert_eq!(sections(170.), Sections { chips: 30., preview: 0., footer: 40. });
-        assert_eq!(sections(130.), Sections { chips: 30., preview: 0., footer: 0. });
-        assert_eq!(sections(100.), Sections { chips: 0., preview: 0., footer: 0. });
-        assert_eq!(Sections::new(600., 30., 40., 20., true).preview, 0.);
+        assert_eq!(sections(170.), Sections { hint: 0., chips: 30., preview: 0., footer: 40. });
+        assert_eq!(sections(130.), Sections { hint: 0., chips: 30., preview: 0., footer: 0. });
+        assert_eq!(sections(100.), Sections { hint: 0., chips: 0., preview: 0., footer: 0. });
+        assert_eq!(Sections::new(600., 0., 30., 40., 20., true).preview, 0.);
+        // The hint stays longest.
+        let small = Sections::new(100., 25., 30., 40., 20., false);
+        assert_eq!(small, Sections { hint: 25., chips: 0., preview: 0., footer: 0. });
+        assert_eq!(Sections::new(30., 25., 30., 40., 20., false).hint, 0.);
 
         // Everything fits, whatever the height.
         for height in 0..800 {
             let height = height as f32;
-            let sections = sections(height);
-            assert!(sections.chips + sections.preview + sections.footer <= height);
+            let Sections { hint, chips, preview, footer } =
+                Sections::new(height, 25., 30., 40., 20., false);
+            assert!(hint + chips + preview + footer <= height);
         }
     }
 
@@ -1029,7 +1247,11 @@ mod tests {
             output_truncated_bytes: 0,
             total_lines: 0,
         };
-        palette.receive(Response::Rows { generation, query, result: Ok(vec![row]) });
+        palette.receive(Response::Rows {
+            generation,
+            query,
+            result: Ok(Found { rows: vec![row], note: None }),
+        });
         palette
     }
 
@@ -1099,6 +1321,70 @@ mod tests {
     }
 
     #[test]
+    fn hints_below_the_text() {
+        let mut palette = palette();
+        let has = |palette: &mut Palette, text: &str| {
+            draw(palette, 100, 30).1.iter().any(|found| found.contains(text))
+        };
+        palette.text = "ls exit:nope".into();
+        // Results stay.
+        assert!(has(&mut palette, "exit:nope is ignored") && has(&mut palette, "just now"));
+        palette.text = "ls".into();
+        assert!(!has(&mut palette, "ignored"));
+        palette.note = Some(SearchNote::Indexing { percent: 12 });
+        assert!(has(&mut palette, "12%"));
+    }
+
+    #[test]
+    fn help_fits() {
+        let mut palette = palette();
+        palette.execute(Command::ToggleHelp, 10., &mut Vec::new());
+        let (_, texts) = draw(&mut palette, 100, 40);
+        for (example, meaning) in HELP {
+            for text in [example, meaning].into_iter().filter(|text| !text.is_empty()) {
+                assert!(texts.iter().any(|found| found == text), "{text} in {texts:?}");
+            }
+        }
+        // Every example means something.
+        for (example, _) in HELP.iter().filter(|(_, meaning)| !meaning.is_empty()) {
+            let search = Search::new((*example).into(), Default::default(), SystemTime::now());
+            let problems = &search.parsed.diagnostics;
+            let unknown = |message: &str| message.contains("unknown") || message.contains("known");
+            assert!(problems.iter().all(|problem| unknown(&problem.message)), "{problems:?}");
+        }
+        draw(&mut palette, 30, 8);
+    }
+
+    #[test]
+    fn tokens_are_colored() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let mut job = LayoutJob::default();
+        let text = "ls -dir:foo*/ exit:x é";
+        let search = Search::new(text.into(), Default::default(), SystemTime::now());
+        let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            let metrics = Metrics::new(ctx, &theme);
+            job = query_job(&metrics, &theme, text, &search.parsed.tokens);
+        });
+        output.textures_delta.clear();
+        assert_eq!(job.text, text);
+        let format = |part: &str| {
+            let at = text.find(part).unwrap();
+            let section = job
+                .sections
+                .iter()
+                .find(|section| section.byte_range.start.0 <= at && at < section.byte_range.end.0);
+            section.unwrap().format.clone()
+        };
+        assert_eq!(format("ls").color, theme.foreground);
+        assert_eq!(format("foo").color, theme.dim());
+        assert_eq!(format("exit").color, theme.accent);
+        assert_eq!(format("exit").underline, Stroke::NONE);
+        assert_eq!(format("x é").underline.color, theme.red());
+        assert_eq!(format("é").underline, Stroke::NONE);
+    }
+
+    #[test]
     fn keys() {
         let none = Modifiers::NONE;
         let ctrl = Modifiers { ctrl: true, command: true, ..none };
@@ -1107,6 +1393,7 @@ mod tests {
         assert_eq!(key_command(Key::Enter, ctrl), Some(Command::Rerun));
         assert_eq!(key_command(Key::Tab, Modifiers::SHIFT), Some(Command::ToggleOutput));
         assert_eq!(key_command(Key::Home, none), Some(Command::Move(Motion::Start)));
+        assert_eq!(key_command(Key::F1, none), Some(Command::ToggleHelp));
         assert_eq!(key_command(Key::D, alt), Some(Command::Cycle(Filter::Directory)));
 
         // Left to the text field: typing, selecting, word motions, and `AltGr` on Windows.

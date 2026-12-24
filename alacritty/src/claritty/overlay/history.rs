@@ -150,7 +150,7 @@ impl OverlayLayer for HistoryLayer {
 
     fn on_escape(&mut self, _actions: &mut Vec<OverlayAction>) -> bool {
         let Some(palette) = &mut self.palette else { return false };
-        if !palette.cancel_delete() {
+        if !palette.step_back() {
             self.close();
         }
         true

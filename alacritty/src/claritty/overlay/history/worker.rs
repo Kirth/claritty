@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use log::{debug, warn};
 
-use claritty_store::{CommandSummary, Query, Store, StoreError, git_context};
+use claritty_store::{Found, Query, Store, StoreError, git_context};
 
 /// A search caused by typing starts once nothing was typed for this long...
 const DEBOUNCE: Duration = Duration::from_millis(30);
@@ -26,7 +26,7 @@ pub enum Request {
     },
     Search {
         generation: u64,
-        query: Query,
+        query: Box<Query>,
         /// The query text changed, more changes may follow shortly.
         typing: bool,
     },
@@ -54,8 +54,8 @@ pub enum Response {
     },
     Rows {
         generation: u64,
-        query: Query,
-        result: Result<Vec<CommandSummary>, Unavailable>,
+        query: Box<Query>,
+        result: Result<Found, Unavailable>,
     },
     Output {
         id: i64,
@@ -120,7 +120,7 @@ struct Pending {
     /// `Open` or `Close`.
     session: Option<Request>,
     deletes: Vec<i64>,
-    search: Option<(u64, Query, bool)>,
+    search: Option<(u64, Box<Query>, bool)>,
     output: Option<i64>,
     count: bool,
 }
@@ -208,7 +208,7 @@ impl<F: Fn(Response)> Thread<F> {
             if let Some((generation, query, _)) = self.pending.search.take() {
                 let start = Instant::now();
                 let result = self.search(&query);
-                if let Ok(rows) = &result {
+                if let Ok(Found { rows, .. }) = &result {
                     debug!("History search: {} rows in {:?}", rows.len(), start.elapsed());
                 }
                 (self.respond)(Response::Rows { generation, query, result });
@@ -254,8 +254,8 @@ impl<F: Fn(Response)> Thread<F> {
         self.store().ok()?.count().ok()
     }
 
-    fn search(&mut self, query: &Query) -> Result<Vec<CommandSummary>, Unavailable> {
-        let result = self.store()?.query(query);
+    fn search(&mut self, query: &Query) -> Result<Found, Unavailable> {
+        let result = self.store()?.search(query);
         result.map_err(|err| {
             // Start over with the next search, the file may have been replaced.
             self.store = None;
@@ -326,7 +326,7 @@ mod tests {
     }
 
     fn search(generation: u64) -> Request {
-        Request::Search { generation, query: Query::default(), typing: false }
+        Request::Search { generation, query: Box::default(), typing: false }
     }
 
     #[test]
@@ -347,7 +347,9 @@ mod tests {
         let id = add(&path, "ls");
         worker.send(search(2));
         match receive(&worker) {
-            Response::Rows { generation: 2, result: Ok(rows), .. } => assert_eq!(rows[0].id, id),
+            Response::Rows { generation: 2, result: Ok(found), .. } => {
+                assert_eq!(found.rows[0].id, id);
+            },
             response => panic!("{response:?}"),
         }
         worker.send(Request::Output { id });
@@ -387,8 +389,8 @@ mod tests {
         }
         worker.send(search(1));
         match receive(&worker) {
-            Response::Rows { result: Ok(rows), .. } => {
-                assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [second]);
+            Response::Rows { result: Ok(found), .. } => {
+                assert_eq!(found.rows.iter().map(|row| row.id).collect::<Vec<_>>(), [second]);
             },
             response => panic!("{response:?}"),
         }
@@ -415,7 +417,7 @@ mod tests {
     fn typing_is_debounced() {
         let (sender, requests) = mpsc::channel();
         let typed =
-            |generation| Request::Search { generation, query: Query::default(), typing: true };
+            |generation| Request::Search { generation, query: Box::default(), typing: true };
         let responses = std::cell::RefCell::new(Vec::new());
         let mut thread = Thread::new(requests, |response| responses.borrow_mut().push(response));
         thread.pending.add(typed(1));

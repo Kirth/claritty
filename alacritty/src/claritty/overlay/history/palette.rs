@@ -3,20 +3,31 @@
 use std::mem;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use log::debug;
 
 use alacritty_terminal::term::{Term, TermMode};
-use claritty_store::{CommandSummary, REDACTED, local_hostname, same_host};
+use claritty_store::{
+    CommandSummary, Found, Highlighter, Key, REDACTED, SearchNote, local_hostname, same_host,
+};
 
 use crate::claritty::overlay::OverlayAction;
-use crate::claritty::overlay::history::model::{self, Context, Filter, Filters};
+use crate::claritty::overlay::history::model::{self, Filter, Search};
 use crate::claritty::overlay::history::worker::{Request, Response, Unavailable};
 use crate::event::EventProxy;
 
 /// Results loaded at once.
 const PAGE: usize = 100;
+
+/// How often a search is repeated while more and more output is found.
+const INDEXING_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Results listed in the log at most.
+const LOGGED_ROWS: usize = 30;
+
+/// Matches highlighted in the output at most.
+const MAX_OUTPUT_MATCHES: usize = 10_000;
 
 /// What the palette needs to know about the terminal.
 #[derive(Debug, Clone, Default)]
@@ -79,6 +90,8 @@ pub enum Command {
     /// Do not delete after all.
     Keep,
     Cycle(Filter),
+    /// Show or hide the explanation of the search syntax.
+    ToggleHelp,
     Close,
 }
 
@@ -102,6 +115,10 @@ pub struct Output {
     /// Width the rows were made for.
     columns: usize,
     pub error: Option<String>,
+    /// Where the search occurs in the text.
+    pub matches: Vec<Range<usize>>,
+    /// Scroll to the first match, or the end, in the next frame.
+    pub reveal: bool,
 }
 
 impl Output {
@@ -113,6 +130,27 @@ impl Output {
             self.rows = model::wrap_rows(&self.text, columns);
         }
         changed
+    }
+
+    fn find_matches(&mut self, search: &Highlighter) {
+        self.matches = search.find(&self.text, MAX_OUTPUT_MATCHES);
+        self.reveal = true;
+    }
+
+    /// Row of the first match.
+    pub fn first_match(&self) -> Option<usize> {
+        let start = self.matches.first()?.start;
+        Some(self.rows.partition_point(|row| row.end <= start))
+    }
+
+    /// Matches in a row, relative to its start.
+    pub fn matches_in(&self, row: &Range<usize>) -> impl Iterator<Item = Range<usize>> {
+        let first = self.matches.partition_point(|found| found.end <= row.start);
+        let (start, end) = (row.start, row.end);
+        self.matches[first..]
+            .iter()
+            .take_while(move |found| found.start < end)
+            .map(move |found| found.start.max(start) - start..found.end.min(end) - start)
     }
 }
 
@@ -141,12 +179,19 @@ pub struct Palette {
 
     /// `None` until the first frame.
     pub terminal: Option<TerminalContext>,
-    pub context: Context,
 
-    /// The text field, and what it was at the last search.
+    /// The text field, and its cursor in bytes.
     pub text: String,
-    searched_text: String,
-    pub filters: Filters,
+    pub cursor: usize,
+    /// The text was changed by something else than the text field, which has to move its cursor.
+    pub move_cursor: bool,
+
+    /// The text of the last search, and what it means.
+    pub search: Search,
+    /// Why results may be missing.
+    pub note: Option<SearchNote>,
+    /// When to search again because the output is still being indexed.
+    pub search_again: Option<Instant>,
 
     /// Number of the latest search.
     generation: u64,
@@ -173,6 +218,9 @@ pub struct Palette {
     requested_output: Option<i64>,
     /// Show the output in place of the list.
     pub full_output: bool,
+    /// Explain the search syntax in place of the list.
+    pub help: bool,
+    pub help_scroll: Scroll,
 
     /// Paste as soon as the results are there.
     paste_when_ready: bool,
@@ -195,10 +243,12 @@ impl Palette {
             opened: Instant::now(),
             requests: Vec::new(),
             terminal: None,
-            context: Context::default(),
             text: String::new(),
-            searched_text: String::new(),
-            filters: Filters::default(),
+            cursor: 0,
+            move_cursor: false,
+            search: Search::default(),
+            note: None,
+            search_again: None,
             generation,
             searched_at: SystemTime::now(),
             searching: false,
@@ -213,6 +263,8 @@ impl Palette {
             output: None,
             requested_output: None,
             full_output: false,
+            help: false,
+            help_scroll: Scroll::default(),
             paste_when_ready: false,
             confirm_delete: None,
             notice: None,
@@ -241,8 +293,8 @@ impl Palette {
     /// The filters stay with the directory the palette was opened in.
     pub fn update_terminal(&mut self, terminal: TerminalContext) {
         if self.terminal.is_none() {
-            self.context.directory = terminal.directory.clone();
-            self.context.host = terminal.host.clone();
+            self.search.context.directory = terminal.directory.clone();
+            self.search.context.host = terminal.host.clone();
             self.terminal = Some(terminal);
             self.open();
         } else {
@@ -272,19 +324,19 @@ impl Palette {
             return;
         }
         let local = self.terminal.as_ref().is_some_and(TerminalContext::is_local);
-        let directory = self.context.directory.clone().filter(|_| local);
+        let directory = self.search.context.directory.clone().filter(|_| local);
         self.requests.push(Request::Open { path: self.path.clone(), directory });
-        self.search(false);
+        self.start_search(false);
     }
 
-    /// Start a search for the current text and filters.
-    fn search(&mut self, typing: bool) {
+    /// Start a search for the current text.
+    fn start_search(&mut self, typing: bool) {
         if self.results == Results::Disabled {
             return;
         }
         self.generation += 1;
         self.searched_at = SystemTime::now();
-        self.searched_text.clone_from(&self.text);
+        self.read_text();
         self.searching = true;
         self.refreshing = false;
         self.paging = false;
@@ -292,8 +344,26 @@ impl Palette {
         self.request_rows(0, PAGE, typing);
     }
 
+    /// Find out what the text means.
+    fn read_text(&mut self) {
+        let context = mem::take(&mut self.search.context);
+        let search = Search::new(self.text.clone(), context, self.searched_at);
+        let previous = mem::replace(&mut self.search, search);
+        let patterns = |search: &Search| search.parsed.query.output.include.clone();
+        if patterns(&previous) != patterns(&self.search)
+            && let Some(output) = &mut self.output
+        {
+            output.find_matches(&self.search.output);
+        }
+    }
+
     /// Load the list again after the history changed. The selection stays on the same command.
     pub fn refresh(&mut self) {
+        // Some more than before, new commands move the others down.
+        self.load_again(self.rows.len() + PAGE);
+    }
+
+    fn load_again(&mut self, limit: usize) {
         if self.results == Results::Disabled || self.terminal.is_none() {
             return;
         }
@@ -301,24 +371,37 @@ impl Palette {
         self.generation += 1;
         self.refreshing = !self.searching;
         self.paging = false;
-        // Some more than before, new commands move the others down.
-        let limit = if self.refreshing { self.rows.len() + PAGE } else { PAGE };
+        let limit = if self.refreshing { limit } else { PAGE };
         self.request_rows(0, limit, false);
         self.requests.push(Request::Count);
     }
 
     fn request_rows(&mut self, offset: usize, limit: usize, typing: bool) {
-        let query = self.filters.query(&self.text, &self.context, self.searched_at, offset, limit);
+        let query = Box::new(self.search.query(offset, limit));
         self.requests.push(Request::Search { generation: self.generation, query, typing });
     }
 
     /// Search again if the text field changed.
     pub fn text_edited(&mut self) {
-        if self.text != self.searched_text {
+        if self.text != self.search.text {
             self.notice = None;
             self.full_output = false;
-            self.search(true);
+            self.help = false;
+            self.start_search(true);
         }
+    }
+
+    /// Search again from time to time while output is being indexed. Returns when that is next.
+    pub fn follow_indexing(&mut self) -> Option<Duration> {
+        let at = self.search_again?;
+        let wait = at.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            self.search_again = None;
+            // Older commands are found last.
+            self.load_again(self.rows.len().max(PAGE));
+            return None;
+        }
+        Some(wait)
     }
 
     /// Load more results if the list is needed up to `row`.
@@ -343,8 +426,14 @@ impl Palette {
     pub fn receive(&mut self, response: Response) {
         match response {
             Response::Context { path, branch, total } if path == self.path => {
-                self.context.branch = branch;
                 self.total = total;
+                if self.search.context.branch != branch {
+                    self.search.context.branch = branch;
+                    // It may have been typed before it was known.
+                    if self.search.parsed.filters(Key::Branch).next().is_some() {
+                        self.start_search(false);
+                    }
+                }
             },
             Response::Count { path, total } if path == self.path => self.total = total,
             Response::Rows { generation, query, result } if generation == self.generation => {
@@ -357,8 +446,9 @@ impl Palette {
                     Err(error) => (String::new(), Some(error)),
                 };
                 let text = model::printable_output(&text);
-                self.output = Some(Output { id, text, error, ..Output::default() });
-                // The end is usually what matters, see `Self::output_wrapped`.
+                let mut output = Output { id, text, error, ..Output::default() };
+                output.find_matches(&self.search.output);
+                self.output = Some(output);
                 self.output_scroll = Scroll::default();
             },
             Response::Deleted { id, result, total } => {
@@ -389,20 +479,22 @@ impl Palette {
         }
     }
 
-    fn receive_rows(
-        &mut self,
-        offset: usize,
-        limit: usize,
-        result: Result<Vec<CommandSummary>, Unavailable>,
-    ) {
+    fn receive_rows(&mut self, offset: usize, limit: usize, result: Result<Found, Unavailable>) {
         let rows = match result {
-            Ok(rows) => rows,
+            Ok(Found { rows, note }) => {
+                self.note = note;
+                self.search_again = matches!(note, Some(SearchNote::Indexing { .. }))
+                    .then(|| Instant::now() + INDEXING_INTERVAL);
+                rows
+            },
             Err(reason) => {
                 self.searching = false;
                 self.refreshing = false;
                 self.paging = false;
                 self.paste_when_ready = false;
                 self.rows.clear();
+                self.note = None;
+                self.search_again = None;
                 self.results = Results::Unavailable(reason);
                 return;
             },
@@ -410,6 +502,11 @@ impl Palette {
 
         if self.results == Results::Loading {
             debug!("History palette: first results {:?} after opening", self.opened.elapsed());
+        }
+        if offset == 0 {
+            // Not the commands, which are nobody's business.
+            let ids: Vec<_> = rows.iter().take(LOGGED_ROWS).map(|row| row.id).collect();
+            debug!("History palette: {} results, note {:?}: {ids:?}", rows.len(), self.note);
         }
         self.results = Results::Ready;
         self.exhausted = rows.len() < limit;
@@ -477,9 +574,9 @@ impl Palette {
         terminal.prompt_empty && intact && !command.contains(REDACTED)
     }
 
-    /// Forget about deleting. Returns whether that was being asked.
-    pub fn cancel_delete(&mut self) -> bool {
-        self.confirm_delete.take().is_some()
+    /// Close what is shown on top of the results. Returns whether there was something.
+    pub fn step_back(&mut self) -> bool {
+        self.confirm_delete.take().is_some() || mem::take(&mut self.help)
     }
 
     fn inform(&mut self, text: &str) {
@@ -497,12 +594,22 @@ impl Palette {
         if command != Command::Delete {
             self.confirm_delete = None;
         }
+        if self.help && acts_on_selection(command) {
+            // The selection is not visible.
+            self.help = false;
+            return;
+        }
 
         match command {
-            Command::Move(motion) if self.full_output => self.scroll_output(motion, row_height),
+            Command::Move(motion) if self.help => {
+                scroll(&mut self.help_scroll, motion, row_height);
+            },
+            Command::Move(motion) if self.full_output => {
+                scroll(&mut self.output_scroll, motion, row_height);
+            },
             Command::Move(motion) => self.move_selection(motion, row_height),
             Command::Paste | Command::Rerun => {
-                if self.searching || self.text != self.searched_text {
+                if self.searching || self.text != self.search.text {
                     // The list does not match the text yet. Never run something unseen.
                     self.paste_when_ready = true;
                 } else {
@@ -523,7 +630,12 @@ impl Palette {
                 Some(_) => self.inform("No output to copy"),
                 None => (),
             },
+            Command::ToggleHelp => {
+                self.help = !self.help;
+                self.help_scroll = Scroll::default();
+            },
             Command::ToggleOutput => {
+                self.help = false;
                 self.full_output = !self.full_output && self.selected_row().is_some();
                 self.reveal_selection = true;
             },
@@ -538,9 +650,14 @@ impl Palette {
             Command::Keep => (),
             Command::Close => actions.push(OverlayAction::Close),
             Command::Cycle(filter) => {
-                if self.filters.cycle(filter, &self.context) {
+                // The text may have changed since the last search.
+                self.text_edited();
+                if let Some((text, cursor)) = self.search.cycle(filter, self.cursor) {
+                    (self.text, self.cursor) = (text, cursor);
+                    self.move_cursor = true;
                     self.full_output = false;
-                    self.search(false);
+                    self.help = false;
+                    self.start_search(false);
                 }
             },
         }
@@ -548,7 +665,7 @@ impl Palette {
 
     /// Paste now if Enter was pressed before the results arrived.
     pub fn finish_paste(&mut self, actions: &mut Vec<OverlayAction>) {
-        if self.paste_when_ready && !self.searching && self.text == self.searched_text {
+        if self.paste_when_ready && !self.searching && self.text == self.search.text {
             self.paste_when_ready = false;
             self.accept(false, actions);
         }
@@ -576,27 +693,39 @@ impl Palette {
         };
         self.select(index);
     }
+}
 
-    fn scroll_output(&mut self, motion: Motion, row_height: f32) {
-        let page = (self.output_scroll.height - row_height).max(row_height);
-        let offset = self.output_scroll.jump.unwrap_or(self.output_scroll.offset);
-        self.output_scroll.jump = Some(match motion {
-            Motion::Up => offset - row_height,
-            Motion::Down => offset + row_height,
-            Motion::PageUp => offset - page,
-            Motion::PageDown => offset + page,
-            Motion::Start => 0.,
-            Motion::End => f32::MAX,
-        });
+fn acts_on_selection(command: Command) -> bool {
+    match command {
+        Command::Paste | Command::Rerun | Command::Copy | Command::CopyOutput | Command::Delete => {
+            true
+        },
+        Command::Move(_)
+        | Command::ToggleOutput
+        | Command::ToggleHelp
+        | Command::Keep
+        | Command::Cycle(_)
+        | Command::Close => false,
     }
+}
+
+fn scroll(scroll: &mut Scroll, motion: Motion, row_height: f32) {
+    let page = (scroll.height - row_height).max(row_height);
+    let offset = scroll.jump.unwrap_or(scroll.offset);
+    scroll.jump = Some(match motion {
+        Motion::Up => offset - row_height,
+        Motion::Down => offset + row_height,
+        Motion::PageUp => offset - page,
+        Motion::PageDown => offset + page,
+        Motion::Start => 0.,
+        Motion::End => f32::MAX,
+    });
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use claritty_core::BlockId;
-    use claritty_store::{CwdFilter, ExitFilter, Query};
+    use claritty_store::{BranchFilter, CwdFilter, ExitFilter, Pattern, Query, Values};
 
     use super::*;
 
@@ -623,7 +752,7 @@ mod tests {
     }
 
     /// The last search that was requested.
-    fn last_search(palette: &mut Palette) -> (u64, Query) {
+    fn last_search(palette: &mut Palette) -> (u64, Box<Query>) {
         let requests = palette.take_requests();
         let search = requests.into_iter().rev().find_map(|request| match request {
             Request::Search { generation, query, .. } => Some((generation, query)),
@@ -632,9 +761,19 @@ mod tests {
         search.expect("a search")
     }
 
+    fn found(rows: Vec<CommandSummary>) -> Result<Found, Unavailable> {
+        Ok(Found { rows, note: None })
+    }
+
     fn answer(palette: &mut Palette, rows: Vec<CommandSummary>) {
         let (generation, query) = last_search(palette);
-        palette.receive(Response::Rows { generation, query, result: Ok(rows) });
+        palette.receive(Response::Rows { generation, query, result: found(rows) });
+    }
+
+    fn typed(palette: &mut Palette, text: &str) {
+        palette.text = text.into();
+        palette.cursor = text.len();
+        palette.text_edited();
     }
 
     fn open() -> Palette {
@@ -661,7 +800,7 @@ mod tests {
         assert!(matches!(&requests[0], Request::Open { .. }));
         match &requests[1] {
             Request::Search { query, typing: false, .. } => {
-                assert_eq!(query.cwd, Some(CwdFilter::Prefix("/work".into())));
+                assert_eq!(query.cwd, Values::only(CwdFilter::Prefix("/work".into())));
                 assert_eq!((query.offset, query.limit), (0, Some(PAGE)));
             },
             request => panic!("{request:?}"),
@@ -674,7 +813,7 @@ mod tests {
         let (first, query) = last_search(&mut palette);
         palette.text = "new".into();
         palette.text_edited();
-        let stale = Response::Rows { generation: first, query, result: Ok(rows(0..3)) };
+        let stale = Response::Rows { generation: first, query, result: found(rows(0..3)) };
         palette.receive(stale);
         assert_eq!(palette.results, Results::Loading);
         assert!(palette.rows.is_empty());
@@ -713,7 +852,7 @@ mod tests {
         assert_eq!(query.offset, PAGE);
 
         // Two commands were recorded meanwhile: the page starts with two known ones.
-        let result = Ok(rows(98..110));
+        let result = found(rows(98..110));
         palette.receive(Response::Rows { generation, query, result });
         assert_eq!(palette.rows.len(), 110);
         assert!(palette.rows.windows(2).all(|pair| pair[1].id == pair[0].id + 1));
@@ -792,8 +931,8 @@ mod tests {
 
         execute(&mut palette, Command::Delete);
         assert_eq!(palette.confirm_delete, Some(2));
-        assert!(palette.cancel_delete());
-        assert!(!palette.cancel_delete());
+        assert!(palette.step_back());
+        assert!(!palette.step_back());
         execute(&mut palette, Command::Delete);
         execute(&mut palette, Command::Move(Motion::Down));
         assert_eq!(palette.confirm_delete, None);
@@ -835,7 +974,7 @@ mod tests {
             Request::Count
         ] if (query.offset, query.limit) == (0, Some(10 + PAGE))));
         let Request::Search { generation, query, .. } = requests[0].clone() else { panic!() };
-        let result = Ok(rows(8..20));
+        let result = found(rows(8..20));
         palette.receive(Response::Rows { generation, query, result });
         assert_eq!((palette.selected, palette.selected_row().unwrap().id), (6, 14));
         assert_eq!(palette.shifted_rows, 2);
@@ -860,8 +999,8 @@ mod tests {
         // Still a new search: Enter waits for it, and it starts at the top.
         assert!(execute(&mut palette, Command::Paste).is_empty());
         let (generation, query) = last_search(&mut palette);
-        assert_eq!((query.text.as_deref(), query.limit), (Some("x"), Some(PAGE)));
-        palette.receive(Response::Rows { generation, query, result: Ok(rows(3..5)) });
+        assert_eq!((query.words.clone(), query.limit), (vec![Pattern::literal("x")], Some(PAGE)));
+        palette.receive(Response::Rows { generation, query, result: found(rows(3..5)) });
         assert_eq!(palette.selected, 0);
 
         // The other way around.
@@ -888,7 +1027,8 @@ mod tests {
         palette.select(2);
         execute(&mut palette, Command::Cycle(Filter::Exit));
         let (_, query) = last_search(&mut palette);
-        assert_eq!(query.exit, ExitFilter::Failed);
+        assert_eq!(query.exit, Values::only(ExitFilter::Failed));
+        assert_eq!((palette.text.as_str(), palette.move_cursor), ("exit:fail ", true));
 
         // The branch is not known, there is nothing to filter by.
         execute(&mut palette, Command::Cycle(Filter::Branch));
@@ -899,10 +1039,14 @@ mod tests {
             total: Some(3),
         };
         palette.receive(context("other", "/other.db"));
-        assert_eq!(palette.context.branch, None);
+        assert_eq!(palette.search.context.branch, None);
         palette.receive(context("main", "/h.db"));
         execute(&mut palette, Command::Cycle(Filter::Branch));
-        assert_eq!(last_search(&mut palette).1.branch.as_deref(), Some("main"));
+        assert_eq!(
+            last_search(&mut palette).1.branch,
+            Values::only(BranchFilter::Is("main".into()))
+        );
+        assert_eq!(palette.text, "exit:fail  branch:.");
     }
 
     #[test]
@@ -936,5 +1080,82 @@ mod tests {
         execute(&mut palette, Command::Cycle(Filter::Exit));
         answer(&mut palette, rows(0..3));
         assert_eq!(palette.results, Results::Ready);
+    }
+
+    #[test]
+    fn typed_filters_are_searched_for() {
+        let mut palette = open();
+        answer(&mut palette, rows(0..3));
+        typed(&mut palette, "x dir:foo*/ exit:");
+        let (_, query) = last_search(&mut palette);
+        assert!(matches!(query.cwd.include[..], [CwdFilter::Glob(_)]));
+        assert!(query.exit.is_empty());
+        assert_eq!(palette.search.parsed.diagnostics.len(), 1);
+
+        // The branch is known a moment after opening the palette.
+        typed(&mut palette, "branch:.");
+        assert!(last_search(&mut palette).1.branch.is_empty());
+        let branch = Some("main".into());
+        palette.receive(Response::Context { path: "/h.db".into(), branch, total: Some(3) });
+        assert!(!last_search(&mut palette).1.branch.is_empty());
+        assert!(palette.search.parsed.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn matches_in_the_output() {
+        let mut palette = open();
+        answer(&mut palette, rows(1..2));
+        palette.load_output();
+        let text = "first\nsome error here\nerror";
+        palette.receive(Response::Output { id: 1, output: Ok(Some(text.into())) });
+        assert!(palette.output.as_ref().unwrap().matches.is_empty());
+
+        typed(&mut palette, "out:ERROR out:error");
+        let output = palette.output.as_mut().unwrap();
+        output.wrap(8);
+        assert!(output.reveal);
+        // "first", "some err", "or here", "error"
+        assert_eq!(output.first_match(), Some(1));
+        let found: Vec<Vec<_>> =
+            output.rows.iter().map(|row| output.matches_in(row).collect()).collect();
+        let found: Vec<_> =
+            found.into_iter().flatten().map(|part| (part.start, part.end)).collect();
+        assert_eq!(found, [(5, 8), (0, 2), (0, 5)]);
+    }
+
+    #[test]
+    fn indexing_is_followed() {
+        let mut palette = open();
+        typed(&mut palette, "out:x");
+        let (generation, query) = last_search(&mut palette);
+        let note = Some(SearchNote::Indexing { percent: 5 });
+        let result = Ok(Found { rows: rows(0..1), note });
+        palette.receive(Response::Rows { generation, query, result });
+        assert_eq!(palette.note, note);
+        assert!(palette.follow_indexing().is_some());
+        assert!(palette.take_requests().is_empty());
+
+        palette.search_again = Some(Instant::now());
+        assert_eq!(palette.follow_indexing(), None);
+        answer(&mut palette, rows(0..3));
+        assert_eq!((palette.note, palette.follow_indexing()), (None, None));
+    }
+
+    #[test]
+    fn help_covers_the_selection() {
+        let mut palette = open();
+        answer(&mut palette, rows(0..3));
+        let mut actions = Vec::new();
+        for command in [Command::Paste, Command::Delete] {
+            palette.execute(Command::ToggleHelp, 10., &mut actions);
+            assert!(palette.help);
+            palette.execute(command, 10., &mut actions);
+            assert!(!palette.help && actions.is_empty() && palette.confirm_delete.is_none());
+        }
+        palette.execute(Command::ToggleHelp, 10., &mut actions);
+        assert!(palette.step_back() && !palette.help && !palette.step_back());
+        palette.execute(Command::ToggleHelp, 10., &mut actions);
+        typed(&mut palette, "x");
+        assert!(!palette.help);
     }
 }

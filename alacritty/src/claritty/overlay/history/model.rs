@@ -6,46 +6,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use unicode_width::UnicodeWidthChar;
 
-use claritty_store::{CwdFilter, ExitFilter, Query};
+use claritty_store::{
+    CwdFilter, Highlighter, Key, Parsed, Query, Token, TokenKind, parse, set_filter,
+};
 
-use crate::claritty::history_cli::local_time_parts;
+use crate::claritty::history_cli::{local_time_parts, utc_offset};
 
 /// Characters of a command line that are shown at most, before eliding it to the width.
 const MAX_COMMAND_CHARS: usize = 400;
 
 /// Columns between tab stops in recorded output.
 const TAB_WIDTH: usize = 8;
-
-/// How far back to search.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum TimeWindow {
-    #[default]
-    Any,
-    Day,
-    Week,
-    Month,
-}
-
-impl TimeWindow {
-    fn duration(self) -> Option<Duration> {
-        let days = match self {
-            Self::Any => return None,
-            Self::Day => 1,
-            Self::Week => 7,
-            Self::Month => 30,
-        };
-        Some(Duration::from_secs(days * 24 * 60 * 60))
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Any => "time: any",
-            Self::Day => "last 24 h",
-            Self::Week => "last 7 days",
-            Self::Month => "last 30 days",
-        }
-    }
-}
 
 /// The filter chips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,6 +30,43 @@ pub enum Filter {
 
 impl Filter {
     pub const ALL: [Self; 5] = [Self::Directory, Self::Exit, Self::Host, Self::Branch, Self::Time];
+
+    /// Properties in the search the chip stands for.
+    fn keys(self) -> &'static [Key] {
+        match self {
+            Self::Directory => &[Key::Dir],
+            Self::Exit => &[Key::Exit],
+            Self::Host => &[Key::Host],
+            Self::Branch => &[Key::Branch],
+            Self::Time => &[Key::Since, Key::Before],
+        }
+    }
+
+    /// What the chip switches through, and how it is called, after not filtering at all.
+    fn steps(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            // Not filtering is what has to be written, see [`Search::cycle`].
+            Self::Directory => &[("dir:.", "")],
+            Self::Exit => &[("exit:fail", "exit: failed"), ("exit:ok", "exit: ok")],
+            Self::Host => &[("host:.", "")],
+            Self::Branch => &[("branch:.", "")],
+            Self::Time => &[
+                ("since:1d", "last 24 h"),
+                ("since:7d", "last 7 days"),
+                ("since:30d", "last 30 days"),
+            ],
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Directory => "dir",
+            Self::Exit => "exit",
+            Self::Host => "host",
+            Self::Branch => "branch",
+            Self::Time => "time",
+        }
+    }
 }
 
 /// Values the filters refer to.
@@ -72,131 +80,150 @@ pub struct Context {
     pub branch: Option<String>,
 }
 
-/// State of the filter chips.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Filters {
-    /// Only commands run in the current directory or below it.
-    pub here: bool,
-    pub exit: ExitFilter,
-    pub this_host: bool,
-    pub current_branch: bool,
-    pub time: TimeWindow,
-}
-
-impl Default for Filters {
-    fn default() -> Self {
-        Self {
-            here: true,
-            exit: ExitFilter::Any,
-            this_host: false,
-            current_branch: false,
-            time: TimeWindow::Any,
-        }
-    }
-}
-
-impl Filters {
-    /// Switch a filter to its next setting. Returns `false` if there is nothing to filter by.
-    pub fn cycle(&mut self, filter: Filter, context: &Context) -> bool {
-        if !Self::available(filter, context) {
-            return false;
-        }
+impl Context {
+    /// Whether there is something the chip can filter by.
+    pub fn offers(&self, filter: Filter) -> bool {
         match filter {
-            Filter::Directory => self.here = !self.here,
-            Filter::Exit => {
-                self.exit = match self.exit {
-                    ExitFilter::Any => ExitFilter::Failed,
-                    ExitFilter::Failed => ExitFilter::Succeeded,
-                    ExitFilter::Succeeded => ExitFilter::Any,
-                };
-            },
-            Filter::Host => self.this_host = !self.this_host,
-            Filter::Branch => self.current_branch = !self.current_branch,
-            Filter::Time => {
-                self.time = match self.time {
-                    TimeWindow::Any => TimeWindow::Day,
-                    TimeWindow::Day => TimeWindow::Week,
-                    TimeWindow::Week => TimeWindow::Month,
-                    TimeWindow::Month => TimeWindow::Any,
-                };
-            },
-        }
-        true
-    }
-
-    /// Whether the terminal told us what the filter needs to know.
-    pub fn available(filter: Filter, context: &Context) -> bool {
-        match filter {
-            Filter::Directory => context.directory.is_some(),
-            Filter::Host => context.host.is_some(),
-            Filter::Branch => context.branch.is_some(),
+            Filter::Directory => self.directory.is_some(),
+            Filter::Host => self.host.is_some(),
+            Filter::Branch => self.branch.is_some(),
             Filter::Exit | Filter::Time => true,
         }
     }
+}
 
-    /// Whether the filter narrows the results.
-    pub fn active(&self, filter: Filter, context: &Context) -> bool {
-        Self::available(filter, context)
-            && match filter {
-                Filter::Directory => self.here,
-                Filter::Exit => self.exit != ExitFilter::Any,
-                Filter::Host => self.this_host,
-                Filter::Branch => self.current_branch,
-                Filter::Time => self.time != TimeWindow::Any,
-            }
+/// What a chip shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Any,
+    /// One of the settings the chip switches through.
+    Step(usize),
+    /// Something else that was typed.
+    Custom,
+}
+
+/// The text of the search and what it means.
+#[derive(Debug, Clone, Default)]
+pub struct Search {
+    pub text: String,
+    pub context: Context,
+    pub parsed: Parsed,
+    /// Only the current directory, because the text says nothing about directories.
+    pub here: bool,
+    /// Finds the terms in command lines and in output.
+    pub commands: Highlighter,
+    pub output: Highlighter,
+}
+
+impl Search {
+    pub fn new(text: String, context: Context, now: SystemTime) -> Self {
+        let mut parsed = parse(&text, &parse_context(&context, now));
+        let directory = context.directory.clone().filter(|_| !parsed.uses(Key::Dir));
+        let here = directory.is_some();
+        parsed.query.cwd.include.extend(directory.map(CwdFilter::Prefix));
+        let commands = Highlighter::commands(&parsed.query.words);
+        let output = Highlighter::output(&parsed.query.output.include);
+        Self { text, context, parsed, here, commands, output }
     }
 
-    pub fn label(&self, filter: Filter, context: &Context, home: Option<&Path>) -> String {
-        let active = self.active(filter, context);
-        match filter {
-            Filter::Directory => match &context.directory {
-                Some(directory) if active => {
-                    format!("dir: {}", elide_start(&short_path(directory, home), 40))
-                },
-                _ => "dir: any".into(),
-            },
-            Filter::Exit => match self.exit {
-                ExitFilter::Any => "exit: any".into(),
-                ExitFilter::Failed => "exit: failed".into(),
-                ExitFilter::Succeeded => "exit: ok".into(),
-            },
-            Filter::Host => match &context.host {
-                Some(host) if active => format!("host: {}", elide_end(host, 24)),
-                _ => "host: any".into(),
-            },
-            Filter::Branch => match &context.branch {
-                Some(branch) if active => format!("branch: {}", elide_end(branch, 24)),
-                _ => "branch: any".into(),
-            },
-            Filter::Time => self.time.label().into(),
+    pub fn query(&self, offset: usize, limit: usize) -> Query {
+        Query { offset, limit: Some(limit), ..self.parsed.query.clone() }
+    }
+
+    fn tokens(&self, filter: Filter) -> impl Iterator<Item = &Token> {
+        filter.keys().iter().flat_map(|key| self.parsed.filters(*key))
+    }
+
+    /// Whether the chip can be switched.
+    pub fn available(&self, filter: Filter) -> bool {
+        self.context.offers(filter) || self.tokens(filter).next().is_some()
+    }
+
+    pub fn setting(&self, filter: Filter) -> Setting {
+        if filter == Filter::Directory && self.here {
+            return Setting::Step(0);
+        }
+        let mut tokens = self.tokens(filter).filter(|token| token.used);
+        let Some(token) = tokens.next() else { return Setting::Any };
+        if tokens.next().is_some() {
+            return Setting::Custom;
+        }
+        let text = match &self.text[token.span.clone()] {
+            "dir:*" => return Setting::Any,
+            "exit:failed" => "exit:fail",
+            "since:24h" => "since:1d",
+            "since:1w" => "since:7d",
+            text => text,
+        };
+        match filter.steps().iter().position(|(step, _)| *step == text) {
+            Some(step) => Setting::Step(step),
+            None => Setting::Custom,
         }
     }
 
-    pub fn query(
-        &self,
-        text: &str,
-        context: &Context,
-        now: SystemTime,
-        offset: usize,
-        limit: usize,
-    ) -> Query {
-        let active = |filter| self.active(filter, context);
-        let text = text.trim();
-        Query {
-            text: (!text.is_empty()).then(|| text.to_owned()),
-            cwd: context
-                .directory
-                .clone()
-                .filter(|_| active(Filter::Directory))
-                .map(CwdFilter::Prefix),
-            host: context.host.clone().filter(|_| active(Filter::Host)),
-            exit: self.exit,
-            branch: context.branch.clone().filter(|_| active(Filter::Branch)),
-            since: self.time.duration().and_then(|duration| now.checked_sub(duration)),
-            until: None,
-            limit: Some(limit),
-            offset,
+    /// The text with the next setting of a chip, for a cursor at `cursor` (in bytes). `None` if
+    /// there is nothing to filter by.
+    pub fn cycle(&self, filter: Filter, cursor: usize) -> Option<(String, usize)> {
+        if !self.available(filter) {
+            return None;
         }
+        let steps = filter.steps();
+        let next = match (filter, self.setting(filter)) {
+            // This directory is the default, all of them are not.
+            (Filter::Directory, Setting::Any) if self.context.directory.is_some() => None,
+            (Filter::Directory, _) => Some("dir:*"),
+            (_, Setting::Any) if self.context.offers(filter) => Some(steps[0].0),
+            (_, Setting::Any | Setting::Custom) => None,
+            (_, Setting::Step(step)) => steps.get(step + 1).map(|(text, _)| *text),
+        };
+        Some(set_filter(&self.text, cursor, filter.keys(), next))
+    }
+
+    pub fn label(&self, filter: Filter, home: Option<&Path>) -> String {
+        let name = filter.name();
+        let context = &self.context;
+        match (filter, self.setting(filter)) {
+            (_, Setting::Any) => format!("{name}: any"),
+            (Filter::Directory, Setting::Step(_)) => {
+                let directory = context.directory.as_deref().unwrap_or(Path::new("."));
+                format!("{name}: {}", elide_start(&short_path(directory, home), 40))
+            },
+            (Filter::Host, Setting::Step(_)) => {
+                format!("{name}: {}", elide_end(context.host.as_deref().unwrap_or("."), 24))
+            },
+            (Filter::Branch, Setting::Step(_)) => {
+                format!("{name}: {}", elide_end(context.branch.as_deref().unwrap_or("."), 24))
+            },
+            (_, Setting::Step(step)) => filter.steps()[step].1.into(),
+            (_, Setting::Custom) => {
+                let values: Vec<String> = self
+                    .tokens(filter)
+                    .filter(|token| token.used)
+                    .map(|token| {
+                        let not = if token.negated { "not " } else { "" };
+                        let key = match token.kind {
+                            TokenKind::Filter(key @ (Key::Since | Key::Before)) => {
+                                format!("{} ", key.name())
+                            },
+                            _ => String::new(),
+                        };
+                        format!("{not}{key}{}", &self.text[token.value.clone()])
+                    })
+                    .collect();
+                format!("{name}: {}", elide_end(&values.join(", "), 40))
+            },
+        }
+    }
+}
+
+fn parse_context(context: &Context, now: SystemTime) -> claritty_store::Context {
+    claritty_store::Context {
+        cwd: context.directory.clone(),
+        home: home::home_dir(),
+        host: context.host.clone(),
+        branch: context.branch.clone(),
+        now,
+        utc_offset,
     }
 }
 
@@ -240,32 +267,6 @@ pub fn single_line(command: &str) -> String {
         })
         .collect();
     elide_end(&line, MAX_COMMAND_CHARS)
-}
-
-/// Where the terms of a search occur in `text`, sorted and without overlaps.
-///
-/// Ignores the case of ASCII letters only.
-pub fn matches(text: &str, search: &str) -> Vec<Range<usize>> {
-    let haystack = text.to_ascii_lowercase();
-    let mut found: Vec<Range<usize>> = search
-        .split_whitespace()
-        .flat_map(|term| {
-            let term = term.to_ascii_lowercase();
-            haystack
-                .match_indices(&term)
-                .map(|(start, term)| start..start + term.len())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    found.sort_by_key(|range| (range.start, range.end));
-    found.dedup_by(|next, previous| {
-        let overlaps = next.start <= previous.end;
-        if overlaps {
-            previous.end = previous.end.max(next.end);
-        }
-        overlaps
-    });
-    found
 }
 
 /// A local date and time.
@@ -391,6 +392,8 @@ pub fn wrap_rows(text: &str, columns: usize) -> Vec<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
+    use claritty_store::Values;
+
     use super::*;
 
     fn context() -> Context {
@@ -401,69 +404,105 @@ mod tests {
         }
     }
 
-    #[test]
-    fn default_filters_answer_what_ran_here() {
-        let now = SystemTime::now();
-        let query = Filters::default().query("  cargo test ", &context(), now, 0, 100);
-        let expected = Query {
-            text: Some("cargo test".into()),
-            cwd: Some(CwdFilter::Prefix("/home/u/proj".into())),
-            limit: Some(100),
-            ..Query::default()
-        };
-        assert_eq!(query, expected);
-        assert_eq!(Filters::default().query(" ", &context(), now, 0, 100).text, None);
+    fn search(text: &str) -> Search {
+        Search::new(text.into(), context(), SystemTime::now())
+    }
+
+    /// Switch a chip with the cursor at the end.
+    fn cycle(text: &str, filter: Filter) -> String {
+        search(text).cycle(filter, text.len()).unwrap().0
+    }
+
+    fn labels(text: &str) -> [String; 5] {
+        let search = search(text);
+        Filter::ALL.map(|filter| search.label(filter, Some(Path::new("/home/u"))))
     }
 
     #[test]
-    fn every_filter_reaches_the_query() {
-        let now = UNIX_EPOCH + Duration::from_secs(100 * 86_400);
-        let context = context();
-        let mut filters = Filters::default();
-        for filter in Filter::ALL {
-            assert!(filters.cycle(filter, &context));
+    fn default_search_answers_what_ran_here() {
+        let search = search("cargo");
+        assert!(search.here);
+        let query = search.query(50, 100);
+        assert_eq!(query.cwd, Values::only(CwdFilter::Prefix("/home/u/proj".into())));
+        assert_eq!((query.words.len(), query.offset, query.limit), (1, 50, Some(100)));
+        assert_eq!(
+            labels(""),
+            ["dir: ~/proj", "exit: any", "host: any", "branch: any", "time: any"]
+        );
+    }
+
+    #[test]
+    fn typed_directories_replace_the_default() {
+        for text in ["dir:src", "dir:*", "-dir:tmp/", "dir:/x"] {
+            assert!(!search(text).here, "{text}");
         }
-        let expected = Query {
-            text: None,
-            cwd: None,
-            host: Some("laptop".into()),
-            exit: ExitFilter::Failed,
-            branch: Some("main".into()),
-            since: Some(now - Duration::from_secs(86_400)),
-            until: None,
-            limit: Some(50),
-            offset: 200,
-        };
-        assert_eq!(filters.query("", &context, now, 200, 50), expected);
-        assert_eq!(filters.label(Filter::Directory, &context, None), "dir: any");
-        assert_eq!(filters.label(Filter::Branch, &context, None), "branch: main");
-        assert_eq!(filters.label(Filter::Time, &context, None), "last 24 h");
+        assert!(search("dir:*").query(0, 1).cwd.is_empty());
+        assert_eq!(search("dir:/x").query(0, 1).cwd.include.len(), 1);
+        // Not while there is nothing to filter by yet, or in something else.
+        for text in ["dir:", "\"dir:x\"", "directory:x", "since:1d"] {
+            assert!(search(text).here, "{text}");
+        }
     }
 
     #[test]
-    fn filters_cycle_back() {
-        let context = context();
-        for (filter, settings) in
-            [(Filter::Directory, 2), (Filter::Exit, 3), (Filter::Host, 2), (Filter::Time, 4)]
-        {
-            let mut filters = Filters::default();
-            for step in 1..=settings {
-                assert!(filters.cycle(filter, &context));
-                assert_eq!(filters == Filters::default(), step == settings);
+    fn chips_write_tokens() {
+        let rounds: [(Filter, &[&str]); 5] = [
+            (Filter::Directory, &["ls dir:*", "ls"]),
+            (Filter::Exit, &["ls exit:fail", "ls exit:ok", "ls"]),
+            (Filter::Host, &["ls host:.", "ls"]),
+            (Filter::Branch, &["ls branch:.", "ls"]),
+            (Filter::Time, &["ls since:1d", "ls since:7d", "ls since:30d", "ls"]),
+        ];
+        for (filter, round) in rounds {
+            let mut text = "ls".to_owned();
+            for expected in round {
+                text = cycle(&text, filter);
+                assert_eq!(text, *expected);
+                assert!(search(&text).parsed.diagnostics.is_empty());
             }
         }
+
+        // Something typed is taken away, for a directory first to look everywhere.
+        assert_eq!(cycle("exit:101 ls -exit:3", Filter::Exit), "ls");
+        assert_eq!(cycle("since:yesterday ls before:2h", Filter::Time), "ls");
+        assert_eq!(cycle("ls dir:foo*/", Filter::Directory), "ls dir:*");
+        assert_eq!(cycle("dir:. ls", Filter::Directory), "dir:* ls");
+        assert_eq!(cycle("exit:x ls", Filter::Exit), "exit:fail ls");
+        // The cursor stays where it was.
+        assert_eq!(search("ab cd").cycle(Filter::Exit, 2).unwrap().1, 2);
+    }
+
+    #[test]
+    fn chips_show_what_was_typed() {
+        assert_eq!(
+            labels("dir:foo*/ exit:failed host:. branch:. since:1w"),
+            ["dir: foo*/", "exit: failed", "host: laptop", "branch: main", "last 7 days"]
+        );
+        assert_eq!(
+            labels("dir:* exit:1,2 host:a-* -host:a-1 branch:x -since:2d before:1h"),
+            [
+                "dir: any",
+                "exit: 1,2",
+                "host: a-*, not a-1",
+                "branch: x",
+                "time: not since 2d, before 1h"
+            ]
+        );
+        assert_eq!(labels("exit:q")[1], "exit: any");
+        assert_eq!(search("exit:1").setting(Filter::Exit), Setting::Custom);
+        assert_eq!(search("exit:ok").setting(Filter::Exit), Setting::Step(1));
     }
 
     #[test]
     fn unknown_context_is_not_filtered_by() {
-        let nothing = Context::default();
-        let mut filters = Filters::default();
-        assert!(!filters.cycle(Filter::Directory, &nothing));
-        assert!(!filters.cycle(Filter::Branch, &nothing));
-        filters.this_host = true;
-        let query = filters.query("", &nothing, SystemTime::now(), 0, 10);
-        assert_eq!(query, Query { limit: Some(10), ..Query::default() });
-        assert_eq!(filters.label(Filter::Directory, &nothing, None), "dir: any");
+        let search = |text: &str| Search::new(text.into(), Context::default(), SystemTime::now());
+        assert!(!search("").here && search("").query(0, 1).cwd.is_empty());
+        assert_eq!(search("").cycle(Filter::Directory, 0), None);
+        assert_eq!(search("").cycle(Filter::Branch, 0), None);
+        assert_eq!(search("").label(Filter::Directory, None), "dir: any");
+        // What was typed can be taken away.
+        assert_eq!(search("branch:x").cycle(Filter::Branch, 0).unwrap().0, "");
+        assert_eq!(search("dir:/x").cycle(Filter::Directory, 0).unwrap().0, "dir:*");
     }
 
     #[test]
@@ -520,16 +559,6 @@ mod tests {
         assert_eq!(short_path(Path::new("/home/u"), home), "~");
         assert_eq!(short_path(Path::new("/home/u/a"), home), "~/a");
         assert_eq!(short_path(Path::new("/home/user"), home), "/home/user");
-    }
-
-    #[test]
-    fn matched_terms() {
-        assert_eq!(matches("cargo test --test x", "TEST"), [6..10, 13..17]);
-        assert_eq!(matches("cargo test", "test cargo"), [0..5, 6..10]);
-        // Overlapping and touching ranges are merged.
-        assert_eq!(matches("abcdef", "abc cde f"), vec![Range { start: 0, end: 6 }]);
-        assert!(matches("ls", "").is_empty());
-        assert_eq!(matches("äls", "ls"), vec![Range { start: 2, end: 4 }]);
     }
 
     #[test]
