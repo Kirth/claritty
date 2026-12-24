@@ -4,7 +4,7 @@
 //! home directory and an environment of its own. Everything that is sent is real.
 
 use alacritty_terminal::term::scopes::Integration;
-use claritty_core::ScopeId;
+use claritty_core::{RowKind, ScopeId};
 
 use super::scopes::{enter, for_all_shells, launched, output, run, start};
 use super::*;
@@ -146,6 +146,117 @@ fn integration_on_other_hosts() {
             assert_eq!(connections(&home), hosts, "{what}");
         }
     });
+}
+
+/// The bash in `PATH` and that of the system, which is often another version. They differ in what they
+/// make of control characters.
+fn bashes() -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for path in find_shell("bash").map(PathBuf::from).into_iter().chain(["/bin/bash".into()]) {
+        let Ok(path) = path.canonicalize() else { continue };
+        let is_recent = std::process::Command::new(&path)
+            .args(["-c", "(( BASH_VERSINFO[0] >= 5 ))"])
+            .status()
+            .is_ok_and(|status| status.success());
+        if is_recent && !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Go through what does and does not change the context, and check that only the former gives a row.
+/// There are `expected` of them already.
+fn check_context_rows(session: &mut Session, expected: &mut usize, what: &str) {
+    let check = |session: &Session, expected: usize, after: &str| {
+        let term = &session.term;
+        let marks = term.row_marks(term.topmost_line(), term.bottommost_line());
+        let rows = marks.filter(|(_, mark)| mark.kind == RowKind::Context).count();
+        assert_eq!(rows, expected, "{what}: {after}\n{}", session.dump());
+    };
+    // Every prompt comes with a report of the environment.
+    let prompts = |session: &Session| session.dump().matches("133;P;k=e;env=").count();
+    let send = |session: &mut Session, input: &str| {
+        let before = prompts(session);
+        session.send(input);
+        session.settle(what, |session| {
+            prompts(session) > before && session.term.prompt_input_is_empty() == Some(true)
+        });
+    };
+
+    check(session, *expected, "first prompt");
+    for (command, more) in [("ls", 0), ("cd run", 1), ("ls", 0), ("cd ..", 1)] {
+        run(session, command);
+        *expected += more;
+        check(session, *expected, command);
+        for _ in 0..4 {
+            send(session, "\r");
+            check(session, *expected, "empty line");
+        }
+        session.send("cd h");
+        session.settle(what, |session| session.term.prompt_input_is_empty() == Some(false));
+        // Fish stays at the same prompt.
+        session.send("\x03");
+        session.settle(what, |session| session.term.prompt_input_is_empty() == Some(true));
+        check(session, *expected, "Ctrl+C");
+        send(session, "\r");
+        check(session, *expected, "empty line after Ctrl+C");
+        run(session, "no-such-command-here");
+        check(session, *expected, "failure");
+        send(session, "\r");
+        check(session, *expected, "empty line after a failure");
+    }
+}
+
+#[test]
+fn context_rows_for_changes_only() {
+    let start = |shell: &str, home: &Home, prompt| {
+        start(shell, home, &[ON, (ENV_CONTEXT_ROWS, "1"), (ENV_PROMPT, prompt)])
+    };
+    let local = |shell: &str, prompt| {
+        let home = home();
+        let Some(mut session) = start(shell, &home, prompt) else { return };
+        check_context_rows(&mut session, &mut 1, &format!("{shell}, {prompt}"));
+    };
+    let remote = |host: &str, path: Option<&Path>, prompt| {
+        let home = home();
+        fs::create_dir(home.path().join("remote/run")).unwrap();
+        if let Some(path) = path {
+            symlink(path, home.path().join("bin/bash")).unwrap();
+        }
+        let Some(mut session) = start("zsh", &home, prompt) else { return };
+        let mut expected = 1;
+        for hop in 1..=2 {
+            enter(&mut session, &format!("ssh {host}{hop}"));
+            expected += 1;
+            let what = format!("{host} {path:?}, {prompt}, hop {hop}");
+            check_context_rows(&mut session, &mut expected, &what);
+        }
+    };
+
+    let bashes = bashes();
+    std::thread::scope(|scope| {
+        let (local, remote) = (&local, &remote);
+        for prompt in ["managed", "user"] {
+            for path in &bashes {
+                scope.spawn(move || local(path.to_str().unwrap(), prompt));
+                scope.spawn(move || remote("bash", Some(path), prompt));
+            }
+            scope.spawn(move || local("zsh", prompt));
+            scope.spawn(move || local("fish", prompt));
+            scope.spawn(move || remote("zsh", None, prompt));
+        }
+    });
+}
+
+/// Bash marks quoted characters with \1 itself, and some versions trip over one in a comparison. This
+/// does not depend on which one is installed.
+#[test]
+fn bash_script_has_no_internal_characters() {
+    let script = include_str!("../../../../../extra/shell-integration/claritty.bash");
+    for text in [r"$'\1'", r"$'\01'", r"$'\001'", r"$'\x01'", r"$'\177'", r"$'\x7f'"] {
+        assert!(!script.contains(text), "{text}");
+    }
 }
 
 #[test]

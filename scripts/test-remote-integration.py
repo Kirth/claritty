@@ -130,6 +130,12 @@ def cases(terminal, state):
         check(f'{what}{target}: login shell, nothing left', re.search(rf'R=-{shell}=0 T= *0\b', text), text)
         text = terminal.run("printf 'E=%s=\\n' \"$(env | grep -c CLARITTY_SI_)\"")
         check(f'{what}{target}: clean environment', 'E=0=' in text, text)
+        rows = []
+        for command in ('ls', 'cd /', 'ls', 'no-such-command', '', '', 'cd h\x03'):
+            start = len(terminal.buffer)
+            terminal.run(command)
+            rows.append(terminal.buffer.count(b'\x1b]133;P;k=c\x07', start))
+        check(f'{what}{target}: context rows for changes only', rows == [0, 1, 0, 0, 0, 0, 0], str(rows))
 
     def leave(status, what):
         terminal.run(f'exit {status}')

@@ -306,7 +306,9 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
         [[ $value == base ]] || pairs+=(conda "${value##*/}")
         pairs+=(home "${HOME-}")
 
-        local IFS=$'\1'
+        # Not \1: bash uses that itself to quote characters, and from 5.0 to 5.2 `[[ $a == "$b" ]]` is
+        # false for equal strings with one, so that everything would look changed at every prompt.
+        local IFS=$'\37'
         facts="${pairs[*]}"
         if [[ $facts != "$_claritty_facts" ]]; then
             _claritty_facts=$facts
@@ -327,7 +329,7 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
 
         _claritty_row=0
         if [[ ${CLARITTY_CONTEXT_ROWS-} == 1 && ${TERM-} != tmux* && ${TERM-} != screen* ]]; then
-            facts=$HOSTNAME$'\1'$PWD$'\1'$facts
+            facts=$HOSTNAME$'\37'$PWD$'\37'$facts
             [[ $facts == "$_claritty_context" ]] || _claritty_row=1
             _claritty_context=$facts
         fi
