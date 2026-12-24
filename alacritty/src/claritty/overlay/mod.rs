@@ -172,7 +172,7 @@
 //! # Look
 //!
 //! The egui style is derived from the terminal colors, see [`Theme`], which every layer also
-//! gets through [`FrameInfo::theme`]. Its monospace font follows the terminal's current font size.
+//! gets through [`FrameInfo::theme`]. What is active is in [`Theme::accent`]. Its monospace font follows the terminal's current font size.
 //! `TextStyle::Monospace` uses the configured terminal font
 //! when fontconfig can find it as a TrueType/OpenType file, egui's bundled monospace font
 //! otherwise.
@@ -225,7 +225,7 @@ pub use frame::FrameInfo;
 pub use history::HistoryLayer;
 pub use input::handle_window_event;
 pub use links::Links;
-pub use theme::Theme;
+pub use theme::{OverlayConfig, Theme};
 
 use damage::{PxRect, ShapeDamage};
 use gl_state::SavedGlState;

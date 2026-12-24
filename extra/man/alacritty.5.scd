@@ -748,6 +748,21 @@ the configuration file is reloaded or they are changed with
 
 	Default: _524288_
 
+# OVERLAY
+
+This section documents the *[overlay]* table of the configuration file.
+
+It is about everything Claritty draws on top of the terminal: decorations of
+command blocks, menus of links and the history palette. Their other colors are
+those of the terminal.
+
+*accent* = _"<string>"_ | _"None"_
+
+	Color of what is selected, active or running, and of the borders of menus.
+	With _"None"_ it is teal (_"#56c7c2"_), darker on a bright background.
+
+	Default: _"None"_
+
 # BLOCKS
 
 This section documents the *[blocks]* table of the configuration file.

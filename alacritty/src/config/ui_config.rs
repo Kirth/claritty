@@ -18,7 +18,7 @@ use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::tty::{Options as PtyOptions, Shell};
 
-use crate::claritty::overlay::{BlocksConfig, Links};
+use crate::claritty::overlay::{BlocksConfig, Links, OverlayConfig};
 use crate::claritty::recorder::HistoryConfig;
 use crate::claritty::shell_integration::ShellIntegration;
 use crate::config::LOG_TARGET_CONFIG;
@@ -94,6 +94,9 @@ pub struct UiConfig {
 
     /// Claritty command history.
     pub history: HistoryConfig,
+
+    /// Look of everything Claritty draws on top of the terminal.
+    pub overlay: OverlayConfig,
 
     /// Claritty command block decorations.
     pub blocks: BlocksConfig,

@@ -244,7 +244,7 @@ impl Palette {
                 screen_painter.rect_stroke(
                     panel,
                     corner,
-                    Stroke::new(1., theme.blue()),
+                    Stroke::new(1., theme.accent),
                     StrokeKind::Inside,
                 );
             });
@@ -404,7 +404,7 @@ impl Palette {
         // A magnifier; the terminal font may not have one.
         let radius = metrics.line * 0.24;
         let lens = pos2(rect.left() + metrics.pad + radius, center - radius * 0.3);
-        let stroke = Stroke::new(1.6, theme.blue());
+        let stroke = Stroke::new(1.6, theme.accent);
         painter.circle_stroke(lens, radius, stroke);
         let direction = Vec2::splat(std::f32::consts::FRAC_1_SQRT_2);
         painter.line_segment([lens + direction * radius, lens + direction * radius * 2.1], stroke);
@@ -472,7 +472,7 @@ impl Palette {
         let color = match (filter, self.filters.exit) {
             (Filter::Exit, ExitFilter::Failed) => theme.ansi[9],
             (Filter::Exit, _) => theme.green(),
-            _ => theme.ansi[12],
+            _ => theme.accent,
         };
         (color, color, color.gamma_multiply(0.14))
     }
@@ -569,7 +569,7 @@ impl Palette {
                 let fill = if confirm == Some(row.id) {
                     Some(theme.red().gamma_multiply(0.3))
                 } else if index == selected {
-                    Some(theme.blue().gamma_multiply(0.24))
+                    Some(theme.accent.gamma_multiply(0.24))
                 } else if response.hovered() {
                     Some(theme.shade(0.11))
                 } else {

@@ -160,13 +160,13 @@ impl OverlayLayer for DemoLayer {
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click());
-                    let fill = if response.hovered() { theme.blue() } else { theme.shade(0.2) };
+                    let fill = if response.hovered() { theme.accent } else { theme.shade(0.2) };
                     let text = if response.hovered() { theme.background } else { theme.foreground };
                     ui.painter().rect(
                         rect,
                         CornerRadius::same(4),
                         fill,
-                        Stroke::new(1., theme.blue()),
+                        Stroke::new(1., theme.accent),
                         egui::StrokeKind::Inside,
                     );
                     ui.painter().text(

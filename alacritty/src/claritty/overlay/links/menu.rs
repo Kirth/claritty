@@ -215,7 +215,7 @@ pub fn show(
     selected: &mut usize,
 ) -> Option<Item> {
     let theme = &frame.theme;
-    let accent = theme.blue();
+    let accent = theme.accent;
     let cell = frame.cell_size();
     let font = theme.monospace.clone();
     let mut small = font.clone();
@@ -332,7 +332,7 @@ pub fn paint_frame(painter: &Painter, rect: Rect, theme: &Theme) {
     let shadow =
         Shadow { offset: [0, 5], blur: 14, spread: 0, color: Color32::from_black_alpha(110) };
     painter.add(shadow.as_shape(rect, radius));
-    let border = Stroke::new(1., theme.blue());
+    let border = Stroke::new(1., theme.accent);
     painter.rect(rect, radius, theme.shade(0.06), border, StrokeKind::Inside);
 }
 

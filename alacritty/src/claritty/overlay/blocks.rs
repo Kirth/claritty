@@ -117,7 +117,7 @@ impl Status {
 
     fn color(self, theme: &Theme) -> Color32 {
         match self {
-            Self::Running { .. } => theme.blue(),
+            Self::Running { .. } => theme.accent,
             Self::Finished { exit_code: Some(0), .. } => theme.green(),
             Self::Finished { exit_code: Some(_), .. } => theme.red(),
             Self::Finished { exit_code: None, .. } => theme.shade(0.3),
@@ -851,11 +851,11 @@ impl Look {
             dim: theme.dim(),
             good: readable(2),
             bad: readable(1),
-            running: readable(4),
+            running: theme.accent,
             raised: theme.shade(0.07),
             border: theme.shade(0.2),
             bad_border: theme.red(),
-            running_border: theme.blue(),
+            running_border: theme.accent,
             tint: theme.red().gamma_multiply(0.07),
         }
     }
@@ -888,11 +888,11 @@ impl Chip {
     }
 }
 
-/// Painter below all other egui areas, whose shapes do not take pointer input.
 fn buttons_id() -> Id {
     Id::unique("claritty-blocks-buttons")
 }
 
+/// Painter below all other egui areas, whose shapes do not take pointer input.
 fn background_painter(ctx: &egui::Context) -> Painter {
     ctx.layer_painter(LayerId::new(Order::Background, Id::unique("claritty-blocks")))
 }

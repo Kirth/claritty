@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
 use log::info;
+use serde::Serialize;
 use skrifa::MetadataProvider;
+
+use alacritty_config_derive::ConfigDeserialize;
 
 use crate::config::UiConfig;
 use crate::config::font::Font;
@@ -16,6 +19,19 @@ const TERMINAL_FONT: &str = "claritty-terminal";
 /// Largest font file to load, it is read in one go when the overlay first opens.
 #[cfg(not(any(target_os = "macos", windows)))]
 const MAX_FONT_SIZE: u64 = 64 * 1024 * 1024;
+
+/// Accent color, unless the background is too similar to it.
+const DEFAULT_ACCENT: Color32 = Color32::from_rgb(0x56, 0xc7, 0xc2);
+
+/// Lowest contrast ratio of the default accent color to the background, what WCAG asks for text.
+const MIN_ACCENT_CONTRAST: f32 = 4.5;
+
+/// `[overlay]` config section.
+#[derive(ConfigDeserialize, Serialize, Copy, Clone, Default, Debug, PartialEq, Eq)]
+pub struct OverlayConfig {
+    /// Color of what is selected, active or running.
+    pub accent: Option<Rgb>,
+}
 
 /// Terminal colors and font sizes for layers to draw with.
 ///
@@ -31,6 +47,8 @@ pub struct Theme {
     /// The 16 ANSI colors: `0..8` normal (black, red, green, yellow, blue, magenta, cyan,
     /// white), `8..16` their bright variants.
     pub ansi: [Color32; 16],
+    /// Color of what is selected, active or running, and of the borders of menus.
+    pub accent: Color32,
     /// Font matching the terminal font and size, in points.
     pub monospace: FontId,
     /// Whether the cursor in text fields blinks, like the one of the terminal.
@@ -71,10 +89,14 @@ impl Theme {
         // The terminal font size is in points at 96 DPI; egui points are logical pixels.
         let size = config.font.size().as_px();
 
+        let background = color(colors.primary.background);
+        let accent = config.overlay.accent.map(color);
+
         Self {
             foreground: color(colors.primary.foreground),
-            background: color(colors.primary.background),
+            background,
             ansi,
+            accent: accent.unwrap_or_else(|| default_accent(background)),
             monospace: FontId::new(size, FontFamily::Monospace),
             cursor_blinks: config.cursor.style().blinking,
         }
@@ -90,10 +112,6 @@ impl Theme {
 
     pub fn yellow(&self) -> Color32 {
         self.ansi[3]
-    }
-
-    pub fn blue(&self) -> Color32 {
-        self.ansi[4]
     }
 
     /// Muted text color, for secondary information.
@@ -117,7 +135,7 @@ impl Theme {
         let mut visuals = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
 
         let fg = self.foreground;
-        let accent = self.blue();
+        let accent = self.accent;
 
         visuals.override_text_color = Some(fg);
         visuals.hyperlink_color = accent;
@@ -266,6 +284,28 @@ fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
     )
 }
 
+/// The default accent color, made darker or brighter until it is readable on the background.
+fn default_accent(background: Color32) -> Color32 {
+    let towards = [Color32::BLACK, Color32::WHITE]
+        .into_iter()
+        .max_by(|a, b| contrast(*a, background).total_cmp(&contrast(*b, background)))
+        .unwrap_or(Color32::WHITE);
+    (0..=20)
+        .map(|step| mix(DEFAULT_ACCENT, towards, step as f32 / 20.))
+        .find(|color| contrast(*color, background) >= MIN_ACCENT_CONTRAST)
+        .unwrap_or(towards)
+}
+
+/// Contrast ratio as defined by WCAG, from 1 to 21.
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let luminance = |color: Color32| {
+        let [r, g, b, _] = egui::Rgba::from(color).to_array();
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 /// Relative luminance approximation, good enough to tell dark from light.
 fn luminance(color: Color32) -> f32 {
     0.2126 * f32::from(color.r()) + 0.7152 * f32::from(color.g()) + 0.0722 * f32::from(color.b())
@@ -294,6 +334,30 @@ mod tests {
         assert_eq!(theme.ansi[15], color(config.colors.bright.white));
         assert!(theme.is_dark());
         assert_eq!(theme.monospace.size, config.font.size().as_px());
+    }
+
+    #[test]
+    fn accent_is_readable() {
+        assert_eq!(Theme::default().accent, DEFAULT_ACCENT);
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.).abs() < 0.01);
+
+        let backgrounds = [(255, 255, 255), (0xfd, 0xf6, 0xe3), (128, 128, 128), (86, 199, 194)];
+        for (r, g, b) in backgrounds {
+            let background = Color32::from_rgb(r, g, b);
+            let accent = default_accent(background);
+            assert!(contrast(accent, background) >= MIN_ACCENT_CONTRAST, "{accent:?}");
+        }
+        // Still teal.
+        let accent = default_accent(Color32::WHITE);
+        assert!(accent.g() > 2 * accent.r() && accent.b() > 2 * accent.r(), "{accent:?}");
+    }
+
+    #[test]
+    fn configured_accent_is_kept() {
+        let config: UiConfig = toml::from_str("overlay.accent = '#fefefe'").unwrap();
+        let theme = Theme::from_config(&config);
+        assert_eq!(theme.accent, Color32::from_rgb(0xfe, 0xfe, 0xfe));
+        assert_eq!(toml::from_str::<UiConfig>("").unwrap().overlay, OverlayConfig::default());
     }
 
     /// Lay out text with a font, which makes egui parse it.
