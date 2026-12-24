@@ -137,6 +137,9 @@ pub struct Block {
     /// Innermost scope at the time the prompt was drawn.
     pub scope: ScopeId,
 
+    /// Scopes around that one: none for commands in the first shell.
+    pub depth: usize,
+
     /// The last scope the command opened, if it did.
     pub launched: Option<ScopeId>,
 
@@ -192,7 +195,7 @@ pub enum ScopeChange {
 impl Block {
     fn new(
         id: BlockId,
-        scope: ScopeId,
+        (scope, depth): (ScopeId, usize),
         cwd: Option<PathBuf>,
         host: Option<String>,
         environment: Arc<ShellEnvironment>,
@@ -201,6 +204,7 @@ impl Block {
             id,
             state: BlockState::Prompt,
             scope,
+            depth,
             launched: None,
             command: None,
             alias: None,
@@ -292,6 +296,15 @@ pub struct VisibleBlock {
     pub output: Option<Line>,
 }
 
+/// How deep in scopes the block of a line is, see [`Term::row_depths`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RowDepth {
+    pub depth: usize,
+
+    /// Whether it is in the innermost scope that is open, and that is not the first shell.
+    pub is_current: bool,
+}
+
 /// Where a block sits in the grid.
 struct Extent {
     start: Point,
@@ -376,6 +389,9 @@ pub struct Blocks {
     blocks: VecDeque<Block>,
     next_id: u64,
     active: Option<Active>,
+
+    /// Whether any of the blocks may be in a scope.
+    is_nested: bool,
     scopes: Scopes,
     last_finished: Option<BlockId>,
     working_directory: Option<WorkingDirectory>,
@@ -412,6 +428,7 @@ impl Blocks {
             blocks: VecDeque::new(),
             next_id: 0,
             active: None,
+            is_nested: false,
             scopes: Scopes::new(),
             last_finished: None,
             working_directory: None,
@@ -495,9 +512,11 @@ impl Blocks {
         let id = BlockId(self.next_id);
         self.next_id += 1;
 
+        let depth = self.scopes.depth() - 1;
+        self.is_nested |= depth > 0;
         let block = Block::new(
             id,
-            self.scopes.top().scope.id,
+            (self.scopes.top().scope.id, depth),
             self.cwd(),
             self.host.clone(),
             self.environment.clone(),
@@ -531,6 +550,7 @@ impl Blocks {
                 || scopes.is_header(block.id)
         });
         self.text_bytes = self.blocks.iter().map(Block::text_bytes).sum();
+        self.is_nested = self.blocks.iter().any(|block| block.depth > 0);
         self.prune_threshold =
             max(self.blocks.len() * 2, MIN_PRUNE_THRESHOLD).max(rows / ROWS_PER_BLOCK);
     }
@@ -717,6 +737,46 @@ impl<T> Term<T> {
 
         visible.retain(|block| self.blocks.get(block.id).is_some());
         visible
+    }
+
+    /// How deep in scopes the lines `start..=end` of the primary grid are, top to bottom.
+    ///
+    /// Lines have the depth of the block they belong to, which never changes, and those behind the
+    /// end of a block that of the block. The command that opened a scope is not in it.
+    ///
+    /// `None` if no block is in a scope, which costs nothing to find out. Otherwise the cost is
+    /// proportional to the number of lines, plus the bounded cost of finding the block at the top.
+    pub fn row_depths(
+        &self,
+        start: Line,
+        end: Line,
+    ) -> Option<impl Iterator<Item = RowDepth> + '_> {
+        if !self.blocks.is_nested {
+            return None;
+        }
+
+        let grid = self.primary_grid();
+        let current = self.current_scope();
+        let depth_of = move |mark: RowMark| {
+            let block = self.blocks.get(mark.block)?;
+            // The header runs for as long as the scope is open, so blocks behind it are in the
+            // scope, or in others that were opened from it. Or in one the same command opened
+            // before.
+            let is_current = current.header.is_some_and(|header| block.id > header)
+                && (block.scope == current.id || block.depth >= self.blocks.scopes.depth());
+            Some(RowDepth { depth: block.depth, is_current })
+        };
+
+        let start = max(start, grid.topmost_line());
+        let end = min(end, grid.bottommost_line());
+        let above = grid.owner_at(start).and_then(|(_, mark)| depth_of(mark));
+        let mut depth = above.unwrap_or_default();
+        Some((start.0..=end.0).map(move |line| {
+            // The block of a prompt behind the output of another one gets the line.
+            let mark = grid.marks(Line(line)).iter().next_back();
+            depth = mark.and_then(depth_of).unwrap_or(depth);
+            depth
+        }))
     }
 
     /// Lines of a block in the primary grid, `None` if it has none left.
@@ -4263,6 +4323,60 @@ mod tests {
         let ls = h.term.block_at(Line(2)).unwrap();
         assert_eq!(h.term.block(ls).unwrap().command.as_deref(), Some("ls"));
         assert_eq!(h.term.block(ls).unwrap().scope, ScopeId(1));
+    }
+
+    #[test]
+    fn depths_of_rows() {
+        let mut h = Harness::new(40, 12);
+        let depths = |h: &Harness, start: i32, end: i32| -> Vec<(usize, bool)> {
+            let depths = h.term.row_depths(Line(start), Line(end));
+            depths.into_iter().flatten().map(|row| (row.depth, row.is_current)).collect()
+        };
+        let numbers = |rows: &[(usize, bool)]| rows.iter().map(|row| row.0).collect::<Vec<_>>();
+
+        h.run_in("r", "ls", 0);
+        h.start("r", "ssh jump");
+        h.feed(&scope("enter=id=a&parent=r&kind=ssh&host=jump"));
+        h.feed("Welcome\r\n");
+        assert!(h.term.row_depths(Line(0), Line(11)).is_none());
+
+        // The header stays where it is, and the context row goes with the prompt below.
+        h.feed(&scope("here=id=A&shell=zsh"));
+        h.context_prompt();
+        h.feed("ls\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07");
+        assert_eq!(h.context_rows(), [4]);
+        let rows = depths(&h, 0, 11);
+        assert_eq!(numbers(&rows), [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]);
+        assert!(rows.iter().all(|(depth, is_current)| *is_current == (*depth == 1)));
+
+        // Two rows deeper, and out again.
+        h.start("A", "bash");
+        h.feed(&scope("enter=id=b&parent=A&kind=shell"));
+        h.start("B", "exit");
+        let rows = depths(&h, 7, 9);
+        assert_eq!(rows, [(1, false), (2, true), (2, true)]);
+        h.feed(&scope("exit=id=b&status=0&reason=exit"));
+        h.feed("\x1b]133;D;0\x07");
+        h.start("A", "exit");
+        let rows = depths(&h, 0, 10);
+        assert_eq!(numbers(&rows), [0, 0, 0, 0, 1, 1, 1, 1, 2, 1, 1]);
+        // What is in scopes within belongs to it.
+        assert!(rows[4..].iter().all(|(_, is_current)| *is_current));
+        h.feed(&scope("exit=id=a&status=0&reason=exit"));
+        h.feed("\x1b]133;D;0\x07");
+        h.run_in("r", "ls", 0);
+        let rows = depths(&h, -1, 11);
+        assert!(rows.iter().all(|(_, is_current)| !is_current));
+
+        // In the history, and in the block cut off at the top of the range.
+        h.run_in("r", "seq 20", 0);
+        h.feed(&"x\r\n".repeat(20));
+        let top = h.term.topmost_line().0;
+        assert_eq!(numbers(&depths(&h, top, top + 10)), [0, 0, 0, 0, 1, 1, 1, 1, 2, 1, 0]);
+        assert_eq!(numbers(&depths(&h, top + 5, top + 6)), [1, 1]);
+        // The alternate screen has none of its own.
+        h.feed("\x1b[?1049h");
+        assert_eq!(numbers(&depths(&h, top + 5, top + 6)), [1, 1]);
     }
 
     #[test]
