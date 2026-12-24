@@ -12,7 +12,7 @@ use egui::{
     pos2, vec2,
 };
 
-use claritty_store::{CommandSummary, Highlighter, Token, TokenState};
+use claritty_store::{CommandFlag, CommandSummary, Highlighter, Token, TokenState};
 
 use crate::claritty::history_cli::format_duration;
 use crate::claritty::overlay::history::model::{self, Filter, Search, Setting};
@@ -814,6 +814,13 @@ impl Palette {
             let kilobytes = row.output_truncated_bytes.div_ceil(1024);
             header.push(format!("{} KB left out", model::group_digits(kilobytes)));
         }
+        let flags = CommandFlag::of(&row.flags).map(|flag| match flag {
+            CommandFlag::Production => "in production",
+            CommandFlag::Confirmed => "confirmed",
+            CommandFlag::Unguarded => "not asked about",
+            CommandFlag::Uncertain => "scope uncertain",
+        });
+        header.extend(flags.map(Into::into));
         if !row.scopes.is_empty() {
             header.push(model::scopes_text(&row.scopes));
         }
@@ -1013,6 +1020,15 @@ fn row_ui(
     };
     column(place, 24., false);
 
+    let mut command_left = command_left;
+    if row.flags.is_production {
+        let color = theme.readable_ansi(1);
+        let text = if row.flags.is_unguarded { "prod!" } else { "prod" };
+        let galley = ui.painter().layout_no_wrap(text.into(), metrics.small.clone(), color);
+        let size = galley.size();
+        ui.painter().galley(pos2(command_left, center - size.y / 2.), galley, color);
+        command_left += size.x + metrics.char;
+    }
     let galley = command_galley(ui, metrics, theme, row, search, right - command_left);
     let pos = pos2(command_left, center - galley.size().y / 2.);
     ui.painter().galley(pos, galley, theme.foreground);

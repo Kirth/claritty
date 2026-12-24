@@ -48,7 +48,9 @@ impl OverlayLayer for GuidesLayer {
         let painter = background_painter(ctx);
         for guide in &self.guides {
             let strength = if guide.is_current { CURRENT_STRENGTH } else { STRENGTH };
-            let color = frame.theme.accent.gamma_multiply(strength);
+            let theme = &frame.theme;
+            let color = if guide.is_production { theme.red() } else { theme.accent };
+            let color = color.gamma_multiply(strength);
             painter.rect_filled(guide_rect(frame, guide), 0., color);
         }
     }

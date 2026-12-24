@@ -166,6 +166,10 @@ pub fn show(
             let painter = ui.painter().with_clip_rect(area);
 
             painter.rect_filled(area, 0., frame.theme.shade(0.07));
+            let is_production = model.production.is_some();
+            if is_production {
+                painter.rect_filled(area, 0., frame.theme.red().gamma_multiply(0.22));
+            }
 
             let bar = model.fit(|bar| look.bar_width(&painter, bar) <= area.width());
             // Negative if even the narrowest one is too wide.
@@ -193,7 +197,8 @@ pub fn show(
             }
 
             let y = if is_top { area.max.y - 0.5 } else { area.min.y + 0.5 };
-            painter.hline(area.x_range(), y, border);
+            let edge = if is_production { Stroke::new(1., frame.theme.red()) } else { border };
+            painter.hline(area.x_range(), y, edge);
         });
     used
 }

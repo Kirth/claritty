@@ -223,6 +223,7 @@ mod history;
 mod input;
 mod links;
 mod map;
+mod production;
 mod status_bar;
 mod theme;
 
@@ -243,6 +244,7 @@ use guides::GuidesLayer;
 use input::DeferredPress;
 use links::LinksLayer;
 use map::MapLayer;
+use production::ProductionLayer;
 
 /// Repaint delays above this are treated as "no repaint needed".
 const MAX_REPAINT_DELAY: Duration = Duration::from_secs(60 * 60);
@@ -262,6 +264,7 @@ fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
         Box::new(GuidesLayer::default()),
         Box::new(BlocksLayer::new(config)),
         Box::new(ContextLayer::new(config)),
+        Box::new(ProductionLayer::default()),
         Box::new(LinksLayer::new(config)),
         Box::new(StatusBarLayer::new(config)),
         Box::new(HistoryLayer::new(config)),
@@ -1193,6 +1196,13 @@ pub fn process_pending<T: EventListener, A: ActionContext<T>>(processor: &mut Pr
 fn write_to_shell<T: EventListener, A: ActionContext<T>>(ctx: &mut A, bytes: Vec<u8>) {
     if !bytes.is_empty() {
         ctx.on_terminal_input_start();
+        // Commands from here are asked about like those that are typed.
+        let text = String::from_utf8_lossy(&bytes);
+        let text = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
+        if ctx.terminal_mut().guard_paste(&text) {
+            ctx.mark_dirty();
+            return;
+        }
         ctx.write_to_pty(bytes);
     }
 }

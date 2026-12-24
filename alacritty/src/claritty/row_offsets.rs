@@ -35,6 +35,8 @@ struct RowOffset {
     pixels: u16,
     level: u8,
     is_current: bool,
+    /// Which of the scopes around it are production, as bits, the outermost one first.
+    production: u16,
 }
 
 /// Rows at the same level or deeper, for a line along them.
@@ -49,6 +51,9 @@ pub struct Guide {
 
     /// Whether this is the innermost scope that is open.
     pub is_current: bool,
+
+    /// Whether commands along it run in production.
+    pub is_production: bool,
 }
 
 impl RowOffsets {
@@ -82,7 +87,12 @@ impl RowOffsets {
         self.rows.extend(depths.map(|row| {
             let level = row.depth.min(config.indent_levels());
             let pixels = self.levels[level];
-            RowOffset { pixels, level: level as u8, is_current: row.is_current }
+            RowOffset {
+                pixels,
+                level: level as u8,
+                is_current: row.is_current,
+                production: row.production,
+            }
         }));
         if self.rows.iter().all(|row| row.pixels == 0) {
             self.rows.clear();
@@ -147,8 +157,13 @@ impl RowOffsets {
                     continue;
                 }
                 let is_current = row.is_current && current.map(usize::from) == Some(level);
+                let is_production = row.production >> (level - 1) & 1 == 1;
                 match guides[start..].last_mut() {
-                    Some(guide) if guide.last + 1 == line && guide.is_current == is_current => {
+                    Some(guide)
+                        if guide.last + 1 == line
+                            && guide.is_current == is_current
+                            && guide.is_production == is_production =>
+                    {
                         guide.last = line;
                     },
                     _ => guides.push(Guide {
@@ -156,6 +171,7 @@ impl RowOffsets {
                         first: line,
                         last: line,
                         is_current,
+                        is_production,
                     }),
                 }
             }
@@ -169,6 +185,7 @@ impl RowOffsets {
             pixels: levels[usize::from(*level)],
             level: *level,
             is_current: false,
+            production: 0,
         };
         Self { rows: rows.iter().map(offset).collect(), levels, used: rows.len() }
     }
@@ -407,7 +424,13 @@ mod tests {
         h.enter(2);
         h.start(2, "ls");
         h.feed("\x1b]133;D;0\x07");
-        let guide = |offset, first, last, is_current| Guide { offset, first, last, is_current };
+        let guide = |offset, first, last, is_current| Guide {
+            offset,
+            first,
+            last,
+            is_current,
+            is_production: false,
+        };
         h.start(2, "ls");
         // Not along the blank rows below the cursor, which is on row 4.
         assert_eq!(h.offsets().guides(), [guide(0, 1, 4, false), guide(8, 2, 4, true)]);

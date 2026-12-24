@@ -1418,6 +1418,8 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
             self.inline_search_input(text);
         } else if bracketed && self.terminal().mode().contains(TermMode::BRACKETED_PASTE) {
             self.on_terminal_input_start();
+            // It does not run any of this at once, so it is never held.
+            self.terminal.guard_paste(text);
 
             self.write_to_pty(&b"\x1b[200~"[..]);
 
@@ -1432,6 +1434,10 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
             self.write_to_pty(&b"\x1b[201~"[..]);
         } else {
             self.on_terminal_input_start();
+            if self.terminal.guard_paste(text) {
+                *self.dirty = true;
+                return;
+            }
 
             let payload = if bracketed {
                 // In non-bracketed (ie: normal) mode, terminal applications cannot distinguish

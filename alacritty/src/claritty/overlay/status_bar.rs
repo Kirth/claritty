@@ -129,6 +129,8 @@ pub struct StatusBarLayer {
     /// Last report of the shell, `None` to look at it again.
     environment: Option<ShellEnvironment>,
     badges: Vec<Badge>,
+    /// Name of the host or context that is production, while commands would run there.
+    production: Option<String>,
 
     finished: Option<Finished>,
     running: Option<Running>,
@@ -269,6 +271,7 @@ impl StatusBarLayer {
             is_in_nix_scope: false,
             environment: None,
             badges: Vec::new(),
+            production: None,
             finished: None,
             running: None,
             notify: None,
@@ -328,6 +331,7 @@ impl StatusBarLayer {
             return;
         }
 
+        self.production = terminal.production();
         self.receive();
         let mut refresh = self.update_finished(terminal);
         refresh |= self.update_context(terminal);
@@ -632,6 +636,7 @@ impl StatusBarLayer {
         };
 
         Model {
+            production: self.production.clone(),
             host: self.host.clone().filter(|_| shows(SegmentName::Host)),
             directory: if shows(SegmentName::Directory) {
                 self.directory.clone()

@@ -16,11 +16,17 @@ const MIN_COMMAND: usize = 14;
 /// Fewest characters of a shortened directory name.
 const MIN_DIRECTORY: usize = 12;
 
+/// Most and fewest characters of what is production.
+const MAX_PRODUCTION: usize = 60;
+const MIN_PRODUCTION: usize = 24;
+
 const ELLIPSIS: &str = "…";
 
 /// Everything there is to show.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Model {
+    /// Name of what makes this production.
+    pub production: Option<String>,
     pub host: Option<Host>,
     pub directory: Vec<Crumb>,
     pub git: Option<Git>,
@@ -296,6 +302,14 @@ impl Model {
     fn compose(&self, omitted: &Omitted) -> Bar {
         let mut bar = Bar::default();
 
+        // This is never left out.
+        if let Some(name) = &self.production {
+            let name =
+                Content::Elastic(name.chars().take(MAX_PRODUCTION).collect(), MIN_PRODUCTION);
+            let pieces =
+                vec![Piece::text("PRODUCTION ", Tone::Bad), Piece::new(name, Tone::Normal)];
+            bar.left.push(Segment::new(pieces).filled(Tone::Bad));
+        }
         if let Some(host) = self.host.as_ref().filter(|_| !omitted.host) {
             bar.left.push(host.segment(omitted));
         }
@@ -586,6 +600,7 @@ mod tests {
 
     fn idle() -> Model {
         Model {
+            production: None,
             host: None,
             directory: crumbs("/home/me/Computer/work/alacritty"),
             git: Some(Git {
@@ -641,6 +656,15 @@ mod tests {
             "||ok",
         ];
         assert_eq!(seen[1..], left);
+    }
+
+    #[test]
+    fn production_is_never_left_out() {
+        let model = Model { production: Some("db-prod-1".into()), ..idle() };
+        for width in [20, 40, 80, 200] {
+            let text = fit(&model, width);
+            assert!(text.starts_with("PRODUCTION db-prod-1"), "{width}: {text}");
+        }
     }
 
     #[test]

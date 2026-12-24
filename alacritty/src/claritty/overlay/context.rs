@@ -152,7 +152,14 @@ fn reason<T>(change: ContextChange, term: &Term<T>) -> String {
     let text = match change {
         ContextChange::Scope(change) => {
             let (ScopeChange::Entered(id) | ScopeChange::Left(id)) = change;
-            return scope_reason(change, term.scope(id));
+            let scope = term.scope(id);
+            // Nobody was there if the connection failed.
+            let is_production = scope.is_some_and(|scope| {
+                let is_failed = scope.end.is_some_and(|end| end.reason == ScopeReason::Failed);
+                !is_failed && term.scope_production(scope).is_some()
+            });
+            let after = if is_production { " · production" } else { "" };
+            return scope_reason(change, scope) + after;
         },
         ContextChange::Host => "host changed",
         ContextChange::Directory => "directory changed",
@@ -182,6 +189,8 @@ struct ContextRow {
     host: Option<String>,
     directory: Option<String>,
     environment: Arc<ShellEnvironment>,
+    /// Commands below run in production.
+    is_production: bool,
     /// Why it is there, in words.
     change: Option<String>,
 }
@@ -243,6 +252,7 @@ impl ContextLayer {
             host: host.map(Into::into),
             directory: block.cwd.as_ref().and_then(|cwd| Some(cwd.to_str()?.to_owned())),
             environment: block.environment.clone(),
+            is_production: block.flags.is_production,
             change: block.context_change.map(|change| reason(change, term)),
         }
     }
@@ -344,14 +354,20 @@ fn labels(row: &ContextRow, look: &Look, theme: &Theme, warn_contexts: &[String]
     };
     let mut labels = Vec::new();
     if let Some(host) = &row.host {
-        labels.push(label(host, look.text, theme.yellow()));
+        let border = if row.is_production { theme.red() } else { theme.yellow() };
+        labels.push(label(host, look.text, border));
     }
     if let Some(branch) = &row.environment.branch {
         labels.push(label(branch, look.running, look.running_border));
     }
     for badge in badges(&row.environment, warn_contexts) {
-        let (color, border) =
-            if badge.warn { (theme.yellow(), theme.yellow()) } else { (look.dim, look.border) };
+        let (color, border) = if row.is_production && row.host.is_none() && badge.label == "k8s" {
+            (theme.readable_ansi(1), theme.red())
+        } else if badge.warn {
+            (theme.yellow(), theme.yellow())
+        } else {
+            (look.dim, look.border)
+        };
         labels.push(label(&badge.text(), color, border));
     }
     labels

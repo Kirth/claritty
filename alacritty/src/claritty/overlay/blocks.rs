@@ -133,6 +133,7 @@ enum Status {
     Scope {
         kind: ScopeKind,
         is_connecting: bool,
+        is_production: bool,
         entered_at: SystemTime,
     },
     Finished {
@@ -161,6 +162,7 @@ impl Status {
             BlockState::Scope => scope.map(|scope| Self::Scope {
                 kind: scope.kind,
                 is_connecting: scope.is_connected == Some(false),
+                is_production: term.scope_production(scope).is_some(),
                 entered_at: scope.entered_at,
             }),
             BlockState::Finished => {
@@ -443,9 +445,14 @@ impl BlocksLayer {
                     chips.push(look.chip(painter, &text, look.running, look.running_border));
                 }
             },
-            Status::Scope { kind, is_connecting, entered_at } => {
+            Status::Scope { kind, is_connecting, is_production, entered_at } => {
                 let text = scope_text(kind, is_connecting, elapsed(Some(entered_at)));
-                chips.push(look.chip(painter, &text, look.running, look.running_border));
+                let (color, border) = if is_production {
+                    (look.bad, look.bad_border)
+                } else {
+                    (look.running, look.running_border)
+                };
+                chips.push(look.chip(painter, &text, color, border));
             },
             Status::Finished { exit_code, duration, scope } => {
                 let error = scope.and_then(ScopeSummary::error);

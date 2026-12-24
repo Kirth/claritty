@@ -9,6 +9,7 @@ use winit::platform::macos::OptionAsAlt;
 
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::guard::GuardKey;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
 use crate::config::{Action, BindingKey, BindingMode, KeyBinding};
@@ -80,6 +81,21 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         let build_key_sequence = Self::should_build_sequence(&key, text, mode, mods);
         let is_modifier_key = Self::is_modifier_key(&key);
 
+        let is_held = !is_modifier_key && {
+            let key = Self::guard_key(&key, text, mods);
+            let had_banner = self.ctx.terminal().guard_banner().is_some();
+            let is_held = self.ctx.terminal_mut().guard_key(key);
+            if is_held || had_banner {
+                self.ctx.mark_dirty();
+            }
+            is_held
+        };
+        // The banner is where the prompt is.
+        if is_held {
+            self.ctx.on_terminal_input_start();
+            return;
+        }
+
         let bytes = if build_key_sequence {
             build_sequence(key, mods, mode)
         } else {
@@ -127,6 +143,31 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
                 }
             },
             _ => alt_send_esc && text.chars().count() == 1,
+        }
+    }
+
+    /// What a key means for a line that is being typed.
+    fn guard_key<'a>(key: &KeyEvent, text: &'a str, mods: ModifiersState) -> GuardKey<'a> {
+        let mods = mods & !ModifiersState::SHIFT;
+        let is_plain = mods.is_empty();
+        match key.logical_key.as_ref() {
+            Key::Named(NamedKey::Enter) if is_plain => GuardKey::Enter,
+            Key::Named(NamedKey::Backspace) if is_plain => GuardKey::Backspace,
+            Key::Character(c) if mods == ModifiersState::CONTROL => {
+                match c.to_ascii_lowercase().as_str() {
+                    "j" | "m" => GuardKey::Enter,
+                    "h" => GuardKey::Backspace,
+                    "c" | "u" => GuardKey::Clear,
+                    "o" => GuardKey::Submit,
+                    _ => GuardKey::Other,
+                }
+            },
+            // `accept-and-hold` of zsh.
+            Key::Character("a" | "A") if mods == ModifiersState::ALT => GuardKey::Submit,
+            _ if is_plain && !text.is_empty() && !text.contains(|c: char| c.is_control()) => {
+                GuardKey::Text(text)
+            },
+            _ => GuardKey::Other,
         }
     }
 
