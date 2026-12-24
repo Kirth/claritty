@@ -202,7 +202,8 @@ fn fill_old(path: &Path, rows: u64, dir: &Path) -> Result<()> {
         "DROP TRIGGER output_fts_insert; DROP TRIGGER output_fts_delete; DROP TABLE output_fts; \
          DROP TABLE output_index; DROP TRIGGER scope_chains_delete; DROP INDEX commands_scope_chain; \
          ALTER TABLE commands DROP COLUMN scope_chain; DROP INDEX scope_chains_hash; \
-         DROP TABLE scope_chains;",
+         DROP TABLE scope_chains; DROP INDEX commands_flags; \
+         ALTER TABLE commands DROP COLUMN flags;",
     )?;
     let mut insert = conn.prepare(
         "INSERT INTO commands (session_id, block_id, command, cwd, host, git_branch, git_commit, \

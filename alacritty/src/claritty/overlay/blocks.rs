@@ -39,6 +39,7 @@ use claritty_core::{BlockId, BlockState, RowKind, ScopeKind, ScopeReason};
 use crate::claritty::overlay::{
     FrameInfo, GridPress, MapMode, OverlayAction, OverlayLayer, PointerState, Theme,
 };
+use crate::claritty::overlay::theme::mix;
 use crate::config::UiConfig;
 use crate::event::EventProxy;
 use crate::input::ActionContext;
@@ -54,6 +55,9 @@ const TICK_MARGIN: Duration = Duration::from_millis(10);
 
 /// How long to confirm that something was copied.
 const COPIED_DURATION: Duration = Duration::from_millis(1500);
+
+/// How long the stripe of a command that just finished well takes to go quiet again.
+const GLOW_DURATION: Duration = Duration::from_millis(900);
 
 /// Width of the stripe in points, inside the window padding and on top of the first column.
 const STRIPE_WIDTH: f32 = 3.;
@@ -198,6 +202,12 @@ impl Status {
             StripeMode::Failures if self.is_success() => None,
             StripeMode::Quiet | StripeMode::Command if self.is_success() => {
                 Some((theme.quiet_good(), true))
+            },
+            // Not the scopes of production, which are red.
+            StripeMode::Quiet | StripeMode::Command
+                if matches!(self, Self::Running { .. } | Self::Scope { is_production: false, .. }) =>
+            {
+                Some((theme.quiet_running(), true))
             },
             _ => Some((self.color(theme), false)),
         }
@@ -363,6 +373,11 @@ pub struct BlocksLayer {
     /// Block something was copied from, and when.
     copied: Option<(BlockId, Instant)>,
 
+    /// Commands that were running in the last frame.
+    running: Vec<BlockId>,
+    /// Command that finished well while it was watched, and when.
+    finished: Option<(BlockId, Instant)>,
+
     /// Lines scrolled over the buttons that did not add up to a whole one yet.
     scroll_rest: f32,
     scroll_multiplier: f32,
@@ -519,12 +534,45 @@ impl BlocksLayer {
     }
 
     /// Draw the stripe of a command in the space there is for it.
-    fn draw_stripe(&self, painter: &Painter, frame: &FrameInfo, status: Status, space: Rect) {
+    fn draw_stripe(
+        &self,
+        painter: &Painter,
+        frame: &FrameInfo,
+        id: BlockId,
+        status: Status,
+        space: Rect,
+    ) {
         let Some((color, is_thin)) = status.stripe(self.config.stripe, &frame.theme) else {
             return;
         };
         let rect = if is_thin { thin_stripe(space, frame.pixels_per_point) } else { space };
+        // Green for a moment, to tell that it is done.
+        let color = match self.glow(id).filter(|_| is_thin) {
+            Some(glow) => mix(color, frame.theme.green(), glow),
+            None => color,
+        };
         painter.rect_filled(rect, 0., color);
+    }
+
+    /// How much the stripe of a block glows, from 1 right after its command finished well to 0.
+    fn glow(&self, id: BlockId) -> Option<f32> {
+        let (_, at) = self.finished.filter(|(finished, _)| *finished == id)?;
+        glow_at(at.elapsed())
+    }
+
+    /// Notice commands that finished well since the last frame.
+    fn watch_running(&mut self) {
+        let header = self.view.header.as_ref().map(|header| (header.id, header.status));
+        let blocks = || self.view.blocks.iter().map(|block| (block.id, block.status)).chain(header);
+        let done = blocks().find(|(id, status)| status.is_success() && self.running.contains(id));
+        if let Some((id, _)) = done {
+            self.finished = Some((id, Instant::now()));
+        }
+        let running = blocks()
+            .filter(|(_, status)| matches!(status, Status::Running { .. }))
+            .map(|(id, _)| id)
+            .collect();
+        self.running = running;
     }
 
     fn draw_header(&self, painter: &Painter, look: &Look, frame: &FrameInfo, header: &Header) {
@@ -534,7 +582,7 @@ impl BlocksLayer {
         painter.rect_filled(bar, 0., look.raised);
         painter.hline(bar.x_range(), bar.max.y - 0.5, Stroke::new(1., look.border));
         let stripe = look.stripe(frame, 0).with_min_y(0.).with_max_y(bar.max.y);
-        self.draw_stripe(painter, frame, header.status, stripe);
+        self.draw_stripe(painter, frame, header.id, header.status, stripe);
 
         // At least half of the header is for the command.
         let mut space = row.with_max_x(look.right);
@@ -635,6 +683,13 @@ impl BlocksLayer {
     }
 }
 
+/// How much a stripe glows some time after its command finished well: all the way for a while,
+/// then less and less.
+fn glow_at(elapsed: Duration) -> Option<f32> {
+    let left = 1. - elapsed.as_secs_f32() / GLOW_DURATION.as_secs_f32();
+    (left > 0.).then(|| (left * 1.6).min(1.))
+}
+
 /// Wheel events that happened while the pointer was `over` something, starting the frame with it
 /// at `pointer`.
 pub(super) fn wheel_over(
@@ -682,6 +737,7 @@ pub(super) fn wheel_scroll(
 impl OverlayLayer for BlocksLayer {
     fn prepare(&mut self, terminal: &Term<EventProxy>, frame: &FrameInfo) {
         self.view.update(terminal, &self.config, frame.search_active);
+        self.watch_running();
 
         if let Some((id, button)) = self.clicked.take() {
             self.run_button(terminal, id, button);
@@ -715,6 +771,11 @@ impl OverlayLayer for BlocksLayer {
         }
         self.copied = copied;
 
+        self.finished = self.finished.filter(|(_, at)| at.elapsed() < GLOW_DURATION);
+        if self.finished.is_some() {
+            ctx.request_repaint();
+        }
+
         let hovered = self.hovered.filter(|_| self.show_buttons(ctx, frame));
         self.buttons_rect = None;
 
@@ -738,7 +799,7 @@ impl OverlayLayer for BlocksLayer {
                 let top = frame.span_rect(first, 0, 0).min.y + gap;
                 let bottom = frame.span_rect(last, 0, 0).max.y - 1.;
                 let stripe = stripe.with_min_y(top).with_max_y(bottom);
-                self.draw_stripe(&painter, frame, block.status, stripe);
+                self.draw_stripe(&painter, frame, block.id, block.status, stripe);
             }
 
             let Some(row) = &block.command_row else { continue };
@@ -1475,6 +1536,47 @@ mod tests {
     }
 
     #[test]
+    fn stripes_glow_once() {
+        assert_eq!(glow_at(Duration::ZERO), Some(1.));
+        assert_eq!(glow_at(GLOW_DURATION / 4), Some(1.));
+        let late = glow_at(GLOW_DURATION * 9 / 10).unwrap();
+        assert!((0.1..0.2).contains(&late), "{late}");
+        assert_eq!(glow_at(GLOW_DURATION), None);
+
+        let mut layer = BlocksLayer::default();
+        let block = |id, status| Decoration {
+            id: BlockId(id),
+            status,
+            first: 0,
+            last: 0,
+            starts: true,
+            command_row: None,
+        };
+        let finished = |exit_code| Status::Finished { exit_code, duration: None, scope: None };
+        let running = Status::Running { started_at: None };
+
+        // Finished before anyone looked.
+        layer.view.blocks = vec![block(1, finished(Some(0)))];
+        layer.watch_running();
+        assert_eq!(layer.glow(BlockId(1)), None);
+
+        layer.view.blocks.push(block(2, running));
+        layer.watch_running();
+        assert_eq!(layer.glow(BlockId(2)), None);
+        layer.view.blocks[1].status = finished(Some(0));
+        layer.watch_running();
+        assert_eq!(layer.glow(BlockId(2)), Some(1.));
+        assert_eq!(layer.glow(BlockId(1)), None);
+
+        // Not for failures.
+        layer.view.blocks.push(block(3, running));
+        layer.watch_running();
+        layer.view.blocks[2].status = finished(Some(1));
+        layer.watch_running();
+        assert_eq!(layer.glow(BlockId(3)), None);
+    }
+
+    #[test]
     fn stripes_by_mode() {
         let finished = |exit_code| Status::Finished { exit_code, duration: None, scope: None };
         let theme = Theme::default();
@@ -1490,11 +1592,11 @@ mod tests {
             assert_eq!(stripe(finished(Some(0))), success, "{mode:?}");
             assert_eq!(stripe(finished(Some(2))), full(theme.red()), "{mode:?}");
             assert_eq!(stripe(finished(None)), full(theme.shade(0.3)), "{mode:?}");
-            assert_eq!(
-                stripe(Status::Running { started_at: None }),
-                full(theme.accent),
-                "{mode:?}"
-            );
+            let running = match mode {
+                StripeMode::Quiet | StripeMode::Command => Some((theme.quiet_running(), true)),
+                _ => full(theme.accent),
+            };
+            assert_eq!(stripe(Status::Running { started_at: None }), running, "{mode:?}");
         }
         assert_eq!(finished(Some(2)).stripe(StripeMode::None, &theme), None);
 

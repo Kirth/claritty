@@ -147,6 +147,11 @@ impl Theme {
             .unwrap_or(self.foreground)
     }
 
+    /// For what is running: the accent, held back.
+    pub fn quiet_running(&self) -> Color32 {
+        mix(self.background, self.accent, 0.55)
+    }
+
     /// Muted text color, for secondary information.
     pub fn dim(&self) -> Color32 {
         mix(self.background, self.foreground, 0.6)
@@ -314,7 +319,7 @@ fn color(rgb: Rgb) -> Color32 {
 }
 
 /// Linear mix of two colors in gamma space; `amount` `0.` is `from`, `1.` is `to`.
-fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
+pub(super) fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
     let amount = amount.clamp(0., 1.);
     let channel =
         |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount).round() as u8;

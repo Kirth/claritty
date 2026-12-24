@@ -1163,6 +1163,8 @@ _CopyLastCommandOutput_ actions work independently of them.
 	*Quiet*
 		A thin, dim stripe for successful commands, in a mix of the background
 		with the green and blue of the terminal.
+		Running commands have a thin one in a
+		dimmed accent color.
 	*Full*
 		Successful commands have a green stripe as wide as the others.
 	*Failures*
