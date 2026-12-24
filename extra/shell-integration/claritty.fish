@@ -545,21 +545,49 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
     end
 
     # Ask the terminal how far scope $argv[1] got. Prints `none`, `auth` or `ready`, and the seconds since
-    # the login, or nothing without an answer. The `read` of fish is a line editor, so this takes a sh.
+    # the login, or nothing without an answer.
     function __claritty_remote_ask
+        set -l nonce (random 0 65535)
+        set -l fields (__claritty_read_report "ask=id=$argv[1]&n=$nonce" $nonce 2)
+        set -l states none auth ready
+        set -q fields[2]; and test $fields[1] -lt 3; or return 1
+        printf '%s\n' $states[(math $fields[1] + 1)] $fields[2]
+    end
+
+    # Send question $argv[1], which has the number $argv[2], to the terminal, and print the $argv[3] fields
+    # of the answer. It consists of cursor keys, one per bit: right is 1 and left is 0. There are 16 for the
+    # number, 8 for each field, and one more to the right. The `read` of fish is a line editor, so this
+    # takes a sh.
+    function __claritty_read_report
+        set -l keys
+        set -l number $argv[2]
+        for bit in (seq 16)
+            set -p keys (test (math "$number % 2") = 1; and echo C; or echo D)
+            set number (math "floor($number / 2)")
+        end
+        set keys (string join '' -- $keys)
+        set -l count (math "8 * $argv[3] + 1")
         set -l reply (command sh -c '
             modes=$(stty -g) || exit
             stty -echo -icanon min 0 time 20
-            printf "\033]133;P;k=scope;ask=id=%s\007" "$1" >/dev/tty
-            end=$(printf "\007") reply=
-            while part=$(dd bs=256 count=1 2>/dev/null) && [ -n "$part" ]; do
-                reply=$reply$part
-                case $reply in *"$end"*) break ;; esac
+            printf "\033]133;P;k=scope;%s\007" "$1" >/dev/tty
+            reply=
+            while part=$(dd bs=256 count=1 2>/dev/null | tr -cd CD) && [ -n "$part" ]; do
+                reply=$reply$part rest=${reply#*"$2"}
+                [ "$rest" = "$reply" ] || [ ${#rest} -lt "$3" ] || break
             done
             stty "$modes"
             printf %s "$reply"
-        ' sh $argv[1] 2>/dev/null | string collect)
-        string match -r -- ";id=$argv[1];state=([a-z]+);age=([0-9]+)" "$reply" | string match -v '*;*'
+        ' sh $argv[1] $keys $count 2>/dev/null | string collect)
+        set -l bits (string match -r -- "$keys([CD]{"(math $count - 1)"})C" "$reply")[2]
+        test -n "$bits"; or return 1
+        for field in (string match -ar -- '.{8}' $bits)
+            set -l value 0
+            for bit in (string split '' -- $field)
+                set value (math "2 * $value + "(test $bit = C; and echo 1; or echo 0))
+            end
+            echo $value
+        end
     end
 
     # Print the file with hosts that refused, if they are to be remembered there.

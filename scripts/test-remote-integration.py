@@ -76,9 +76,11 @@ class Terminal:
         elif what == 'here':
             self.here = (scope, facts.get('shell'))
         elif what == 'ask' and scope in self.state:
-            state = self.state[scope].rstrip('01')
-            age = int(time.time() - self.connected.get(scope, time.time()))
-            os.write(self.fd, f'\x1b]133;P;k=scope;id={scope};state={state};age={age}\x07'.encode())
+            state = ['none', 'auth', 'ready'].index(self.state[scope].rstrip('01'))
+            age = min(int(time.time() - self.connected.get(scope, time.time())), 255)
+            # A cursor key per bit, see `report` in claritty_core/src/scope.rs.
+            bits = f'{int(facts["n"]):016b}{state:08b}{age:08b}1'
+            os.write(self.fd, ''.join('\x1b[C' if bit == '1' else '\x1b[D' for bit in bits).encode())
 
     def read(self, timeout):
         if not select.select([self.fd], [], [], timeout)[0]:

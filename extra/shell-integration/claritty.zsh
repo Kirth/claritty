@@ -612,21 +612,52 @@ function _claritty_remote_was_refused {
 # every chain.
 function _claritty_remote_ask {
     builtin emulate -L zsh
-    builtin local reply= modes
+    builtin local modes nonce=$RANDOM _claritty_fields=
     state=unknown age=0
     modes=$(command stty -g 2>/dev/null) || return 0
     command stty -echo -icanon 2>/dev/null
-    builtin printf '\e]133;P;k=scope;ask=id=%s\a' "$1"
-    IFS= builtin read -r -s -t 2 -d $'\a' reply
+    builtin printf '\e]133;P;k=scope;ask=id=%s&n=%s\a' "$1" "$nonce"
+    _claritty_read_report "$nonce" 2
     command stty "$modes" 2>/dev/null
-    case $reply in
-        *";id=$1;state="*";age="*)
-            age=${reply##*;age=}
-            state=${reply%;age=*}
-            state=${state##*;state=}
-            [[ -n $age && $age != *[!0-9]* ]] || age=0
-            ;;
+    builtin set -- $(( _claritty_fields / 256 )) $(( _claritty_fields % 256 )) "$_claritty_fields"
+    [[ -n $3 ]] || return 0
+    case $1 in
+        0) state=none ;;
+        1) state=auth ;;
+        2) state=ready ;;
     esac
+    age=$2
+}
+
+# Read the answer of the terminal to a question with the number $1, which has $2 fields. Sets
+# `_claritty_fields` to them as a single number with 8 bits for each, or to nothing without an answer.
+# It consists of cursor keys, one per bit: right is 1 and left is 0. There are 16 for the number, those of
+# the fields, and one more to the right.
+function _claritty_read_report {
+    builtin emulate -L zsh
+    builtin local escape=$'\e[' reply= part keys= bit=32768 count=$(( 8 * $2 + 1 )) value=0
+    _claritty_fields=
+    while (( bit )); do
+        if (( $1 & bit )); then keys+=C; else keys+=D; fi
+        bit=$(( bit / 2 ))
+    done
+    # Whatever was typed before may be in front of it.
+    while IFS= builtin read -r -s -t 2 -d C part; do
+        reply+=${part//"$escape"/}C
+        part=${reply#*"$keys"}
+        [[ $part != "$reply" ]] || continue
+        (( ${#part} >= count )) || continue
+        part=${part:0:$count}
+        [[ $part != *[!CD]* ]] || return 0
+        while (( ${#part} > 1 )); do
+            value=$(( 2 * value ))
+            [[ $part != C* ]] || value=$(( value + 1 ))
+            part=${part#?}
+        done
+        _claritty_fields=$value
+        return 0
+    done
+    return 0
 }
 
 # Set `file` to where hosts that refused are remembered. Only on the machine Claritty runs on.

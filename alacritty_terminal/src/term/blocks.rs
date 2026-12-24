@@ -1668,8 +1668,8 @@ impl<T: EventListener> Term<T> {
                 }
             },
             ScopeMark::Ask { .. } if alt_screen => debug!("Ignoring question about a scope"),
-            ScopeMark::Ask { id } => {
-                if let Some(answer) = self.blocks.scopes.answer(&id) {
+            ScopeMark::Ask { id, nonce } => {
+                if let Some(answer) = self.blocks.scopes.answer(&id, nonce) {
                     self.event_proxy.send_event(Event::PtyWrite(answer));
                 }
             },
@@ -2017,7 +2017,8 @@ mod tests {
 
     use std::sync::Mutex;
 
-    use claritty_core::{CapturedOutput, TRUNCATION_MARKER, percent_encode};
+    use claritty_core::scope::report;
+    use claritty_core::{CapturedOutput, ScopeProgress, TRUNCATION_MARKER, percent_encode};
 
     use crate::term::Config;
     use crate::term::scopes::MAX_CLOSED_SCOPES;
@@ -4090,10 +4091,10 @@ mod tests {
             "\x1b]133;P;k=scope;up=id=b\x07",
             "\x1b]133;P;k=scope;ready=id=a&si=1&shell=bash\x07",
             "\x1b]133;P;k=scope;ready=id=b&si=0\x07",
-            "\x1b]133;P;k=scope;ask=id=a\x07",
-            "\x1b]133;P;k=scope;ask=id=b\x07",
-            "\x1b]133;P;k=scope;ask=id=r\x07",
-            "\x1b]133;P;k=scope;ask=id=unknown\x07",
+            "\x1b]133;P;k=scope;ask=id=a&n=1\x07",
+            "\x1b]133;P;k=scope;ask=id=b&n=515\x07",
+            "\x1b]133;P;k=scope;ask=id=r&n=3\x07",
+            "\x1b]133;P;k=scope;ask=id=unknown&n=4\x07",
             "\x1b]133;P;k=scope;exit=id=a&reason=lost&status=255\x07",
             "\x1b]133;P;k=scope;exit=id=b&reason=exit&status=1\x07",
             "\x1b]133;P;k=scope;exit=id=d\x07",
@@ -4201,12 +4202,12 @@ mod tests {
 
         // Nothing but answers, and those are about scopes the terminal knows.
         for answer in h.answers() {
-            let rest = answer.strip_prefix("\x1b]133;P;k=scope;id=").expect(&answer);
-            let (id, rest) = rest.split_once(";state=").expect(&answer);
-            let (state, rest) = rest.split_once(";age=").expect(&answer);
-            assert!(["a", "b"].contains(&id), "{answer:?}");
-            assert!(["none", "auth", "ready"].contains(&state), "{answer:?}");
-            assert!(rest.strip_suffix('\x07').unwrap().parse::<u64>().is_ok(), "{answer:?}");
+            let is_known = |nonce| {
+                let ages =
+                    (0..=u8::MAX).flat_map(|age| (0..3).map(move |progress| [progress, age]));
+                ages.map(|fields| report(nonce, &fields)).any(|known| known == answer)
+            };
+            assert!([1, 515].into_iter().any(is_known), "{answer:?}");
         }
 
         let rows = h.term.primary_grid().total_lines();
@@ -4423,27 +4424,27 @@ mod tests {
     #[test]
     fn questions_about_scopes() {
         let mut h = Harness::new(40, 20);
-        let answer = |state| vec![format!("\x1b]133;P;k=scope;id=a;state={state};age=0\x07")];
-        let ask = scope("ask=id=a");
+        let answer = |progress: ScopeProgress| vec![report(7, &[progress.code(), 0])];
+        let ask = scope("ask=id=a&n=7");
         h.start("r", "ssh box");
         h.feed(&ask);
         assert!(h.answers().is_empty());
         h.feed(&scope("enter=id=a&kind=ssh&host=box&up=0"));
         h.feed(&ask);
-        assert_eq!(h.answers(), answer("none"));
+        assert_eq!(h.answers(), answer(ScopeProgress::None));
         h.feed(&scope("up=id=a"));
         h.feed(&ask);
-        assert_eq!(h.answers(), answer("auth"));
+        assert_eq!(h.answers(), answer(ScopeProgress::Connected));
         h.feed(&scope("ready=id=a&si=0&shell=sh"));
         assert_eq!(h.term.current_scope().integration, Integration::Absent);
         h.feed(&format!("\x1b[?1049h{ask}\x1b[?1049l"));
         assert!(h.answers().is_empty());
         h.feed(&ask);
-        assert_eq!(h.answers(), answer("ready"));
+        assert_eq!(h.answers(), answer(ScopeProgress::Ready));
 
         // Not for the first shell, the name a shell gave itself, or what is closed.
         h.feed(&scope("here=id=other"));
-        h.feed(&format!("{}{}", scope("ask=id=r"), scope("ask=id=other")));
+        h.feed(&format!("{}{}", scope("ask=id=r&n=7"), scope("ask=id=other&n=7")));
         h.feed(&scope("exit=id=a&status=0&reason=exit"));
         h.feed(&ask);
         assert!(h.answers().is_empty());
@@ -4454,7 +4455,7 @@ mod tests {
         assert_eq!(h.answers().len(), 4);
         for i in 0..100 {
             h.feed(&scope(&format!("enter=id=e{i}&kind=ssh")));
-            h.feed(&scope(&format!("ask=id=e{i}")));
+            h.feed(&scope(&format!("ask=id=e{i}&n=7")));
             h.feed(&scope(&format!("exit=id=e{i}")));
         }
         assert!(h.answers().len() <= 32);

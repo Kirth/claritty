@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use claritty_core::scope::ScopeEnter;
+use claritty_core::scope::{ScopeEnter, report};
 use claritty_core::{
     BlockId, ScopeId, ScopeKind, ScopeLevel, ScopeProgress, ScopeReason, ScopeTarget,
     ShellEnvironment, WorkingDirectory,
@@ -258,8 +258,8 @@ impl Scopes {
     }
 
     /// Answer to a question about an open scope by the identifier it was announced with, if there is
-    /// one. That is all in it that is not from here, and consists of letters, digits, `-` and `_`.
-    pub fn answer(&mut self, name: &str) -> Option<String> {
+    /// one. `nonce` tells whoever asked that this is theirs.
+    pub fn answer(&mut self, name: &str, nonce: u16) -> Option<String> {
         let now = Instant::now();
         let (start, answers) = self
             .answers
@@ -273,8 +273,8 @@ impl Scopes {
         scope.answers += 1;
         self.answers = Some((start, answers + 1));
         let (progress, age) = scope.progress();
-        let (progress, age) = (progress.name(), age.as_secs());
-        Some(format!("\x1b]133;P;k=scope;id={name};state={progress};age={age}\x07"))
+        let age = u8::try_from(age.as_secs()).unwrap_or(u8::MAX);
+        Some(report(nonce, &[progress.code(), age]))
     }
 
     /// Whether a block is that of a command whose scope is still open.

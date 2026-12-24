@@ -19,8 +19,9 @@
 //! - `ready`: the integration that was sent along with a connection arrived on the other side, for the
 //!   scope `id`. `si` is `0` if the shell there does not load it, `shell` is its name.
 //! - `ask`: how far did the scope `id` get? The only mark with an answer, which goes to the program
-//!   that asked: `OSC 133 ; P ; k=scope ; id=ID ; state=STATE ; age=SECONDS BEL`. `STATE` is a
-//!   [`ScopeProgress`], and `SECONDS` is the time since `up`. There is none if the scope is not open.
+//!   that asked: a [`report`] for the number `n` that it chose, from 0 to 65535, with the
+//!   [`ScopeProgress::code`] and the seconds since `up`, 255 at most. There is none if the scope is
+//!   not open.
 //!
 //! An `id` is anything of up to [`MAX_SCOPE_ID_BYTES`] letters, digits, `-` and `_`. It should be
 //! random.
@@ -136,14 +137,31 @@ pub enum ScopeProgress {
 }
 
 impl ScopeProgress {
-    /// Name in the wire format.
-    pub fn name(self) -> &'static str {
+    /// Number in the wire format.
+    pub fn code(self) -> u8 {
         match self {
-            Self::None => "none",
-            Self::Connected => "auth",
-            Self::Ready => "ready",
+            Self::None => 0,
+            Self::Connected => 1,
+            Self::Ready => 2,
         }
     }
+}
+
+/// An answer of the terminal to a program that asked with the number `nonce`.
+///
+/// Anything can ask and then leave the answer to whatever reads the terminal next, which is most
+/// likely the line editor of a shell. None of those ignore reports they do not know: they beep, and
+/// insert or even execute what is behind the first characters. All of them know the cursor keys
+/// though, and those neither change a line nor run anything.
+///
+/// So the answer is typed with them, a key per bit: right (`CSI C`) is 1 and left (`CSI D`) is 0. It
+/// has 16 bits of `nonce`, 8 for each of the fields, all of these with the highest bit first, and a
+/// 1 at the end, so that a shell can read up to the next `C` and never has to wait for more.
+pub fn report(nonce: u16, fields: &[u8]) -> String {
+    let nonce = nonce.to_be_bytes();
+    let bytes = nonce.iter().chain(fields);
+    let bits = bytes.flat_map(|byte| (0..8).rev().map(move |bit| byte >> bit & 1 == 1));
+    bits.chain([true]).map(|bit| if bit { "\x1b[C" } else { "\x1b[D" }).collect()
 }
 
 /// Where the shell of a scope is. Any program can send this, so it is nothing but text to show.
@@ -249,7 +267,7 @@ pub enum ScopeMark {
     Exit { id: String, status: Option<i32>, reason: ScopeReason },
     Here { id: String, shell: Option<String> },
     Ready { id: String, will_report: bool, shell: Option<String> },
-    Ask { id: String },
+    Ask { id: String, nonce: u16 },
 }
 
 impl ScopeMark {
@@ -264,6 +282,7 @@ impl ScopeMark {
 
         let mut target = ScopeTarget::default();
         let (mut id, mut parent, mut kind, mut shell) = (None, None, None, None);
+        let mut nonce = None;
         let (mut status, mut reason) = (None, ScopeReason::Unknown);
         let (mut may_report, mut is_pending) = (true, false);
         for (key, value) in facts(encoded) {
@@ -278,6 +297,7 @@ impl ScopeMark {
                     let known = ScopeReason::ALL.into_iter().find(|known| known.name() == value);
                     reason = known.unwrap_or(reason);
                 },
+                b"n" => nonce = value.parse().ok(),
                 b"shell" => shell = Some(value),
                 b"label" => target.label = Some(value),
                 b"user" => target.user = Some(value),
@@ -310,7 +330,7 @@ impl ScopeMark {
             b"up" => Self::Up { id },
             b"exit" => Self::Exit { id, status, reason },
             b"ready" => Self::Ready { id, will_report: may_report, shell },
-            b"ask" => Self::Ask { id },
+            b"ask" => Self::Ask { id, nonce: nonce? },
             _ => Self::Here { id, shell },
         })
     }
@@ -509,7 +529,8 @@ mod tests {
             let ready = ScopeMark::Ready { id: id(), will_report, shell: Some("bash".into()) };
             assert_eq!(parse(&format!("ready=id=a&si={si}&shell=bash")), Some(ready));
         }
-        assert_eq!(parse("ask=id=a"), Some(ScopeMark::Ask { id: id() }));
+        let ask = Some(ScopeMark::Ask { id: id(), nonce: 65535 });
+        assert_eq!(parse("ask=id=a&n=65535"), ask);
         for reason in ScopeReason::ALL {
             let mark = parse(&format!("exit=id=a&status=255&reason={}", reason.name()));
             assert_eq!(mark, Some(ScopeMark::Exit { id: id(), status: Some(255), reason }));
@@ -517,6 +538,13 @@ mod tests {
         let reason = ScopeReason::Unknown;
         let exit = Some(ScopeMark::Exit { id: id(), status: None, reason });
         assert_eq!(parse("exit=id=a&status=x&reason=y"), exit);
+    }
+
+    #[test]
+    fn reports() {
+        let text = |keys: &str| -> String { keys.chars().map(|c| format!("\x1b[{c}")).collect() };
+        assert_eq!(report(0, &[]), text("DDDDDDDDDDDDDDDDC"));
+        assert_eq!(report(0x8001, &[2, 255]), text("CDDDDDDDDDDDDDDCDDDDDDCDCCCCCCCCC"));
     }
 
     #[test]
@@ -533,7 +561,10 @@ mod tests {
             "leave=id=a",
             "exit=status=1",
             "ready=si=1",
-            "ask=id=a%20b",
+            "ask=id=a%20b&n=1",
+            "ask=id=a",
+            "ask=id=a&n=65536",
+            "ask=id=a&n=-1",
         ] {
             assert_eq!(parse(mark), None, "{mark}");
         }
