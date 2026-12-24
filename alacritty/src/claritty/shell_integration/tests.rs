@@ -691,6 +691,28 @@ fn fish_prompt_input() {
     check_prompts("fish", rc, &[("fish_features", "no-mark-prompt")], &variants);
 }
 
+/// A leading space keeps a command out of the history, so it has to be reported.
+#[test]
+fn zsh_leading_space() {
+    let Some(zsh) = find_shell("zsh") else { return };
+    for rc in [
+        "",
+        "setopt hist_ignore_space",
+        "setopt hist_ignore_space hist_reduce_blanks hist_ignore_all_dups hist_no_store",
+        "HISTSIZE=0",
+        "HISTSIZE=1 SAVEHIST=0; unsetopt bang_hist; setopt hist_ignore_space",
+        // Hooks that keep lines out of the history themselves.
+        "zshaddhistory() { return 1 }",
+        "zshaddhistory() { return 2 }; setopt hist_ignore_space",
+    ] {
+        let home = Home::new(&[(".zshrc", &format!("{rc}\n"))]);
+        let session = Session::start(&zsh, &[], &home, home.env(&[]), true);
+        // The second time it is a repeated command.
+        let steps = [run("true", 0), run(" true", 0), run(" true", 0), run("  (exit 3)", 3)];
+        check(session, &PROMPT, &steps);
+    }
+}
+
 /// Aliases are reported with the command, without running anything in them.
 #[test]
 fn aliases() {
