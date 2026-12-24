@@ -18,6 +18,7 @@ every prompt and command:
 | `OSC 133 ; P ; k=e ; env=FACTS`         | What is active in the environment                |
 | `OSC 133 ; P ; k=c`                     | The cursor is on an empty row for the context    |
 | `OSC 133 ; P ; k=scope ; ...`           | A shell inside of this one, see [scopes](scopes.md) |
+| `OSC 133 ; P ; k=guard ; ...`           | May this command run in [production](production.md)? |
 
 If the first word of the command is an alias, `C` also has the option `alias_url=EXPANSION`: what
 the shell replaces that word with, percent-encoded. With `alias ll='ls -l'` the command `ll src` is
@@ -183,6 +184,9 @@ if `TERM` starts with `tmux` or `screen`.
   in `CLARITTY_SCOPES_WRAP`, out of `ssh nix kubectl docker sudo shell`. Both are read at the first
   prompt. `CLARITTY_SCOPES_KEEPALIVE`, `CLARITTY_SCOPES_SSH_EXCLUDE`, `CLARITTY_SCOPES_REMOTE` and
   `CLARITTY_SCOPES_REMOTE_EXCLUDE` are the other options of the `[scopes]` section.
+- `CLARITTY_PRODUCTION`: when to ask before a command runs, `0` never, `1` always, `2` for commands about other
+  places, `3` until an answer told. `CLARITTY_PRODUCTION_HOSTS` and `CLARITTY_PRODUCTION_CONTEXTS` are the
+  patterns of the `[production]` section.
 - `CLARITTY_SCOPE`: set by the scripts, the identifier and process of the innermost shell that has them.
 - `CLARITTY_SI_*`: private, removed while the shell starts.
 

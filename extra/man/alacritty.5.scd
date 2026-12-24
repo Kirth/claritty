@@ -802,6 +802,123 @@ Changes apply to shells started afterwards, except for *indent* and
 
 	Default: _4_
 
+# PRODUCTION
+
+This section documents the *[production]* table of the configuration file.
+
+Hosts and Kubernetes contexts where a mistake is expensive. While commands run there
+the status bar is red, and risky ones have to be confirmed by pressing Enter again.
+Nothing is production until there are patterns in *hosts* or *kube_contexts*.
+
+This prevents accidents, and is not a security boundary: there are many ways to
+write a command that are not recognized.
+
+In patterns _\*_ is any text and _?_ one character.
+
+*enabled* = _true_ | _false_
+
+	Default: _true_
+
+*hosts* = [_"<pattern>"_,]
+
+	Hosts that are production. Patterns are compared with the host as it is given to
+	_ssh_ and with its address in the configuration of _ssh_, both also with the user in
+	front. Only the host that commands run on counts.
+
+	Example: _["prod-\*", "db-prod-\*"]_
+
+	Default: _[]_
+
+*kube_contexts* = [_"<pattern>"_,]
+
+	Kubernetes contexts that are production. This applies to shells in pods, and to
+	commands like _kubectl_ in any shell with such a context.
+
+	Default: _[]_
+
+*confirm* = [_"<pattern>"_,]
+
+	Command lines to be confirmed, in addition to the built-in rules.
+
+	Default: _[]_
+
+*allow* = [_"<pattern>"_,]
+
+	Commands that never have to be. Every command of a line has to match.
+
+	Default: _[]_
+
+*disable* = [_"<rule>"_,]
+
+	Built-in rules that are off:
+
+	_rm_
+
+	_dd_
+
+	_mkfs_
+
+	_partition_
+
+	_shutdown_
+
+	_systemctl_
+
+	_service_
+
+	_kill_
+
+	_kubectl_
+
+	_helm_
+
+	_terraform_
+
+	_docker_
+
+	_git_
+
+	_chmod_
+
+	_redirect_
+
+	_sql_
+
+	_firewall_
+
+	_network_
+
+	_crontab_
+
+	_user_
+
+	_packages_
+
+	_nixos-rebuild_
+
+	_find_
+
+	_truncate_
+
+	_overwrite_
+
+	_unknown_
+
+	Default: _[]_
+
+*confirm_all* = _true_ | _false_
+
+	Have everything confirmed that is not known to only read.
+
+	Default: _false_
+
+*hold_without_integration* = _true_ | _false_
+
+	Hold Enter back in shells that do not have the shell integration, going by the keys
+	that were typed. This may also happen in other programs that read lines.
+
+	Default: _true_
+
 # PROMPT
 
 This section documents the *[prompt]* table of the configuration file.
@@ -966,6 +1083,8 @@ Filters have the form _key:value_. Both can be negated, and everything must hold
 |  _in:ssh_, _in:nix,kube_, _-in:sudo_
 :  that ran in a shell of this kind or within one: _ssh_, _nix_, _kube_, _docker_,
    _sudo_, _su_ or _shell_
+|  _is:prod_
+:  that ran in production, also _is:confirmed_, _is:unguarded_ and _is:uncertain_
 |  _via:jump-\*_
 :  on a host that was reached through this one
 |  _as:root_
@@ -1302,6 +1421,9 @@ the last command scrolls to it, and one on _recording_ opens the history palette
 	on the rows of _blocks.context_rows_. In them _\*_ stands for any text and _?_
 	for one character, and case does not matter. The namespace is not looked at.
 	An empty list warns about none.
+
+	Superseded by *kube_contexts* in *[production]*. A list other than the default
+	counts there as well.
 
 	Default: _["\*prod\*", "\*production\*", "\*prd\*", "\*live\*"]_
 

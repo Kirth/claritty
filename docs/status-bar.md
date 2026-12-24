@@ -21,6 +21,8 @@ The options are documented in the `STATUS BAR` section of
 
 The environment is the same as on [context rows](shell-integration.md#context-rows).
 Kubernetes contexts that match one of `warn_contexts` are yellow in both places.
+`kube_contexts` in the [`[production]`](production.md) section supersedes that option: it also asks before
+risky commands. A list other than the default counts there as well.
 The defaults are broad, `*live*` is also in `delivery`; to choose others:
 
 ```toml

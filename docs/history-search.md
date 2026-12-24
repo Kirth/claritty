@@ -20,6 +20,7 @@ and everything has to hold.
 | `host:angar`, `host:.`, `host:controller-*` | by host; `.` is this machine, and the domain may be left out |
 | `branch:main`, `branch:.`, `branch:feat/*` | by git branch; `.` is the current one |
 | `in:ssh`, `in:nix,kube`, `-in:sudo` | that ran in a shell of this kind, or in one within it: `ssh`, `nix`, `kube`, `docker`, `sudo`, `su` or `shell`, see [scopes](scopes.md) |
+| `is:prod`, `-is:prod` | in [production](production.md), or not; also `is:confirmed`, `is:unguarded`, and `is:uncertain` if the scope may be another one |
 | `via:jump-1`, `via:10.0.*` | on a host that was reached through this one |
 | `as:root`, `as:deploy,post*` | as this user |
 | `since:2d`, `since:yesterday`, `since:2026-12-01`, `before:2026-12-01T09:30` | by start time; units are `m h d w`, dates are local time |

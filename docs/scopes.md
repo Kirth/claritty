@@ -14,6 +14,7 @@ the one below it. For every scope Claritty knows its kind, where it is, and how 
 - The first prompt in a scope and the first one after it have a
   [context row](shell-integration.md#context-rows) which says what happened: `entered nix shell`,
   `connected to jump-1`, `left jump-1`, `connection lost: jump-1`, `connection failed: jump-1`.
+- Scopes on hosts that are [production](production.md) are red.
 - What happens in a scope is a bit further to the right than what is around it, see
   [indentation](#indentation).
 - The [status bar](status-bar.md) shows the host the innermost shell is on.
