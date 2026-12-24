@@ -7,6 +7,9 @@ use claritty_core::{BlockId, CapturedOutput, CommandRecord};
 
 use crate::*;
 
+mod index;
+mod search;
+
 fn t(secs: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs)
 }
@@ -40,6 +43,11 @@ fn temp_store() -> (tempfile::TempDir, Store) {
 
 fn ids(results: &[CommandSummary]) -> Vec<String> {
     results.iter().map(|r| r.command.clone()).collect()
+}
+
+/// The query for something typed.
+fn typed(text: &str) -> Query {
+    parse(text, &Context::default()).query
 }
 
 /// A store with a spread of commands for the filter tests.
@@ -110,20 +118,20 @@ fn nullable_fields() {
 #[test]
 fn free_text_search() {
     let (_dir, store) = populated();
-    let q = |text: &str| {
-        ids(&store.query(&Query { text: Some(text.into()), ..Default::default() }).unwrap())
-    };
+    let q = |text: &str| ids(&store.query(&typed(text)).unwrap());
     assert_eq!(q("cargo"), ["cargo test --release", "cargo test", "cargo build"]);
-    assert_eq!(q("CARGO test"), ["cargo test --release", "cargo test"]);
+    assert_eq!(q("test cargo"), ["cargo test --release", "cargo test"]);
+    // An uppercase letter makes it sensitive to case.
+    assert_eq!(q("Cargo test"), Vec::<String>::new());
     // Substring, not just whole words.
     assert_eq!(q("depl"), ["make deploy"]);
     // Terms shorter than a trigram.
     assert_eq!(q("ls"), ["ls"]);
-    assert_eq!(q("s 1"), ["sleep 1"]);
+    assert_eq!(q("ee 1"), ["sleep 1"]);
     assert_eq!(q("cargo --rel"), ["cargo test --release"]);
     assert_eq!(q("nothing like it"), Vec::<String>::new());
-    // Quotes and LIKE wildcards are plain text.
-    assert_eq!(q("\"cargo"), Vec::<String>::new());
+    // Quotes within a word and LIKE wildcards are plain text.
+    assert_eq!(q("cargo\""), Vec::<String>::new());
     assert_eq!(q("%"), Vec::<String>::new());
     assert_eq!(q("_"), Vec::<String>::new());
     // Blank text means no filter.
@@ -138,11 +146,9 @@ fn search_terms_are_not_operators() {
     {
         store.insert(&new(record(command, "/", Some(0), index as u64))).unwrap();
     }
-    let search = |text: &str| {
-        ids(&store.query(&Query { text: Some(text.into()), ..Default::default() }).unwrap())
-    };
+    let search = |text: &str| ids(&store.query(&typed(text)).unwrap());
     assert_eq!(search("grep not"), ["grep NOT file"]);
-    assert_eq!(search("there\" and \"hi"), ["say \"hi there\" AND go"]);
+    assert_eq!(search("there\" and say"), ["say \"hi there\" AND go"]);
     // Long and short terms together.
     assert_eq!(search("grep x"), ["grep x"]);
     assert_eq!(search("file rep"), ["grep NOT file"]);
@@ -151,21 +157,17 @@ fn search_terms_are_not_operators() {
 #[test]
 fn search_follows_deletes() {
     let (_dir, mut store) = populated();
-    let found = store.query(&Query { text: Some("deploy".into()), ..Default::default() }).unwrap();
+    let found = store.query(&typed("deploy")).unwrap();
     assert_eq!(found.len(), 1);
     store.delete(found[0].id).unwrap();
-    assert!(
-        store
-            .query(&Query { text: Some("deploy".into()), ..Default::default() })
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store.query(&typed("deploy")).unwrap().is_empty());
 }
 
 #[test]
 fn cwd_filters() {
     let (_dir, store) = populated();
-    let q = |cwd| ids(&store.query(&Query { cwd: Some(cwd), ..Default::default() }).unwrap());
+    let q =
+        |cwd| ids(&store.query(&Query { cwd: Values::only(cwd), ..Default::default() }).unwrap());
 
     assert_eq!(q(CwdFilter::Exact("/home/u/proj".into())), ["cargo test", "cargo build"]);
     // Prefix includes subdirectories but not siblings that merely share the name prefix.
@@ -178,77 +180,6 @@ fn cwd_filters() {
     assert_eq!(q(CwdFilter::Prefix("/".into())).len(), 6);
     assert_eq!(q(CwdFilter::Exact("/home/u/projector".into())), ["ls"]);
     assert_eq!(q(CwdFilter::Exact("/nope".into())), Vec::<String>::new());
-}
-
-#[test]
-fn exit_filters() {
-    let (_dir, store) = populated();
-    let q = |exit| ids(&store.query(&Query { exit, ..Default::default() }).unwrap());
-    assert_eq!(q(ExitFilter::Failed), ["make deploy", "cargo test"]);
-    assert_eq!(q(ExitFilter::Succeeded), ["ls", "cargo test --release", "cargo build"]);
-    assert_eq!(q(ExitFilter::Any).len(), 6);
-}
-
-#[test]
-fn host_branch_and_time_filters() {
-    let (_dir, store) = populated();
-    let run = |q: Query| ids(&store.query(&q).unwrap());
-
-    assert_eq!(
-        run(Query { host: Some("build-02".into()), ..Default::default() }),
-        ["sleep 1", "make deploy"]
-    );
-    assert_eq!(
-        run(Query { branch: Some("main".into()), ..Default::default() }),
-        ["make deploy", "cargo test", "cargo build"]
-    );
-    assert_eq!(
-        run(Query { branch: Some("feature".into()), ..Default::default() }),
-        ["cargo test --release"]
-    );
-
-    // `since` is inclusive, `until` exclusive.
-    assert_eq!(
-        run(Query { since: Some(t(400)), ..Default::default() }),
-        ["sleep 1", "make deploy", "ls"]
-    );
-    assert_eq!(run(Query { until: Some(t(200)), ..Default::default() }), ["cargo build"]);
-    assert_eq!(
-        run(Query { since: Some(t(200)), until: Some(t(500)), ..Default::default() }),
-        ["ls", "cargo test --release", "cargo test"]
-    );
-}
-
-#[test]
-fn combined_filters() {
-    let (_dir, store) = populated();
-    let run = |q: Query| ids(&store.query(&q).unwrap());
-
-    let q = Query {
-        text: Some("cargo".into()),
-        cwd: Some(CwdFilter::Prefix("/home/u/proj".into())),
-        exit: ExitFilter::Failed,
-        branch: Some("main".into()),
-        host: Some("laptop".into()),
-        since: Some(t(0)),
-        until: Some(t(1000)),
-        ..Default::default()
-    };
-    assert_eq!(run(q.clone()), ["cargo test"]);
-
-    // Flip one condition at a time and the result is empty.
-    assert!(run(Query { text: Some("make".into()), ..q.clone() }).is_empty());
-    assert!(
-        run(Query {
-            exit: ExitFilter::Succeeded,
-            branch: Some("feature".into()),
-            cwd: Some(CwdFilter::Exact("/srv/app".into())),
-            ..q.clone()
-        })
-        .is_empty()
-    );
-    assert!(run(Query { host: Some("build-02".into()), ..q.clone() }).is_empty());
-    assert!(run(Query { since: Some(t(250)), ..q }).is_empty());
 }
 
 #[test]
@@ -323,12 +254,7 @@ fn delete_and_purge() {
 
     assert_eq!(store.purge(None).unwrap(), 3);
     assert_eq!(store.count().unwrap(), 0);
-    assert!(
-        store
-            .query(&Query { text: Some("cargo".into()), ..Default::default() })
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store.query(&typed("cargo")).unwrap().is_empty());
     // Still usable afterwards.
     store.insert(&new(record("again", "/", Some(0), 1))).unwrap();
     assert_eq!(store.count().unwrap(), 1);
@@ -644,13 +570,7 @@ fn reader_queries_while_writer_writes() {
                 let count = store.count().unwrap();
                 assert!(count >= max_seen, "count went backwards");
                 max_seen = count;
-                let rows = store
-                    .query(&Query {
-                        text: Some("cmd".into()),
-                        limit: Some(20),
-                        ..Default::default()
-                    })
-                    .unwrap();
+                let rows = store.query(&Query { limit: Some(20), ..typed("cmd") }).unwrap();
                 assert!(rows.len() <= 20);
                 for row in &rows {
                     store.output(row.id).unwrap();

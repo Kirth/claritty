@@ -2,26 +2,37 @@
 //!
 //! Finished commands arrive as [`claritty_core::CommandRecord`]s. [`Recorder`] redacts secrets,
 //! adds git context and writes them to a SQLite database on a background thread; [`Store`] reads
-//! them back with [`Query`].
+//! them back with a [`Query`], usually made from what somebody typed by [`parse`].
 //!
-//! Search over the command line uses an FTS5 index with the trigram tokenizer (substring match,
-//! case insensitive; terms shorter than three characters fall back to `LIKE`). Output text is
-//! stored but not indexed.
+//! Search uses FTS5 indexes with the trigram tokenizer over the command lines and the output, see
+//! `select` and `output_index`.
 
 mod config;
 mod error;
 mod git;
+mod output_index;
+mod pattern;
 mod query;
 mod recorder;
 mod redact;
+mod search;
+mod select;
 mod store;
 
 pub use config::{StoreConfig, default_db_path};
 pub use error::{Result, StoreError};
 pub use git::{GitContext, git_context};
-pub use query::{CommandSummary, CwdFilter, ExitFilter, Query, StoredCommand};
+pub use output_index::OutputIndex;
+pub use pattern::{Highlighter, Pattern};
+pub use query::{
+    BranchFilter, CommandSummary, Comparison, CwdFilter, CwdGlob, DurationFilter, ExitFilter,
+    Found, HostFilter, Query, SearchNote, StoredCommand, Values,
+};
 pub use recorder::{Recorder, RecorderHandle, local_hostname, new_session_id, same_host};
 pub use redact::{REDACTED, Redactor};
+pub use search::{
+    Context, Diagnostic, Key, Parsed, Token, TokenKind, TokenState, parse, set_filter,
+};
 pub use store::{NewCommand, SCHEMA_VERSION, Store};
 
 #[cfg(test)]
