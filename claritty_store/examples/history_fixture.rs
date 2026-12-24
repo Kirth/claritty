@@ -199,7 +199,9 @@ fn fill_old(path: &Path, rows: u64, dir: &Path) -> Result<()> {
     let conn = rusqlite::Connection::open(path)?;
     conn.execute_batch(
         "DROP TRIGGER output_fts_insert; DROP TRIGGER output_fts_delete; DROP TABLE output_fts; \
-         DROP TABLE output_index; DROP INDEX commands_scopes; ALTER TABLE commands DROP COLUMN scopes;",
+         DROP TABLE output_index; DROP TRIGGER scope_chains_delete; DROP INDEX commands_scope_chain; \
+         ALTER TABLE commands DROP COLUMN scope_chain; DROP INDEX scope_chains_hash; \
+         DROP TABLE scope_chains;",
     )?;
     let mut insert = conn.prepare(
         "INSERT INTO commands (session_id, block_id, command, cwd, host, git_branch, git_commit, \
