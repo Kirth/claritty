@@ -187,6 +187,9 @@ pub struct ShellEnvironment {
     /// Git branch of the working directory, or the short hash of a detached `HEAD`.
     pub branch: Option<String>,
 
+    /// Home directory of the shell's user.
+    pub home: Option<String>,
+
     /// Other facts, ordered by key.
     facts: Vec<(EnvironmentKey, String)>,
 }
@@ -208,6 +211,8 @@ impl ShellEnvironment {
             }
             if key == b"branch" {
                 environment.branch = Some(value);
+            } else if key == b"home" {
+                environment.home = Some(value);
             } else if let Some(key) =
                 EnvironmentKey::ALL.into_iter().find(|known| known.name().as_bytes() == key)
             {
@@ -229,14 +234,14 @@ impl ShellEnvironment {
         Some(&self.facts[index].1)
     }
 
-    /// Everything but the branch, ordered by key.
+    /// Everything but the branch and the home directory, ordered by key.
     pub fn iter(&self) -> impl Iterator<Item = (EnvironmentKey, &str)> {
         self.facts.iter().map(|(key, value)| (*key, value.as_str()))
     }
 
     /// Whether nothing is known, not even a branch.
     pub fn is_empty(&self) -> bool {
-        self.branch.is_none() && self.facts.is_empty()
+        self.branch.is_none() && self.home.is_none() && self.facts.is_empty()
     }
 
     /// The first fact that is not the same in `other`, apart from the branch.
@@ -252,6 +257,7 @@ impl ShellEnvironment {
     /// Bytes of text held.
     pub fn text_bytes(&self) -> usize {
         self.branch.as_ref().map_or(0, String::len)
+            + self.home.as_ref().map_or(0, String::len)
             + self.facts.iter().map(|(_, value)| value.len()).sum::<usize>()
     }
 }
@@ -516,6 +522,8 @@ mod tests {
         assert_eq!(env.get(EnvironmentKey::KubeContext), Some("prod-eu"));
         assert_eq!(env.get(EnvironmentKey::AwsProfile), None);
         assert_eq!(env.text_bytes(), 7 + 6 + 7 + 3);
+
+        assert_eq!(environment("home=/home/a%20b").home.as_deref(), Some("/home/a b"));
 
         // Nothing at all is an environment as well, the last value counts, junk does not.
         assert!(environment("").is_empty());

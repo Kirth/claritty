@@ -279,6 +279,7 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
         pairs+=(venv "${value##*/}")
         value=${CONDA_DEFAULT_ENV-}
         [[ $value == base ]] || pairs+=(conda "${value##*/}")
+        pairs+=(home "${HOME-}")
 
         local IFS=$'\1'
         facts="${pairs[*]}"

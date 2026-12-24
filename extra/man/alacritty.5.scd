@@ -11,9 +11,11 @@ can be found at _https://toml.io/en/v1.1.0_.
 
 # LOCATION
 
-Alacritty doesn't create the config file for you, but it looks for one in the
-following locations on UNIX systems:
+Claritty doesn't create the config file for you, but it looks for one in the
+following locations on UNIX systems and uses the first one it finds:
 
+. _$XDG_CONFIG_HOME/claritty/claritty.toml_
+. _$HOME/.config/claritty/claritty.toml_
 . _$XDG_CONFIG_HOME/alacritty/alacritty.toml_
 . _$XDG_CONFIG_HOME/alacritty.toml_
 . _$HOME/.config/alacritty/alacritty.toml_
@@ -22,7 +24,14 @@ following locations on UNIX systems:
 
 On Windows, the config file will be looked for in:
 
+. _%APPDATA%\\claritty\\claritty.toml_
 . _%APPDATA%\\alacritty\\alacritty.toml_
+
+Only one of them is read: with a _claritty.toml_ the one of Alacritty is ignored
+entirely. To share settings between them, import it:
+
+	*[general]*++
+import = [_"~/.config/alacritty/alacritty.toml"_]
 
 # GENERAL
 
@@ -305,18 +314,18 @@ Colors are specified using their hexadecimal values with a _#_ prefix: _#RRGGBB_
 
 	*foreground* = _"<string>"_
 
-		Default: _"#d8d8d8"_
+		Default: _"#c8d0dc"_
 
 	*background* = _"<string>"_
 
-		Default: _"#181818"_
+		Default: _"#141a24"_
 
 	*dim_foreground* = _"<string>"_
 
 		If this is not set, the color is automatically calculated based on the
 		foreground color.
 
-		Default: _"#828482"_
+		Default: _"#848991"_
 
 	*bright_foreground* = _"<string>"_
 
@@ -396,7 +405,7 @@ Colors are specified using their hexadecimal values with a _#_ prefix: _#RRGGBB_
 	Color used for the footer bar on the bottom, used by search regex input,
 	hyperlink URI preview, etc.
 
-	Default: { foreground = _"#181818"_, background = _"#d8d8d8"_ }
+	Default: { foreground = _"#141a24"_, background = _"#c8d0dc"_ }
 
 *selection* = { text = _"<string>"_, background = _"<string>"_ }
 
@@ -412,42 +421,42 @@ Colors are specified using their hexadecimal values with a _#_ prefix: _#RRGGBB_
 	This section documents the *[colors.normal]* table of the configuration.
 
 	*black* = _"<string>"_
-		Default: _"#181818"_
+		Default: _"#1c2431"_
 	*red* = _"<string>"_
-		Default: _"#ac4242"_
+		Default: _"#e8716f"_
 	*green* = _"<string>"_
-		Default: _"#90a959"_
+		Default: _"#86c47e"_
 	*yellow* = _"<string>"_
-		Default: _"#f4bf75"_
+		Default: _"#e3b25a"_
 	*blue* = _"<string>"_
-		Default: _"#6a9fb5"_
+		Default: _"#7fb0f0"_
 	*magenta* = _"<string>"_
-		Default: _"#aa759f"_
+		Default: _"#b497e0"_
 	*cyan* = _"<string>"_
-		Default: _"#75b5aa"_
+		Default: _"#56c7c2"_
 	*white* = _"<string>"_
-		Default: _"#d8d8d8"_
+		Default: _"#c8d0dc"_
 
 *bright*
 
 	This section documents the *[colors.bright]* table of the configuration.
 
 	*black* = _"<string>"_
-		Default: _"#6b6b6b"_
+		Default: _"#6f7b8e"_
 	*red* = _"<string>"_
-		Default: _"#c55555"_
+		Default: _"#f08b89"_
 	*green* = _"<string>"_
-		Default: _"#aac474"_
+		Default: _"#a0d699"_
 	*yellow* = _"<string>"_
-		Default: _"#feca88"_
+		Default: _"#efc57a"_
 	*blue* = _"<string>"_
-		Default: _"#82b8c8"_
+		Default: _"#8fb8f5"_
 	*magenta* = _"<string>"_
-		Default: _"#c28cb8"_
+		Default: _"#c8b0ee"_
 	*cyan* = _"<string>"_
-		Default: _"#93d3c3"_
+		Default: _"#7fd9d4"_
 	*white* = _"<string>"_
-		Default: _"#f8f8f8"_
+		Default: _"#e6ebf2"_
 
 *dim*
 
@@ -457,21 +466,21 @@ Colors are specified using their hexadecimal values with a _#_ prefix: _#RRGGBB_
 	on the _normal_ colors.
 
 	*black* = _"<string>"_
-		Default: _"#0f0f0f"_
+		Default: _"#131820"_
 	*red* = _"<string>"_
-		Default: _"#712b2b"_
+		Default: _"#9b4b4a"_
 	*green* = _"<string>"_
-		Default: _"#5f6f3a"_
+		Default: _"#598354"_
 	*yellow* = _"<string>"_
-		Default: _"#a17e4d"_
+		Default: _"#97773c"_
 	*blue* = _"<string>"_
-		Default: _"#456877"_
+		Default: _"#5575a0"_
 	*magenta* = _"<string>"_
-		Default: _"#704d68"_
+		Default: _"#786595"_
 	*cyan* = _"<string>"_
-		Default: _"#4d7770"_
+		Default: _"#398581"_
 	*white* = _"<string>"_
-		Default: _"#8e8e8e"_
+		Default: _"#858b93"_
 
 *indexed_colors* = [{ index = _<integer>_, color = _"<string>"_ },]
 
@@ -1010,6 +1019,10 @@ hold _Shift_ to use links.
 	prompt yet. That needs the shell integration. In all other cases, and always
 	if this is _false_, they are only put at the prompt, like everything else.
 	The menu says so.
+
+	Paths below the working directory of the shell are relative to it. For _cd_
+	there is also _.._ and _~_, the latter if the shell integration says that it
+	is the same directory for the shell.
 
 	Default: _true_
 

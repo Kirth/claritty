@@ -12,7 +12,7 @@ run_in_term "$LS"
 find_output docs "$LS"
 open_menu "$COL" "$ROW"
 key Return
-ran "cd '$demo/docs'"
+ran "cd 'docs'"
 shot cd                                # 01
 cwd_is "$demo/docs"
 run_in_term 'cd ..'
@@ -37,12 +37,12 @@ shot listed                            # 03
 type_text 'echo '
 find_output docs "$LS"
 double_click_link "$COL" "$ROW"
-pasted "echo cd '$demo/docs'"
+pasted "echo cd '.'"
 shot typed                             # 04
 open_menu "$COL" "$ROW"
 shot typed-menu                        # 05
 key l
-pasted "ls -l '$demo/docs'"
+pasted "ls -l '.'"
 nothing_ran
 key ctrl+u
 
@@ -50,14 +50,14 @@ run_in_term 'clear; cd ..'
 run_in_term 'printf "%s\n" "src/main.rs:2:5: note"'
 open_menu 4 1
 key Return
-pasted "nvim '+call cursor(2,5)' '$demo/src/main.rs'"
+pasted "nvim '+call cursor(2,5)' 'src/main.rs'"
 key ctrl+u
 open_menu 4 1
 mouse_move_cell 15 9
 shot mouse-in-menu                     # 06
 be_button_down 1
 be_button_up 1
-pasted "'$demo/src/main.rs'" 2   # the first one was in the editor command
+pasted "'src/main.rs'" 2   # the first one was in the editor command
 shot inserted                          # 07
 key ctrl+u
 open_menu 4 1

@@ -178,6 +178,7 @@ fn environment_is_reported() {
         ]
         .map(|(key, value)| (key, value.to_owned()));
         assert_eq!(facts(&session), expected, "{shell}\n{}", session.dump());
+        assert_eq!(session.term.shell_home(), home.path().to_str(), "{shell}");
         assert!(!session.dump().contains("hunter2"));
 
         let get =

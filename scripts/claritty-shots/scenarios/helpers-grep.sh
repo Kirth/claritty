@@ -18,13 +18,13 @@ heading=$ROW
 hover 1 $((heading + 1))
 shot heading                           # 01
 double_click_link 1 $((heading + 1))
-pasted "nvim +12 '$demo/src/a.txt'"
+pasted "nvim +12 'src/a.txt'"
 nothing_ran
 key ctrl+c
 wait_for_prompt
 at 'docs/a.txt'
 double_click_link 1 $((ROW + 2))
-pasted "nvim +20 '$demo/docs/a.txt'"
+pasted "nvim +20 'docs/a.txt'"
 key ctrl+c
 wait_for_prompt
 inserts 'src/a.txt' "$demo/src/a.txt"

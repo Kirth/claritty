@@ -123,8 +123,9 @@ helpers, and have to stay that way:
 1. **Nothing is offered until it was found to exist.** A helper only makes proposals.
 2. **Nothing from the output is executed.** Actions put text at the prompt, where it can be read
    before pressing Return, with paths in single quotes. There are exactly two commands that also run,
-   `cd '<path>'` and `ls -l '<path>'`, for a directory on this machine that was found to exist. They
-   do so only if the shell integration says that nothing was typed at the prompt: a click never runs
+   `cd '<path>'` and `ls -l '<path>'`, for a directory on this machine that was found to exist. The
+   path is relative if it is in the working directory of the prompt; `cd` may also get `..` or
+   `~/'<path>'`. They do so only if the shell integration says that nothing was typed at the prompt: a click never runs
    what the user typed. `links.execute = false` turns this off. One more action hands a file to the
    desktop's default application. For executables and launchers that is never what a double click or
    a click with *Control* does, it has to be picked from the menu.

@@ -57,6 +57,7 @@ Control characters are removed.
 | `azure`      | `AZURE_SUBSCRIPTION_NAME`, or `AZURE_SUBSCRIPTION`                        |
 | `venv`       | Last component of `VIRTUAL_ENV`                                           |
 | `conda`      | Last component of `CONDA_DEFAULT_ENV`, unless it is `base`                |
+| `home`       | `HOME`, so that Claritty knows whether `~` means the same to the shell    |
 
 Nothing else from the environment is sent. The scripts start no program to find these out: they read
 `.git/HEAD` and the Kubernetes configuration (up to 8 files of 256 KiB) themselves.

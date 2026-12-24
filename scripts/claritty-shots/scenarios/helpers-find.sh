@@ -31,5 +31,5 @@ inserts 'a b.txt' "$demo/src/docs/inner/a b.txt" 1
 # A directory: this runs right away.
 at 'inner'
 double_click_link $((COL + 1)) "$ROW"
-ran "cd '$demo/src/docs/inner'"
+ran "cd 'src/docs/inner'"
 cwd_is "$demo/src/docs/inner"

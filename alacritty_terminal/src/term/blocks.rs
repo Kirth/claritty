@@ -339,6 +339,10 @@ pub struct Blocks {
     /// Environment as last reported.
     environment: Arc<ShellEnvironment>,
 
+    /// Home directory the shell reported, unless a command ran since then: that may have been
+    /// another shell, which does not report it.
+    shell_home: Option<String>,
+
     /// Output capture of the running command.
     pub(super) capture: Option<Capture>,
     capture_limit: usize,
@@ -362,6 +366,7 @@ impl Blocks {
             working_directory: None,
             host: None,
             environment: Arc::default(),
+            shell_home: None,
             capture: None,
             capture_limit,
             prune_threshold: MIN_PRUNE_THRESHOLD,
@@ -498,6 +503,11 @@ impl<T> Term<T> {
     /// Environment of the shell as it last reported it: the branch, a Nix shell, cloud profiles.
     pub fn shell_environment(&self) -> &ShellEnvironment {
         self.blocks.environment()
+    }
+
+    /// Home directory of the shell whose prompt is showing, if it reported one.
+    pub fn shell_home(&self) -> Option<&str> {
+        self.blocks.shell_home.as_deref()
     }
 
     /// The most recently finished block, while it is still known.
@@ -1197,7 +1207,9 @@ impl<T: EventListener> Term<T> {
     }
 
     /// `OSC 133 ; P ; k=e`: what the shell knows about its environment.
-    fn set_environment(&mut self, environment: ShellEnvironment) {
+    fn set_environment(&mut self, mut environment: ShellEnvironment) {
+        // Only the prompt that is showing needs it, so blocks do not keep it.
+        self.blocks.shell_home = environment.home.take();
         if *self.blocks.environment == environment {
             return;
         }
@@ -1399,6 +1411,7 @@ impl<T: EventListener> Term<T> {
 
         self.mark_cursor(id, RowKind::Output);
 
+        self.blocks.shell_home = None;
         let (cwd, host) = (self.blocks.cwd(), self.blocks.host.clone());
         let environment = self.blocks.environment.clone();
         let Some(block) = self.blocks.get_mut(id) else { return };
@@ -2075,6 +2088,25 @@ mod tests {
         h.report("c", "/x", "branch=two");
         assert_eq!(h.term.blocks().active().unwrap().branch(), Some("one"));
         assert_eq!(h.term.shell_environment().branch.as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn home_is_known_until_a_command_runs() {
+        let mut h = Harness::new(20, 10);
+        assert_eq!(h.term.shell_home(), None);
+        h.report("a", "/x", "home=/home/me&branch=main");
+        h.prompt();
+        assert_eq!(h.term.shell_home(), Some("/home/me"));
+        assert_eq!(h.term.shell_environment().home, None);
+        h.feed(&format!("sudo -s\r\n{C}"));
+        assert_eq!(h.term.shell_home(), None);
+        // A shell that reports nothing but its prompt.
+        h.prompt();
+        assert_eq!(h.term.shell_home(), None);
+
+        h.report("a", "/x", "home=/home/me");
+        h.feed("\x1b]7;file://b/x\x07");
+        assert_eq!(h.term.shell_home(), None);
     }
 
     #[test]

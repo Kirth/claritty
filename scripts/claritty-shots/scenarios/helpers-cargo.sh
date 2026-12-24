@@ -56,4 +56,4 @@ edits 'member/src/lib.rs:2' "'+call cursor(2,5)'" "$demo/member/src/lib.rs"
 # What a test prints is read by the default helper.
 at 'see src/lib.rs'
 insert_link $((COL + 5)) "$ROW"
-pasted "'$demo/member/src/lib.rs'"
+pasted "'src/lib.rs'"

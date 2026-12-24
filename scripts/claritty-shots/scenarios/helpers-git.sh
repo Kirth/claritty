@@ -53,5 +53,6 @@ inserts 'b/src/numbers.txt' "$demo/src/numbers.txt"
 
 # Through filters, and behind `cd`.
 show 'cd src && git status -s | grep -v docs | cat'
+SHOWN_IN=$demo/src
 inserts '"new file.rs"' "$demo/src/new file.rs"
 shot pipeline                          # 11

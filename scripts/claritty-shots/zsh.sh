@@ -73,7 +73,7 @@ zsh_scenario() {
   wait_for_input
   PROMPTS_SEEN=$(prompt_count)
   double_click_link $((COL + 1)) "$ROW"
-  expect_run "cd '$demo/docs'"
+  expect_run "cd 'docs'"
   shot cd                                # 06
   cwd_is "$demo/docs"
 

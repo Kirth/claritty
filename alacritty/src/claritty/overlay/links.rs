@@ -36,6 +36,7 @@
 //! are links if they happen to exist in the local directory it was started in.
 
 use std::ops::RangeInclusive;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::Rect;
@@ -74,7 +75,7 @@ pub(super) use menu::abbreviate_home;
 pub(super) use menu::{MARGIN, SMALL, paint_frame};
 
 use card::Card;
-use command::Editor;
+use command::{Editor, Place};
 use details::Details;
 use entity::{Anchor, Entity, Expect, Position};
 use helpers::{Item, generic};
@@ -103,6 +104,8 @@ pub struct LinksLayer {
     at_prompt: bool,
     /// And nothing was typed yet, as far as can be told.
     prompt_empty: bool,
+    /// Where that shell is, as of the last frame with a link.
+    place: Place,
 
     /// Link under the pointer.
     hover: Option<Link>,
@@ -159,6 +162,7 @@ impl LinksLayer {
             selecting: false,
             at_prompt: false,
             prompt_empty: false,
+            place: Place::default(),
             hover: None,
             unresolved: false,
             on_chip: false,
@@ -323,6 +327,10 @@ impl LinksLayer {
         let previous = std::mem::replace(&mut self.looked_at, looked_at);
         self.check_arrival(previous, link.as_ref());
         self.hover = link;
+        if self.hover.is_some() || self.menu.is_some() {
+            let home = self.home.as_deref().map(Path::new);
+            self.place = Place::of(terminal, self.local_host.as_deref(), home);
+        }
         self.update_card();
 
         if frame.pointer.is_none() {
@@ -416,9 +424,11 @@ impl LinksLayer {
     /// Do what an item of the menu says.
     fn carry_out(&mut self, item: MenuItem, link: &Link, actions: &mut Vec<OverlayAction>) {
         let runs = self.runs_commands();
-        if carry_out(item, &link.target, link.position, &self.editor, runs, actions) {
+        let place = &self.place;
+        if carry_out(item, &link.target, link.position, &self.editor, place, runs, actions) {
             // Another click could come before the shell reacts.
             self.prompt_empty = false;
+            self.place = Place::default();
         }
     }
 
@@ -655,10 +665,11 @@ pub(super) fn carry_out(
     target: &Target,
     position: Option<Position>,
     editor: &Editor,
+    place: &Place,
     runs: bool,
     actions: &mut Vec<OverlayAction>,
 ) -> bool {
-    actions.push(item.action(target, position, editor));
+    actions.push(item.action(target, position, editor, place));
     let runs = runs && item.is_runnable();
     if runs {
         actions.push(OverlayAction::WriteToPty(b"\r".to_vec()));

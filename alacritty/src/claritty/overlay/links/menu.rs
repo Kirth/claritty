@@ -7,7 +7,7 @@ use egui::{
     pos2, vec2,
 };
 
-use crate::claritty::overlay::links::command::{Editor, quote};
+use crate::claritty::overlay::links::command::{Editor, Place, quote};
 use crate::claritty::overlay::links::entity::Position;
 use crate::claritty::overlay::links::resolve::{EntryCount, Kind, Target};
 use crate::claritty::overlay::{FrameInfo, OverlayAction, Theme};
@@ -123,13 +123,16 @@ impl Item {
         target: &Target,
         position: Option<Position>,
         editor: &Editor,
+        place: &Place,
     ) -> OverlayAction {
         let path = &target.path;
         match self {
-            Self::ChangeDirectory => OverlayAction::Paste(format!("cd {}", quote(path))),
-            Self::ListContents => OverlayAction::Paste(format!("ls -l {}", quote(path))),
-            Self::Edit => OverlayAction::Paste(editor.command_line(path, position)),
-            Self::InsertPath => OverlayAction::Paste(quote(path)),
+            Self::ChangeDirectory => OverlayAction::Paste(place.change_directory(path)),
+            Self::ListContents => {
+                OverlayAction::Paste(format!("ls -l {}", quote(&place.name(path))))
+            },
+            Self::Edit => OverlayAction::Paste(editor.command_line(&place.name(path), position)),
+            Self::InsertPath => OverlayAction::Paste(quote(&place.name(path))),
             Self::CopyPath => OverlayAction::CopyToClipboard(path.clone()),
             Self::Open => OverlayAction::Spawn { program: OPENER.into(), args: vec![path.clone()] },
         }
@@ -417,7 +420,7 @@ mod tests {
     fn actions_quote_paths() {
         let editor = Editor::Command("vi".into());
         let target = target("/tmp/a'; $(x)", Kind::Directory);
-        let paste = |item: Item| match item.action(&target, None, &editor) {
+        let paste = |item: Item| match item.action(&target, None, &editor, &Place::default()) {
             OverlayAction::Paste(text) => text,
             action => panic!("{action:?}"),
         };
@@ -426,7 +429,7 @@ mod tests {
         assert_eq!(paste(Item::InsertPath), r"'/tmp/a'\''; $(x)'");
         assert_eq!(paste(Item::Edit), r"vi '/tmp/a'\''; $(x)'");
         assert!(matches!(
-            Item::Open.action(&target, None, &editor),
+            Item::Open.action(&target, None, &editor, &Place::default()),
             OverlayAction::Spawn { args, .. } if args == [target.path.clone()]
         ));
     }

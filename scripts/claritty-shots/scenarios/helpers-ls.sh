@@ -35,7 +35,7 @@ same 01-none 06-closed
 
 find_screen "'my files'" "$LS"
 hold ctrl click_link $((COL + 3)) "$ROW"
-ran "cd '$demo/my files'"
+ran "cd 'my files'"
 shot cd                                # 07
 run_in_term 'cd ..'
 
@@ -44,7 +44,7 @@ run_in_term 'clear'
 run_in_term 'ls src/'
 find_screen README.md 'ls src/'
 insert_link $((COL + 2)) "$ROW"
-pasted "$demo/src/README.md"
+pasted "'src/README.md'"
 shot below-argument                    # 08
 nothing_ran
 key ctrl+c

@@ -14,12 +14,12 @@ shot hover                             # 01
 # A parent directory, right away.
 PROMPTS_SEEN=$(prompt_count)
 bar_click 135
-ran "cd '$HOME_DIR/Computer/it'\\''s here'"
+ran 'cd ..'
 cwd_is "$HOME_DIR/Computer/it's here"
 wait_for_input
 PROMPTS_SEEN=$(prompt_count)
 bar_click 15
-ran "cd '$HOME_DIR'"
+ran 'cd ../..'
 cwd_is "$HOME_DIR"
 
 # Only at an empty prompt.
@@ -29,7 +29,7 @@ wait_for_input
 type_text 'echo '
 PROMPTS_SEEN=$(prompt_count)
 bar_click 48
-pasted "echo cd '$HOME_DIR/demo'"
+pasted 'echo cd ..'
 sleep_ms 300
 nothing_ran
 shot pasted                            # 02
@@ -51,7 +51,7 @@ sleep_ms 400
 shot menu                              # 03
 PROMPTS_SEEN=$(prompt_count)
 key i
-pasted "'$HOME_DIR/demo'" 2
+pasted "'$HOME_DIR/demo'"
 nothing_ran
 key ctrl+c
 wait_for_prompt

@@ -27,7 +27,7 @@ key Escape
 # A double click changes to the directory of the row.
 PROMPTS_SEEN=$(prompt_count)
 double_click_link 3 0
-ran "cd '$demo'"
+ran "cd ~/'demo'"
 cwd_is "$demo"
 
 # Copied text has an empty line where the chips are.

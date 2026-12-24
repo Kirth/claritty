@@ -12,7 +12,7 @@ hover 3 1
 shot generic                           # 02
 differ 01-none 02-generic
 insert_link 3 1
-pasted "$demo/README.md"
+pasted "'README.md'"
 key ctrl+c
 wait_for_prompt
 

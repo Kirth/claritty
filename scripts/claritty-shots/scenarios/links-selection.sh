@@ -46,7 +46,7 @@ same 01-none 07-single-click
 
 # A double click on a link does what is first in its menu, without selecting the word.
 double_click_link 1 0
-pasted "cd '$demo/docs'"
+pasted "cd 'docs'"
 nothing_ran
 key ctrl+u
 hover 60 10
@@ -55,7 +55,7 @@ same 01-none 08-double-click-link
 # One more click selects the line.
 hover 1 0
 be_button_down 1; be_button_up 1; be_button_down 1; be_button_up 1; be_button_down 1; be_button_up 1
-pasted "cd '$demo/docs'" 2
+pasted "cd 'docs'" 2
 nothing_ran
 key ctrl+u
 hover 60 10

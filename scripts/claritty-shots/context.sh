@@ -94,7 +94,7 @@ context_status_scenario() {
   # A click on `Computer` in the bar.
   PROMPTS_SEEN=$(prompt_count)
   bar_click 60
-  ran "cd '$HOME_DIR/Computer'"
+  ran 'cd ..'
   mouse_move_cell 90 15
   sleep_ms 400
   shot breadcrumb                        # 04

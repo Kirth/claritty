@@ -39,7 +39,7 @@ use claritty_store::local_hostname;
 use crate::claritty::history_cli::local_time_parts;
 use crate::claritty::overlay::blocks::{elapsed, until_next_second};
 use crate::claritty::overlay::context::badges;
-use crate::claritty::overlay::links::command::Editor;
+use crate::claritty::overlay::links::command::{Editor, Place};
 use crate::claritty::overlay::links::menu::{self, Header, Item as MenuItem};
 use crate::claritty::overlay::links::reader::Reader;
 use crate::claritty::overlay::links::resolve::{Kind, Target};
@@ -141,6 +141,8 @@ pub struct StatusBarLayer {
     menu: Option<Menu>,
     /// The prompt as of the last frame, while there is a menu.
     prompt: Prompt,
+    /// Where the shell is, as of the same time.
+    place: Place,
 }
 
 #[derive(Default)]
@@ -269,6 +271,7 @@ impl StatusBarLayer {
             ready: Vec::new(),
             menu: None,
             prompt: Prompt::default(),
+            place: Place::default(),
         }
     }
 
@@ -339,6 +342,7 @@ impl StatusBarLayer {
 
         if self.clicked.is_some() || self.menu.is_some() {
             self.prompt = Prompt::of(terminal, self.local_host.as_deref());
+            self.place = Place::of(terminal, self.local_host.as_deref(), self.home.as_deref());
         }
         if let Some(click) = self.clicked.take() {
             self.carry_out(terminal, click);
@@ -559,7 +563,8 @@ impl StatusBarLayer {
                 {
                     let runs = self.execute && self.prompt.is_empty;
                     let item = MenuItem::ChangeDirectory;
-                    carry_out(item, &target, None, &self.editor, runs, &mut self.ready);
+                    let ready = &mut self.ready;
+                    carry_out(item, &target, None, &self.editor, &self.place, runs, ready);
                 }
             },
             Click::ScrollTo(block) => self.ready.extend(scroll_to(terminal, block)),
@@ -698,7 +703,7 @@ impl StatusBarLayer {
             .map(|item| (item, item.label(target, None, runs)))
             .collect();
         if let Some(item) = menu::show(ctx, frame, (*anchor, *anchor), header, &items, selected) {
-            carry_out(item, target, None, &self.editor, runs, actions);
+            carry_out(item, target, None, &self.editor, &self.place, runs, actions);
             self.menu = None;
             ctx.request_repaint();
         }

@@ -65,9 +65,11 @@ set of features with high performance.
 
 	Specify alternative configuration file.
 
-	Alacritty doesn't create the config file for you, but it looks for one in the
-	following locations on UNIX systems:
+	Claritty doesn't create the config file for you, but it looks for one in the
+	following locations on UNIX systems and uses the first one it finds:
 
+		. _$XDG_CONFIG_HOME/claritty/claritty.toml_
+		. _$HOME/.config/claritty/claritty.toml_
 		. _$XDG_CONFIG_HOME/alacritty/alacritty.toml_
 		. _$XDG_CONFIG_HOME/alacritty.toml_
 		. _$HOME/.config/alacritty/alacritty.toml_
@@ -76,6 +78,7 @@ set of features with high performance.
 
 	On Windows, the config file will be looked for in:
 
+		. _%APPDATA%\\claritty\\claritty.toml_
 		. _%APPDATA%\\alacritty\\alacritty.toml_
 
 *--embed* _<PARENT>_

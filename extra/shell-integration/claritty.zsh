@@ -201,6 +201,7 @@ function _claritty_report_environment {
         venv "${${VIRTUAL_ENV-}:t}"
     )
     [[ ${CONDA_DEFAULT_ENV-} == base ]] || pairs+=(conda "${${CONDA_DEFAULT_ENV-}:t}")
+    pairs+=(home "${HOME-}")
 
     facts=${(pj:\0:)pairs}
     if [[ $facts != "$_claritty_facts" ]]; then

@@ -15,7 +15,7 @@ hover 3 "$line"
 shot nested-file                       # 02
 differ 01-none 02-nested-file
 insert_link 3 "$line"
-pasted "$demo/src/README.md"
+pasted "'src/README.md'"
 nothing_ran
 key ctrl+c
 wait_for_prompt

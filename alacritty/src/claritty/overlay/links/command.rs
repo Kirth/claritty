@@ -3,12 +3,20 @@
 //! Terminal output is untrusted, and so are the names of files. All text that goes to the shell
 //! from here is a fixed template, or one from the user's configuration, with a single path
 //! quoted by [`quote`] and numbers. The layer lets two of the fixed templates run, `cd` and `ls -l`.
+//!
+//! Paths are as short as [`Place`] can make them.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use log::warn;
 
+use alacritty_terminal::term::Term;
+
 use crate::claritty::overlay::links::entity::Position;
+use crate::claritty::overlay::links::is_local;
+
+/// Directories above the shell's own that are written as `..`.
+const MAX_PARENTS: usize = 3;
 
 /// Quote text as one word for POSIX shells and fish.
 ///
@@ -26,6 +34,83 @@ pub fn quote(text: &str) -> String {
     }
     quoted.push('\'');
     quoted
+}
+
+/// Where the shell is that reads the command lines, as far as that is known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    /// Working directory of a shell on this machine.
+    directory: Option<PathBuf>,
+    /// What `~` stands for there, only if it is the home directory of the terminal as well.
+    home: Option<PathBuf>,
+}
+
+impl Place {
+    /// The shell whose prompt is showing. `home` is the home directory of the terminal.
+    pub fn of<T>(terminal: &Term<T>, local_host: Option<&str>, home: Option<&Path>) -> Self {
+        let directory = terminal.working_directory();
+        let directory = directory.filter(|dir| is_local(dir.host.as_deref(), local_host));
+        let Some(directory) = directory else { return Self::default() };
+        let home = home.filter(|home| terminal.shell_home().map(Path::new) == Some(home));
+        Self { directory: Some(directory.path.clone()), home: home.map(Path::to_owned) }
+    }
+
+    /// The path relative to the working directory, if it is there or below.
+    fn below(&self, path: &str) -> Option<String> {
+        let relative = strip(path, self.directory.as_deref()?)?;
+        Some(match relative.chars().next() {
+            None => ".".into(),
+            // These would be options, or an entry of the directory stack in zsh.
+            Some('-' | '+') => format!("./{relative}"),
+            Some(_) => relative,
+        })
+    }
+
+    /// `..` for a directory that is not far above the working directory.
+    fn parents(&self, path: &str) -> Option<String> {
+        let directory = self.directory.as_deref().filter(|directory| is_plain(directory))?;
+        let mut above = directory.ancestors().enumerate().skip(1).take(MAX_PARENTS);
+        let (levels, _) = above.find(|(_, above)| *above == Path::new(path))?;
+        Some(vec![".."; levels].join("/"))
+    }
+
+    /// A path starting with `~`, which is not quoted as the shell has to replace it.
+    fn below_home(&self, path: &str) -> Option<String> {
+        // Nothing gets shorter if this is the root.
+        let home = self.home.as_deref().filter(|home| home.parent().is_some())?;
+        let rest = strip(path, home)?;
+        Some(if rest.is_empty() { "~".into() } else { format!("~/{}", quote(&rest)) })
+    }
+
+    /// How to name a path for any program, not quoted yet.
+    pub fn name(&self, path: &str) -> String {
+        self.below(path).unwrap_or_else(|| path.into())
+    }
+
+    /// Command line that changes to a directory.
+    ///
+    /// Only `cd` gets paths with `..`: it goes back the way the shell came if there was a symbolic
+    /// link on it, while other programs end up elsewhere.
+    pub fn change_directory(&self, path: &str) -> String {
+        let below = self.below(path).map(|path| quote(&path));
+        let path = below
+            .or_else(|| self.parents(path))
+            .or_else(|| self.below_home(path))
+            .unwrap_or_else(|| quote(path));
+        format!("cd {path}")
+    }
+}
+
+/// Whether a path is absolute and names every directory on its way.
+fn is_plain(path: &Path) -> bool {
+    path.is_absolute() && !path.components().any(|component| component == Component::ParentDir)
+}
+
+/// The part of a path behind a directory it is in, empty if it is that directory.
+fn strip(path: &str, directory: &Path) -> Option<String> {
+    let path = Path::new(path);
+    let rest = path.strip_prefix(directory).ok()?;
+    (is_plain(path) && is_plain(directory)).then(|| rest.to_str().map(Into::into))?
 }
 
 /// How to open a file in the user's editor.
@@ -155,6 +240,91 @@ mod tests {
         "/tmp/''\\\\''",
         "/tmp/ünï ~ # & | < >",
     ];
+
+    fn place(directory: &str, home: Option<&str>) -> Place {
+        Place { directory: Some(directory.into()), home: home.map(Into::into) }
+    }
+
+    #[test]
+    fn directories_are_changed_to_by_the_shortest_path() {
+        let cd = |path| place("/home/me/src/a", Some("/home/me")).change_directory(path);
+        // Below the working directory.
+        assert_eq!(cd("/home/me/src/a/docs"), "cd 'docs'");
+        assert_eq!(cd("/home/me/src/a/src/bin"), "cd 'src/bin'");
+        assert_eq!(cd("/home/me/src/a/my files/it's"), r"cd 'my files/it'\''s'");
+        assert_eq!(cd("/home/me/src/a/$(x)"), "cd '$(x)'");
+        assert_eq!(cd("/home/me/src/a/~"), "cd '~'");
+        assert_eq!(cd("/home/me/src/a/-"), "cd './-'");
+        assert_eq!(cd("/home/me/src/a/-P/x"), "cd './-P/x'");
+        assert_eq!(cd("/home/me/src/a/+1"), "cd './+1'");
+        assert_eq!(cd("/home/me/src/a/x/-y"), "cd 'x/-y'");
+        assert_eq!(cd("/home/me/src/a"), "cd '.'");
+        // Above it, which includes the home directory.
+        assert_eq!(cd("/home/me/src"), "cd ..");
+        assert_eq!(cd("/home/me"), "cd ../..");
+        assert_eq!(cd("/home"), "cd ../../..");
+        assert_eq!(cd("/"), "cd '/'");
+        // In the home directory.
+        assert_eq!(cd("/home/me/src/ab"), "cd ~/'src/ab'");
+        assert_eq!(cd("/home/me/my files"), "cd ~/'my files'");
+        assert_eq!(cd("/home/me/it's"), r"cd ~/'it'\''s'");
+        assert_eq!(cd("/home/me/-x"), "cd ~/'-x'");
+        assert_eq!(place("/srv", Some("/home/me")).change_directory("/home/me"), "cd ~");
+        // Anywhere else.
+        assert_eq!(cd("/home/meow"), "cd '/home/meow'");
+        assert_eq!(cd("/srv/a b"), "cd '/srv/a b'");
+        // Not as short as it could be, but right.
+        assert_eq!(cd("/home/me/src/a/../b"), "cd '/home/me/src/a/../b'");
+        assert_eq!(place("/a/../b", None).change_directory("/a"), "cd '/a'");
+    }
+
+    #[test]
+    fn unknown_places_need_absolute_paths() {
+        let unknown = Place::default();
+        assert_eq!(unknown.change_directory("/home/me/x"), "cd '/home/me/x'");
+        assert_eq!(unknown.name("/home/me/x"), "/home/me/x");
+        assert_eq!(place("/srv", None).change_directory("/home/me/x"), "cd '/home/me/x'");
+        assert_eq!(place("/srv", Some("/")).change_directory("/x/y"), "cd '/x/y'");
+    }
+
+    #[test]
+    fn other_programs_get_no_parents_and_no_home() {
+        let place = place("/home/me/src", Some("/home/me"));
+        assert_eq!(place.name("/home/me/src/a b"), "a b");
+        assert_eq!(place.name("/home/me/src/-rf"), "./-rf");
+        assert_eq!(place.name("/home/me/src/+q"), "./+q");
+        assert_eq!(place.name("/home/me/src"), ".");
+        assert_eq!(place.name("/home/me"), "/home/me");
+        assert_eq!(place.name("/home/me/x"), "/home/me/x");
+    }
+
+    #[test]
+    fn places_of_shells() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::term::Config;
+        use alacritty_terminal::term::test::TermSize;
+        use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+        let place_after = |text: &str| {
+            let mut term = Term::new(Config::default(), &TermSize::new(20, 5), VoidListener);
+            Processor::<StdSyncHandler>::new().advance(&mut term, text.as_bytes());
+            Place::of(&term, Some("box"), Some(Path::new("/home/me")))
+        };
+        let home = |home: &str| format!("\x1b]133;P;k=e;env=home={home}\x07");
+        let here = "\x1b]7;file://box/srv\x07";
+
+        assert_eq!(place_after(""), Place::default());
+        assert_eq!(place_after(here), place("/srv", None));
+        assert_eq!(
+            place_after(&(here.to_owned() + &home("/home/me"))),
+            place("/srv", Some("/home/me"))
+        );
+        // Another user.
+        assert_eq!(place_after(&(here.to_owned() + &home("/root"))), place("/srv", None));
+        // Another host, with the same directories.
+        let there = "\x1b]7;file://there/srv\x07".to_owned() + &home("/home/me");
+        assert_eq!(place_after(&there), Place::default());
+    }
 
     fn at(line: u32, column: Option<u32>) -> Option<Position> {
         Some(Position { line, column })

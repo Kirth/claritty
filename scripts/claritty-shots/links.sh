@@ -100,6 +100,7 @@ repository() {
 # output, for which it runs again. So the output has to be the same in a pipeline, or SHOWN has to be
 # changed to a command that prints it.
 show() {
+  SHOWN_IN="$demo${2:+/$2}"
   run_in_term "cd '$demo/${2:-}'"
   run_in_term 'clear'
   run_in_term "$1"
@@ -107,11 +108,14 @@ show() {
 }
 at() { find_output "$1" "export GIT_CONFIG_GLOBAL=/dev/null COLUMNS=$GRID_COLS; { $SHOWN; } 2>&1 | expand | fold -w $GRID_COLS"; }
 
+# named PATH: how the path is written at the prompt after the last `show`.
+named() { case $1 in "$SHOWN_IN"/*) echo "${1#"$SHOWN_IN"/}" ;; *) echo "$1" ;; esac; }
+
 # inserts TEXT PATH [OFFSET]: the link at some text of the last `show` leads to a path.
 inserts() {
   at "$1"
   insert_link $((COL + ${3:-1})) "$ROW"
-  pasted "'$2'"
+  pasted "'$(named "$2")'"
   nothing_ran
   key ctrl+c
   wait_for_prompt
@@ -121,7 +125,7 @@ inserts() {
 edits() {
   at "$1"
   double_click_link $((COL + 1)) "$ROW"
-  pasted "nvim $2 '$3'"
+  pasted "nvim $2 '$(named "$3")'"
   nothing_ran
   key ctrl+c
   wait_for_prompt

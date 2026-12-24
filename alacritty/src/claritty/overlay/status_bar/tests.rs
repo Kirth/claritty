@@ -106,7 +106,7 @@ fn directories_run_only_at_an_empty_prompt() {
     let cd = || Click::ChangeDirectory("/srv/it's".into());
     let actions = fixture.click(cd());
     assert_eq!(actions.len(), 2, "{actions:?}");
-    assert!(matches!(&actions[0], OverlayAction::Paste(text) if text.starts_with("cd ")));
+    assert!(matches!(&actions[0], OverlayAction::Paste(text) if text == "cd .."));
     assert!(matches!(&actions[1], OverlayAction::WriteToPty(bytes) if bytes == b"\r"));
 
     // Typed text.

@@ -228,9 +228,8 @@ fn clicks() {
     let control = ModifiersState::CONTROL;
 
     assert!(fixture.hover(1, 1).is_some());
-    let path = top.join("sub").display().to_string();
     let actions = fixture.click(1, 1, control);
-    assert!(is_command(&actions, &format!("cd '{path}'"), true), "{actions:?}");
+    assert!(is_command(&actions, "cd 'sub'", true), "{actions:?}");
     assert!(!fixture.layer.visible());
 
     assert!(fixture.right_click(1, 1));
@@ -246,9 +245,8 @@ fn clicks() {
     assert!(!fixture.layer.visible());
 
     assert!(fixture.hover(1, 11).is_some());
-    let expected = format!("vi +3 '{}'", top.join("a.txt").display());
     let actions = fixture.click(1, 11, control);
-    assert!(matches!(&actions[..], [OverlayAction::Paste(text)] if *text == expected));
+    assert!(is_command(&actions, "vi +3 'a.txt'", false), "{actions:?}");
 
     // While a command runs there is no prompt to put anything at: show the menu instead.
     fixture.print("x\r\n\x1b]133;C\x07");
@@ -263,34 +261,48 @@ fn commands_run_only_at_an_empty_prompt() {
     let top = fixture.dir.path().to_owned();
     fixture.run("box", &top, "sub a.txt:3\r\n");
     let control = ModifiersState::CONTROL;
-    let cd = format!("cd '{}'", top.join("sub").display());
+    let cd = "cd 'sub'";
 
     // No shell integration at the prompt that is showing.
     assert!(fixture.hover(1, 1).is_some());
-    assert!(is_command(&fixture.click(1, 1, control), &cd, false));
+    assert!(is_command(&fixture.click(1, 1, control), cd, false));
 
     fixture.print(PROMPT);
     assert!(fixture.hover(1, 1).is_some());
-    assert!(is_command(&fixture.click(1, 1, control), &cd, true));
+    assert!(is_command(&fixture.click(1, 1, control), cd, true));
     // An editor never starts by itself.
     assert!(fixture.hover(1, 5).is_some());
-    let edit = format!("vi +3 '{}'", top.join("a.txt").display());
-    assert!(is_command(&fixture.click(1, 5, control), &edit, false));
+    assert!(is_command(&fixture.click(1, 5, control), "vi +3 'a.txt'", false));
 
     // A key that did not show up yet.
     assert!(fixture.hover(1, 1).is_some());
     assert!(fixture.layer.on_terminal_input());
-    assert!(is_command(&fixture.click(1, 1, control), &cd, false));
+    assert!(is_command(&fixture.click(1, 1, control), cd, false));
     fixture.print("echo ");
     assert!(fixture.hover(1, 1).is_some());
-    assert!(is_command(&fixture.click(1, 1, control), &cd, false));
+    assert!(is_command(&fixture.click(1, 1, control), cd, false));
 
     fixture.print("\x1b[5D\x1b[K");
     assert!(fixture.hover(1, 1).is_some());
     fixture.layer.config.execute = false;
-    assert!(is_command(&fixture.click(1, 1, control), &cd, false));
+    assert!(is_command(&fixture.click(1, 1, control), cd, false));
     fixture.layer.config.execute = true;
-    assert!(is_command(&fixture.click(1, 1, control), &cd, true));
+    assert!(is_command(&fixture.click(1, 1, control), cd, true));
+}
+
+#[test]
+fn paths_are_relative_to_the_prompt() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, "sub\r\n");
+    // The shell is somewhere else now than when the link was printed.
+    fixture.print(&format!("\x1b]7;file://box{}/sub\x07{PROMPT}", top.display()));
+    let control = ModifiersState::CONTROL;
+    assert!(fixture.hover(1, 1).is_some());
+    assert!(is_command(&fixture.click(1, 1, control), "cd '.'", true));
+    // The next frame knows whether it still is there.
+    let absolute = format!("cd '{}'", top.join("sub").display());
+    assert!(is_command(&fixture.click(1, 1, control), &absolute, false));
 }
 
 #[test]
@@ -300,10 +312,7 @@ fn double_clicks() {
     fixture.run("box", &top, "sub other\r\n");
     fixture.print(PROMPT);
     let none = ModifiersState::empty();
-    let is_cd = |actions: &[OverlayAction]| {
-        let expected = format!("cd '{}'", top.join("sub").display());
-        is_command(actions, &expected, true)
-    };
+    let is_cd = |actions: &[OverlayAction]| is_command(actions, "cd 'sub'", true);
 
     // The first click does nothing.
     assert!(fixture.hover(1, 1).is_some());

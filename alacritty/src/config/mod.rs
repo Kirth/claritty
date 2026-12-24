@@ -370,15 +370,17 @@ fn prune_yaml_nulls(value: &mut serde_yaml::Value, warn_pruned: bool) {
 /// Get the location of the first found default config file paths
 /// according to the following order:
 ///
-/// 1. $XDG_CONFIG_HOME/alacritty/alacritty.toml
-/// 2. $XDG_CONFIG_HOME/alacritty.toml
-/// 3. $HOME/.config/alacritty/alacritty.toml
-/// 4. $HOME/.alacritty.toml
-/// 5. /etc/alacritty/alacritty.toml
+/// 1. $XDG_CONFIG_HOME/claritty/claritty.toml
+/// 2. $HOME/.config/claritty/claritty.toml
+/// 3. $XDG_CONFIG_HOME/alacritty/alacritty.toml
+/// 4. $XDG_CONFIG_HOME/alacritty.toml
+/// 5. $HOME/.config/alacritty/alacritty.toml
+/// 6. $HOME/.alacritty.toml
+/// 7. /etc/alacritty/alacritty.toml
+///
+/// Only that file is used, so Claritty's own configuration replaces one shared with Alacritty.
 #[cfg(not(windows))]
 pub fn installed_config(suffix: &str) -> Option<PathBuf> {
-    // Claritty's own configuration wins over one shared with Alacritty:
-    // $XDG_CONFIG_HOME/claritty/claritty.toml, then $HOME/.config/claritty/claritty.toml.
     let claritty_name = format!("claritty.{suffix}");
     let claritty = xdg::BaseDirectories::with_prefix("claritty")
         .find_config_file(&claritty_name)

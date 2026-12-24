@@ -167,6 +167,7 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         test -n "$VIRTUAL_ENV"; and set -a pairs venv (string replace -r '^.*/' '' -- $VIRTUAL_ENV)
         test -n "$CONDA_DEFAULT_ENV" -a "$CONDA_DEFAULT_ENV" != base
         and set -a pairs conda (string replace -r '^.*/' '' -- $CONDA_DEFAULT_ENV)
+        set -a pairs home "$HOME"
 
         if test "$pairs" != "$__claritty_facts"
             set -g __claritty_facts "$pairs"
