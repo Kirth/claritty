@@ -25,6 +25,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use super::*;
 
 mod prompt;
+mod scopes;
 
 /// Only bounds how long a failing test hangs, nothing waits for it to pass.
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -273,10 +274,10 @@ fn oscs(output: &[u8]) -> Vec<Osc> {
     found
 }
 
-/// The marks but for the environment, which comes with every prompt.
+/// The marks but for the environment and the scope, which come with every prompt.
 fn marks(output: &[u8]) -> Vec<ShellMark> {
     let mark = |osc| match osc {
-        Osc::Mark(ShellMark::Environment(_)) => None,
+        Osc::Mark(ShellMark::Environment(_) | ShellMark::Scope(_)) => None,
         Osc::Mark(mark) => Some(mark),
         Osc::Directory(_) => None,
     };
@@ -878,7 +879,10 @@ fn compare_startup(shell: &str, args: &[&str], home: &Home, extra: &[(&str, &str
         let state = fs::read_to_string(state).unwrap_or_else(|_| panic!("{}", dump(&output)));
         let state: Vec<_> = state
             .lines()
-            .filter(|line| !line.contains(ENV_DIR) && !line.contains("BASHPID"))
+            .filter(|line| {
+                let is_expected = |name: &&str| line.contains(name);
+                ![ENV_DIR, "CLARITTY_SCOPE=", "BASHPID"].iter().any(is_expected)
+            })
             .map(ToOwned::to_owned)
             .collect();
         (tokens(&output).join(" "), state)

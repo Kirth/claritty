@@ -1,0 +1,399 @@
+//! Tests for the functions around commands that start other shells.
+//!
+//! `ssh` is a script that says how it was called, and starts a shell without the integration if it
+//! is told to. The Nix shells are real.
+
+use alacritty_terminal::term::blocks::Block;
+use alacritty_terminal::term::scopes::{Integration, Scope};
+use claritty_core::{BlockState, ScopeId, ScopeKind, ScopeReason};
+
+use super::*;
+
+const SHELLS: [(&str, &str); 3] =
+    [("zsh", ".zshrc"), ("bash", ".bashrc"), ("fish", ".config/fish/config.fish")];
+
+/// Prints its arguments in brackets, one per line, and for `-G` a configuration that depends on the
+/// host. The host also says what happens then.
+const SSH: &str = r#"#!/bin/sh
+if [ "$1" = -G ]; then
+    echo "$*" >>"$HOME/resolved"
+    alive=0 jump=none address=
+    for argument; do
+        case $argument in
+            slow*) sleep 30 ;;
+            alive*) alive=60 ;;
+            jumped*) jump=me@hop1,hop2 ;;
+        esac
+        address=${argument#*@}
+    done
+    printf '%s\n' "host x" "user deploy" "hostname $address.example.org" "port 2222" \
+        "serveraliveinterval $alive" "permitlocalcommand no" "proxyjump $jump"
+    exit 0
+fi
+printf '[%s]\n' "$@"
+eval "last=\${$#}"
+connected() {
+    for argument; do
+        case $argument in LocalCommand=*) eval "${argument#LocalCommand=}" ;; esac
+    done
+}
+case $last in
+    nowhere*) exit 255 ;;
+    lost*) connected "$@"; exit 255 ;;
+    shell*) connected "$@"; PS1='remote> ' ENV= exec sh ;;
+esac
+exit 7
+"#;
+
+fn home(rc: &str, startup: &str) -> Home {
+    let home = Home::new(&[(rc, startup), ("bin/ssh", SSH)]);
+    let ssh = home.path().join("bin/ssh");
+    fs::set_permissions(ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    home
+}
+
+/// Start a shell that finds the programs in `~/bin` first, and wait for its first prompt.
+fn start(name: &str, home: &Home, env: &[(&str, &str)]) -> Option<Session> {
+    let shell = find_shell(name)?;
+    let path = format!("{}/bin:{}", home.path().display(), std::env::var("PATH").unwrap());
+    let mut all = home.env(&[("PATH", &path), ("SHELL", "/bin/sh"), ("USER", "me")]);
+    all.extend(env.iter().map(|(key, value)| (key.to_string(), value.to_string())));
+    let mut session = Session::start(&shell, &[], home, all, true);
+    prompt(&mut session, name);
+    Some(session)
+}
+
+fn prompt(session: &mut Session, what: &str) {
+    session.settle(what, |session| session.term.prompt_input_is_empty() == Some(true));
+}
+
+/// Run a command to its end and return its block.
+fn run(session: &mut Session, command: &str) -> Block {
+    let last = |session: &Session| session.term.blocks().last_finished().map(|block| block.id);
+    let before = last(session);
+    session.send(&format!("{command}\r"));
+    session.settle(command, |session| {
+        last(session) != before && session.term.prompt_input_is_empty() == Some(true)
+    });
+    session.term.blocks().last_finished().unwrap().clone()
+}
+
+/// Run something that opens a scope, and wait for its first prompt.
+fn enter(session: &mut Session, command: &str) -> Scope {
+    let before = session.term.current_scope().id;
+    session.send(&format!("{command}\r"));
+    let start = Instant::now();
+    while session.term.current_scope().id == before
+        || session.term.current_scope().integration != Integration::Present
+        || session.term.prompt_input_is_empty() != Some(true)
+    {
+        assert!(start.elapsed() < Duration::from_secs(300), "{command}\n{}", session.dump());
+        assert!(session.read_for(100), "{command}\n{}", session.dump());
+    }
+    session.term.current_scope().clone()
+}
+
+/// The scope a block opened.
+fn launched(session: &Session, block: &Block) -> Option<Scope> {
+    session.term.scope(block.launched?).cloned()
+}
+
+fn output(session: &Session, block: &Block) -> String {
+    session.term.block_output_text(block.id).unwrap_or_default()
+}
+
+fn for_all_shells(test: impl Fn(&str, &str) + Sync) {
+    std::thread::scope(|scope| {
+        for (shell, rc) in SHELLS {
+            let test = &test;
+            scope.spawn(move || test(shell, rc));
+        }
+    });
+}
+
+#[test]
+fn ssh_passes_everything_else_through() {
+    for_all_shells(|shell, rc| {
+        let home = home(rc, "");
+        let env = [(ENV_SCOPES_SSH_EXCLUDE, "odd-* *.excluded.example.org")];
+        let Some(mut session) = start(shell, &home, &env) else { return };
+        for (command, arguments) in [
+            ("ssh host uptime", "[host]\n[uptime]"),
+            (
+                "ssh -p 22 host -- echo 'a  b' \"c'd\" ''",
+                "[-p]\n[22]\n[host]\n[--]\n[echo]\n[a  b]\n[c'd]\n[]",
+            ),
+            ("ssh -N host", "[-N]\n[host]"),
+            ("ssh -fvN -L 1:b:2 host", "[-fvN]\n[-L]\n[1:b:2]\n[host]"),
+            ("ssh -T host", "[-T]\n[host]"),
+            ("ssh -W a:1 host", "[-W]\n[a:1]\n[host]"),
+            ("ssh -s host sftp", "[-s]\n[host]\n[sftp]"),
+            ("ssh", "[]"),
+            ("ssh -V", "[-V]"),
+            ("ssh -p", "[-p]"),
+            ("ssh me@odd-1", "[me@odd-1]"),
+            ("ssh x.excluded", "[x.excluded]"),
+            ("command ssh host", "[host]"),
+            ("ssh host | cat", "[host]"),
+            ("sh -c 'ssh host'", "[host]"),
+        ] {
+            let block = run(&mut session, command);
+            assert_eq!(output(&session, &block), arguments, "{shell}: {command}");
+            assert!(block.launched.is_none(), "{shell}: {command}");
+            let status = if command.contains('|') { 0 } else { 7 };
+            assert_eq!(block.exit_code, Some(status), "{shell}: {command}");
+        }
+    });
+}
+
+#[test]
+fn ssh_sessions_are_announced() {
+    for_all_shells(|shell, rc| {
+        let home = home(rc, "");
+        let Some(mut session) = start(shell, &home, &[]) else { return };
+        let keepalive = "[-o]\n[ServerAliveInterval=15]\n[-o]\n[ServerAliveCountMax=4]\n";
+        let local = "[-o]\n[PermitLocalCommand=yes]\n[-o]\n[LocalCommand=printf '";
+        for (command, arguments, label, has_keepalive) in [
+            ("ssh host", "[host]", "deploy@host", true),
+            ("ssh -vp22 -J a me@host", "[-vp22]\n[-J]\n[a]\n[me@host]", "deploy@host", true),
+            ("ssh -i 'a key' host -A", "[-i]\n[a key]\n[host]\n[-A]", "deploy@host", true),
+            ("ssh -- ssh://me@host", "[--]\n[ssh://me@host]", "deploy@host", true),
+            ("ssh alive", "[alive]", "deploy@alive", false),
+            (
+                "ssh -o ServerAliveInterval=0 host",
+                "[-o]\n[ServerAliveInterval=0]\n[host]",
+                "deploy@host",
+                false,
+            ),
+        ] {
+            let block = run(&mut session, command);
+            let what = format!("{shell}: {command}");
+            let scope = launched(&session, &block).expect(&what);
+            assert_eq!((scope.kind, &*scope.chain[0].label), (ScopeKind::Ssh, label), "{what}");
+            assert_eq!(scope.target.port, Some(2222), "{what}");
+            assert!(scope.target.address.unwrap().ends_with(".example.org"), "{what}");
+            assert_eq!(scope.end.unwrap().status, Some(7), "{what}");
+            assert_eq!(scope.end.unwrap().reason, ScopeReason::Exit, "{what}");
+            assert_eq!(block.exit_code, Some(7), "{what}");
+            let text = output(&session, &block);
+            assert!(text.ends_with(&format!("]\n{arguments}")), "{what}\n{text}");
+            assert_eq!(text.starts_with(keepalive), has_keepalive, "{what}\n{text}");
+            assert!(text.contains(local), "{what}\n{text}");
+        }
+        let block = run(&mut session, "ssh jumped");
+        assert_eq!(launched(&session, &block).unwrap().target.via, ["me@hop1", "hop2"], "{shell}");
+        // The configuration was looked at once for each of them.
+        assert_eq!(fs::read_to_string(home.path().join("resolved")).unwrap().lines().count(), 7);
+    });
+}
+
+#[test]
+fn ssh_without_a_connection() {
+    for_all_shells(|shell, rc| {
+        let home = home(rc, "");
+        let env = [(ENV_SCOPES_KEEPALIVE, "0")];
+        let Some(mut session) = start(shell, &home, &env) else { return };
+        for (command, reason) in
+            [("ssh nowhere", ScopeReason::Failed), ("ssh lost", ScopeReason::Lost)]
+        {
+            let block = run(&mut session, command);
+            let scope = launched(&session, &block).unwrap();
+            assert_eq!(scope.end.unwrap().reason, reason, "{shell}: {command}");
+            assert_eq!(block.exit_code, Some(255), "{shell}: {command}");
+            assert!(!output(&session, &block).contains("ServerAlive"), "{shell}: {command}");
+        }
+
+        // It takes too long to find out what this is.
+        let start = Instant::now();
+        let block = run(&mut session, "ssh slow");
+        assert!(start.elapsed() < Duration::from_secs(15), "{shell}");
+        let scope = launched(&session, &block).unwrap();
+        assert_eq!((&*scope.chain[0].label, scope.target.address), ("slow", None), "{shell}");
+        assert_eq!(output(&session, &block), "[slow]", "{shell}");
+    });
+}
+
+#[test]
+fn ssh_to_a_shell_without_integration() {
+    for_all_shells(|shell, rc| {
+        let home = home(rc, "");
+        let Some(mut session) = start(shell, &home, &[]) else { return };
+        session.send("ssh shell\r");
+        session.settle(shell, |session| {
+            session.screen().iter().any(|line| line.trim_end() == "remote>")
+        });
+        let scope = session.term.current_scope().clone();
+        assert_eq!((scope.kind, scope.integration), (ScopeKind::Ssh, Integration::Unknown));
+        assert_eq!(scope.is_connected, Some(true), "{shell}");
+        assert_eq!(session.term.blocks().active().unwrap().state, BlockState::Scope);
+        let block = run(&mut session, "echo there; exit 3");
+        assert_eq!(block.command.as_deref(), Some("ssh shell"), "{shell}");
+        assert_eq!(block.exit_code, Some(3), "{shell}");
+        assert!(output(&session, &block).contains("\nthere"), "{shell}");
+        assert_eq!(launched(&session, &block).unwrap().integration, Integration::Absent);
+        assert_eq!(run(&mut session, "true").scope, ScopeId::ROOT);
+    });
+}
+
+#[test]
+fn functions_of_the_user_stay() {
+    for (shell, rc) in SHELLS {
+        let own = match shell {
+            "fish" => "function ssh; echo mine; end",
+            _ => "ssh() { echo mine; }",
+        };
+        let home = home(rc, own);
+        let Some(mut session) = start(shell, &home, &[]) else { return };
+        let block = run(&mut session, "ssh host");
+        assert_eq!(output(&session, &block), "mine", "{shell}");
+
+        // Nor are there any if they are turned off.
+        for env in [(ENV_SCOPES, "0"), (ENV_SCOPES_WRAP, "nix shell")] {
+            let home = self::home(rc, "");
+            let mut session = start(shell, &home, &[env]).unwrap();
+            let block = run(&mut session, "ssh host");
+            assert_eq!(output(&session, &block), "[host]", "{shell}: {env:?}");
+        }
+    }
+}
+
+#[test]
+fn nested_shells() {
+    for_all_shells(|shell, rc| {
+        let mut files: Vec<_> = SHELLS.map(|(_, rc)| (rc, "")).into();
+        files.push((rc, ""));
+        let home = Home::new(&files);
+        let env = [(ENV_PROMPT, "managed"), (ENV_PROMPT_SYMBOL, "M>")];
+        let Some(mut session) = start(shell, &home, &env) else { return };
+        for (inner, _) in SHELLS {
+            let scope = enter(&mut session, inner);
+            let what = format!("{inner} in {shell}");
+            assert_eq!((scope.kind, scope.chain[0].to_string()), (ScopeKind::Shell, inner.into()));
+            assert!(!scope.is_inferred, "{what}");
+            let block = run(&mut session, "echo hi");
+            assert_eq!((block.scope, output(&session, &block)), (scope.id, "hi".into()), "{what}");
+            assert!(session.screen().iter().any(|line| line.starts_with("M> echo hi")), "{what}");
+
+            // One more, with nothing left over from the one before.
+            let innermost = enter(&mut session, shell);
+            assert_eq!(innermost.parent, Some(scope.id), "{what}");
+            assert_eq!(session.term.scopes().len(), 3, "{what}");
+            let block = run(&mut session, "env");
+            let env = output(&session, &block);
+            assert!(
+                !env.contains("CLARITTY_SI_") && !env.contains("PROMPT_COMMAND"),
+                "{what}\n{env}"
+            );
+            assert!(!env.contains("ZDOTDIR"), "{what}\n{env}");
+
+            session.send("exit\r");
+            session.settle(&what, |session| {
+                session.term.scopes().len() == 2
+                    && session.term.prompt_input_is_empty() == Some(true)
+            });
+            let block = run(&mut session, "exit 4");
+            assert_eq!(block.command.as_deref(), Some(inner), "{what}");
+            assert_eq!((block.scope, block.exit_code), (ScopeId::ROOT, Some(4)), "{what}");
+            let scope = launched(&session, &block).unwrap();
+            assert_eq!(scope.end.unwrap().reason, ScopeReason::Exit, "{what}");
+            // `echo hi` and the shell within.
+            assert_eq!((scope.commands, scope.failures), (2, 0), "{what}");
+        }
+
+        // Scripts and commands are none of this.
+        for command in ["bash -c 'exit 5'", "zsh -fc 'exit 5'", "fish -c 'exit 5'"] {
+            let block = run(&mut session, command);
+            assert_eq!((block.launched, block.exit_code), (None, Some(5)), "{shell}: {command}");
+        }
+    });
+}
+
+/// The files for real Nix shells, with the packages this was built with.
+fn nix_home(rc: &str) -> Option<Home> {
+    if find_shell("nix").is_none() {
+        return None;
+    }
+    let flake = include_str!("../../../../../flake.lock");
+    let lock: serde_json::Value = serde_json::from_str(flake).unwrap();
+    let revision = lock["nodes"]["nixpkgs"]["locked"]["rev"].as_str().unwrap().to_owned();
+    let nixpkgs = format!("github:NixOS/nixpkgs/{revision}");
+    let flake = format!(
+        "{{ inputs.nixpkgs.url = \"{nixpkgs}\"; outputs = {{ self, nixpkgs }}: {{ \
+         devShells.x86_64-linux.ops = nixpkgs.legacyPackages.x86_64-linux.mkShellNoCC {{ \
+         name = \"ops\"; shellHook = \"echo hooked; FROM_HOOK=1\"; }}; }}; }}"
+    );
+    let bashrc = "PROMPT_COMMAND=\"FROM_RC=1;${PROMPT_COMMAND-}\"";
+    let home = Home::new(&[(rc, ""), ("flake.nix", &flake), (".bashrc", bashrc)]);
+    Some(home)
+}
+
+const NIX_CONFIG: (&str, &str) =
+    ("NIX_CONFIG", "extra-experimental-features = nix-command flakes\nwarn-dirty = false");
+
+#[test]
+fn nix_shells() {
+    for_all_shells(|shell, rc| {
+        let Some(home) = nix_home(rc) else { return };
+        let nixpkgs = std::process::Command::new("nix")
+            .args(["--extra-experimental-features", "nix-command flakes", "eval", "--raw"])
+            .args(["--inputs-from", concat!(env!("CARGO_MANIFEST_DIR"), "/.."), "nixpkgs#path"])
+            .output()
+            .unwrap();
+        assert!(nixpkgs.status.success(), "{}", String::from_utf8_lossy(&nixpkgs.stderr));
+        let path = format!("nixpkgs={}", String::from_utf8(nixpkgs.stdout).unwrap().trim());
+        let env =
+            [NIX_CONFIG, ("NIX_PATH", &path), (ENV_PROMPT, "managed"), (ENV_PROMPT_SYMBOL, "M>")];
+        let Some(mut session) = start(shell, &home, &env) else { return };
+
+        for (command, name, check, expected) in [
+            ("nix-shell -p hello", "nix: hello", "hello", "Hello, world!"),
+            ("nix-shell --pure -p hello", "nix: hello", "hello", "Hello, world!"),
+            (
+                "nix develop path:$HOME#ops",
+                "nix: ops",
+                "echo $FROM_HOOK $FROM_RC $name",
+                "1 1 ops-env",
+            ),
+            ("nix develop path:$HOME#ops -c zsh", "nix: ops", "echo $name", "ops-env"),
+        ] {
+            let what = format!("{shell}: {command}");
+            let scope = enter(&mut session, command);
+            assert_eq!((scope.kind, scope.chain[0].to_string()), (ScopeKind::Nix, name.into()));
+            let block = run(&mut session, check);
+            assert_eq!((block.scope, block.exit_code), (scope.id, Some(0)), "{what}");
+            assert_eq!(output(&session, &block), expected, "{what}");
+            assert!(session.screen().iter().any(|line| line.starts_with("M> ")), "{what}");
+            let block = run(&mut session, "exit 0");
+            assert_eq!((block.scope, block.exit_code), (ScopeId::ROOT, Some(0)), "{what}");
+            let scope = launched(&session, &block).unwrap();
+            assert_eq!(scope.end.unwrap().reason, ScopeReason::Exit, "{what}");
+            assert_eq!(scope.commands, 1, "{what}");
+        }
+
+        // Not a shell.
+        let block = run(&mut session, "nix-shell -p hello --run hello");
+        assert_eq!((block.launched, block.exit_code), (None, Some(0)), "{shell}");
+        let block = run(&mut session, "nix --version");
+        assert_eq!((block.launched, block.exit_code), (None, Some(0)), "{shell}");
+    });
+}
+
+#[test]
+fn scopes_environment() {
+    let defaults = scopes_env(&ScopesConfig::default());
+    assert_eq!(defaults[ENV_SCOPES], "1");
+    assert_eq!(defaults[ENV_SCOPES_WRAP], "ssh nix shell");
+    assert_eq!(defaults[ENV_SCOPES_SSH_EXCLUDE], "");
+
+    let config: UiConfig = toml::from_str(
+        "[scopes]\nwrap_ssh = false\nkeepalive = false\nssh_exclude = ['a*', 'b c', '']\n\
+         remote_exclude = ['x', 'y?']\nremote_integration = false",
+    )
+    .unwrap();
+    let env = scopes_env(&config.scopes);
+    assert_eq!(env[ENV_SCOPES_WRAP], "nix shell");
+    assert_eq!(env[ENV_SCOPES_KEEPALIVE], "0");
+    assert_eq!(env[ENV_SCOPES_SSH_EXCLUDE], "a*");
+    assert_eq!(env[ENV_SCOPES_REMOTE], "0");
+    assert_eq!(env[ENV_SCOPES_REMOTE_EXCLUDE], "x y?");
+}

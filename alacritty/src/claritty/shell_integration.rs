@@ -29,6 +29,8 @@
 //!   `CLARITTY_PROMPT_ERROR` are the symbols and colors (SGR parameters) of the managed prompt.
 //! - `CLARITTY_CONTEXT_ROWS` is `1` when the scripts are to print an empty row above the prompt
 //!   whenever the context changed.
+//! - `CLARITTY_SCOPES` is `0` when the scripts are not to wrap commands that start other shells, and
+//!   the other `CLARITTY_SCOPES_*` say how they do it, see [`ScopesConfig`].
 //! - `CLARITTY_SI_*` variables carry what the injection changed to the scripts, which remove
 //!   them during startup. They are private.
 
@@ -72,6 +74,18 @@ const ENV_PROMPT_ERROR: &str = "CLARITTY_PROMPT_ERROR";
 
 /// Whether the scripts print a row for the context.
 const ENV_CONTEXT_ROWS: &str = "CLARITTY_CONTEXT_ROWS";
+
+/// Whether the scripts wrap commands that start other shells, and which: `ssh`, `nix` and `shell`.
+const ENV_SCOPES: &str = "CLARITTY_SCOPES";
+const ENV_SCOPES_WRAP: &str = "CLARITTY_SCOPES_WRAP";
+
+/// Whether ssh gets a keepalive, and hosts for which it is left alone, separated by spaces.
+const ENV_SCOPES_KEEPALIVE: &str = "CLARITTY_SCOPES_KEEPALIVE";
+const ENV_SCOPES_SSH_EXCLUDE: &str = "CLARITTY_SCOPES_SSH_EXCLUDE";
+
+/// Whether to load the integration on other hosts, and the hosts for which that is not done.
+const ENV_SCOPES_REMOTE: &str = "CLARITTY_SCOPES_REMOTE";
+const ENV_SCOPES_REMOTE_EXCLUDE: &str = "CLARITTY_SCOPES_REMOTE_EXCLUDE";
 
 /// Longest symbol of the prompt, in characters.
 const MAX_SYMBOL_CHARS: usize = 16;
@@ -135,6 +149,45 @@ pub struct PromptConfig {
 impl Default for PromptConfig {
     fn default() -> Self {
         Self { managed: true, symbol: "❯".into(), symbol_root: "#".into() }
+    }
+}
+
+/// `[scopes]` config section: shells started from other shells.
+#[derive(ConfigDeserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct ScopesConfig {
+    /// Have the shell announce the shells it starts.
+    pub enabled: bool,
+
+    /// Do that for `ssh`.
+    pub wrap_ssh: bool,
+
+    /// Do that for `nix-shell`, `nix develop` and `nix shell`.
+    pub wrap_nix: bool,
+
+    /// Have ssh notice lost connections, unless its configuration says something about that.
+    pub keepalive: bool,
+
+    /// Patterns of hosts for which `ssh` is left alone.
+    pub ssh_exclude: Vec<String>,
+
+    /// Load the integration into shells on other hosts. Not in use yet.
+    pub remote_integration: bool,
+
+    /// Patterns of hosts for which that is not done.
+    pub remote_exclude: Vec<String>,
+}
+
+impl Default for ScopesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            wrap_ssh: true,
+            wrap_nix: true,
+            keepalive: true,
+            ssh_exclude: Vec::new(),
+            remote_integration: true,
+            remote_exclude: Vec::new(),
+        }
     }
 }
 
@@ -234,6 +287,33 @@ pub fn inject(config: &UiConfig, pty: &mut PtyOptions) {
     }
     pty.env.extend(injection.env);
     pty.env.extend(prompt_env(config, &env));
+    pty.env.extend(scopes_env(&config.scopes));
+}
+
+/// Variables telling the scripts how to deal with shells started from the shell.
+///
+/// Like for the prompt all of them are always there.
+fn scopes_env(config: &ScopesConfig) -> HashMap<String, String> {
+    let flag = |enabled: bool| if enabled { "1" } else { "0" }.to_owned();
+    let wrapped = [("ssh", config.wrap_ssh), ("nix", config.wrap_nix), ("shell", true)];
+    let wrapped: Vec<_> =
+        wrapped.into_iter().filter_map(|(name, is_on)| is_on.then_some(name)).collect();
+    // A pattern with a space cannot match a host.
+    let patterns = |patterns: &[String]| {
+        let is_usable = |pattern: &&String| {
+            !pattern.is_empty() && !pattern.contains(|c: char| c.is_whitespace() || c.is_control())
+        };
+        let patterns: Vec<_> = patterns.iter().filter(is_usable).map(String::as_str).collect();
+        patterns.join(" ")
+    };
+    HashMap::from([
+        (ENV_SCOPES.into(), flag(config.enabled)),
+        (ENV_SCOPES_WRAP.into(), wrapped.join(" ")),
+        (ENV_SCOPES_KEEPALIVE.into(), flag(config.keepalive)),
+        (ENV_SCOPES_SSH_EXCLUDE.into(), patterns(&config.ssh_exclude)),
+        (ENV_SCOPES_REMOTE.into(), flag(config.remote_integration)),
+        (ENV_SCOPES_REMOTE_EXCLUDE.into(), patterns(&config.remote_exclude)),
+    ])
 }
 
 /// Variables telling the scripts what to do about the prompt.

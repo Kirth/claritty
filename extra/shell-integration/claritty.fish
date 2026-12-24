@@ -308,6 +308,9 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
 
     function __claritty_postexec --on-event fish_postexec
         set -l ret $status
+        # First, so that what follows is not taken for something from a shell that is gone. In the
+        # other modes fish has sent the D already.
+        __claritty_report_scope
         if test $__claritty_mode = full
             printf '\e]133;D;%s\a' $ret
         end
@@ -355,6 +358,427 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         and not functions --details --verbose $argv[1] | string match -q 'Claritty wrapper'
     end
 
+    # --- Scopes: shells started from this one ---
+    #
+    # Commands that start an interactive shell are wrapped in functions of the same name, which tell
+    # the terminal where that shell is and when it is gone (docs/scopes.md). Anything else they are
+    # used for goes to the program as it is.
+
+    function __claritty_new_id
+        printf '%x-%04x%04x%04x%04x' $fish_pid (random 0 65535) (random 0 65535) (random 0 65535) (random 0 65535)
+    end
+
+    # What this shell calls itself in marks for scopes. It is given one if a wrapper below started it,
+    # and keeps the one it had if it was started in place of another shell with `exec`.
+    set -g __claritty_scope $CLARITTY_SI_SCOPE
+    set -e CLARITTY_SI_SCOPE
+    if test -z "$__claritty_scope"
+        if string match -q "*:$fish_pid" -- "$CLARITTY_SCOPE"
+            set -g __claritty_scope (string replace -r ':.*$' '' -- $CLARITTY_SCOPE)
+        else
+            set -g __claritty_scope (__claritty_new_id)
+        end
+    end
+    set -gx CLARITTY_SCOPE $__claritty_scope:$fish_pid
+
+    # Tell the terminal which shell is about to show a prompt.
+    function __claritty_report_scope
+        printf '\e]133;P;k=scope;here=id=%s&shell=fish\a' $__claritty_scope
+    end
+
+    # Tell the terminal that shell $argv[1] of kind $argv[2] starts. The rest are pairs of facts.
+    function __claritty_scope_enter
+        set -l facts "id=$argv[1]&kind=$argv[2]&parent=$__claritty_scope"
+        set -l key
+        for value in $argv[3..-1]
+            if not set -q key[1]
+                set key $value
+                continue
+            end
+            if test -n "$value"; and test (string length -- "$value") -le 256
+                set -l next "$facts&$key="(string escape --style=url -- $value)
+                test (string length -- $next) -le 1000; and set facts $next
+            end
+            set key
+        end
+        printf '\e]133;P;k=scope;enter=%s\a' $facts
+    end
+
+    # Tell the terminal that shell $argv[1] is gone, with status $argv[2]. $argv[3] is `connection` if
+    # that can break.
+    function __claritty_scope_exit
+        set -l reason exit
+        switch $argv[2]
+            # Those of SIGHUP, SIGKILL and SIGTERM. Others are likely those of the last command.
+            case 129 137 143
+                set reason signal
+            case 255
+                test "$argv[3]" = connection; and set reason lost
+        end
+        printf '\e]133;P;k=scope;exit=id=%s&status=%s&reason=%s\a' $argv[1] $argv[2] $reason
+    end
+
+    # Whether $argv[1] matches one of the patterns in $argv[2], separated by spaces.
+    function __claritty_matches
+        for pattern in (string split -n ' ' -- "$argv[2]")
+            # `?` is not always a wildcard for fish.
+            set pattern (string escape --style=regex -- $pattern | string replace -a '\\*' '.*' | string replace -a '\\?' '.')
+            string match -rq -- "^$pattern\$" "$argv[1]"; and return 0
+        end
+        return 1
+    end
+
+    # Print the destination in arguments of ssh. Fails unless they ask for an interactive shell.
+    function __claritty_ssh_host
+        set -l host
+        set -l ended 0
+        while set -q argv[1]
+            if test $ended = 0; and test "$argv[1]" = --
+                set ended 1
+            else if test $ended = 0; and string match -rq -- '^-.' "$argv[1]"
+                # Flags without a value, then one with a value that may be in the same word.
+                set -l parts (string match -r -- '^-([^BbcDEeFIiJLlmopPRSw]*)(.?)(.*)$' "$argv[1]")
+                # No shell, no terminal, or no connection.
+                string match -rq '[NfnWTsOQGV]' -- "$parts[2]"; and return 1
+                if test -n "$parts[3]"; and test -z "$parts[4]"
+                    set -q argv[2]; or return 1
+                    set -e argv[1]
+                end
+            else if test -z "$host"
+                set host "$argv[1]"
+            else
+                # A command.
+                return 1
+            end
+            set -e argv[1]
+        end
+        set host (string replace -r '^(?:ssh://)?(?:.*@)?' '' -- "$host")
+        test -n "$host"; and printf '%s\n' $host
+    end
+
+    # Print the configuration of ssh for some arguments. It may run commands or look up names, so do
+    # not wait for long.
+    function __claritty_ssh_config
+        begin
+            if command -sq timeout
+                command timeout 2 ssh -G $argv
+            else if command -sq gtimeout
+                command gtimeout 2 ssh -G $argv
+            else if command -sq perl
+                command perl -e 'alarm 2; exec @ARGV' ssh -G $argv
+            end
+        end </dev/null 2>/dev/null
+    end
+
+    # Hook for loading the integration into the shell on the other side. It is called with the id of
+    # the scope, the host as typed, its address, the user and the port, and can set two global lists:
+    # options for ssh in __claritty_bootstrap_options, and a command to run over there in
+    # __claritty_bootstrap_command. The shell started by that has to have CLARITTY_SI_SCOPE set to the
+    # id. For now this does nothing.
+    function __claritty_ssh_bootstrap_args
+    end
+
+    # Print the value for $argv[1] in the configuration that follows, unless that is `none`.
+    function __claritty_ssh_value
+        string replace -rf "^$argv[1] (?!none\$)" '' -- $argv[2..-1] | read -l value
+        and printf '%s\n' $value
+    end
+
+    function __claritty_wrap_ssh
+        set -l host
+        if not test -t 0; or not test -t 1
+            command ssh $argv
+            return
+        end
+        if not set host (__claritty_ssh_host $argv)
+            or __claritty_matches "$host" "$CLARITTY_SCOPES_SSH_EXCLUDE"
+            command ssh $argv
+            return
+        end
+
+        set -l config (__claritty_ssh_config $argv)
+        set -l address (__claritty_ssh_value hostname $config)
+        set -l user (__claritty_ssh_value user $config)
+        set -l port (__claritty_ssh_value port $config)
+        set -l remote_command (__claritty_ssh_value remotecommand $config)
+        set -l tty (__claritty_ssh_value requesttty $config)
+        # What the options on the command line can say is in there as well.
+        if string match -rq '^(?:sessiontype (?:none|subsystem)|requesttty (?:no|false)|forkafterauthentication yes)$' -- $config
+            or begin
+                test -n "$remote_command"; and not contains -- "$tty" yes true force
+            end
+            or __claritty_matches "$address" "$CLARITTY_SCOPES_SSH_EXCLUDE"
+            command ssh $argv
+            return
+        end
+
+        set -l id (__claritty_new_id)
+        set -l added
+        # Without this a connection that is gone hangs for hours.
+        if contains -- 'serveraliveinterval 0' $config; and test "$CLARITTY_SCOPES_KEEPALIVE" != 0
+            and not string match -riq serveraliveinterval -- $argv
+            set added -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+        end
+        # ssh runs this once it is connected, which tells a broken connection from one that never was.
+        # It does not if it uses the connection of another ssh.
+        set -l pending
+        if contains -- 'permitlocalcommand no' $config
+            and test -z (__claritty_ssh_value localcommand $config)(__claritty_ssh_value controlpath $config)""
+            and string match -rq '(?:^|/)(?:sh|bash|zsh|fish|dash|ksh)$' -- "$SHELL"
+            set pending 0
+            set -a added -o PermitLocalCommand=yes \
+                -o "LocalCommand=printf '\\033]133;P;k=scope;up=id=$id\\007'"
+        end
+        set -g __claritty_bootstrap_options
+        set -g __claritty_bootstrap_command
+        if test "$CLARITTY_SCOPES_REMOTE" != 0; and test -z "$remote_command"
+            and not __claritty_matches "$host" "$CLARITTY_SCOPES_REMOTE_EXCLUDE"
+            and not __claritty_matches "$address" "$CLARITTY_SCOPES_REMOTE_EXCLUDE"
+            __claritty_ssh_bootstrap_args $id "$host" "$address" "$user" "$port"
+        end
+
+        # The user is only of interest if it is not the same.
+        set -l label $host
+        test -z "$user"; or test "$user" = "$USER"; or set label $user@$host
+        test "$address" = "$host"; and set address
+        __claritty_scope_enter $id ssh label "$label" host "$host" user "$user" addr "$address" \
+            port "$port" via (__claritty_ssh_value proxyjump $config | string collect --allow-empty) \
+            up "$pending"
+        command ssh $added $__claritty_bootstrap_options $argv $__claritty_bootstrap_command
+        set -l ret $status
+        __claritty_scope_exit $id $ret connection
+        return $ret
+    end
+
+    # Print variables which load the integration into an interactive shell called $argv[1] that is
+    # started by another program, for scope $argv[2].
+    function __claritty_nested_env
+        set -l dir "$CLARITTY_SHELL_INTEGRATION_DIR"
+        printf '%s\n' CLARITTY_SI_SCOPE=$argv[2]
+        test -n "$dir"; and test -r "$dir/claritty.bash"; or return 0
+        switch $argv[1]
+            case zsh
+                set -q ZDOTDIR; and printf '%s\n' CLARITTY_SI_ZDOTDIR=$ZDOTDIR
+                printf '%s\n' ZDOTDIR=$dir/zsh
+            case bash
+                # Runs at the first prompt, after all startup files, and cleans up behind itself.
+                printf '%s\n' CLARITTY_SI_BASH_BOOT=$dir/claritty.bash \
+                    'PROMPT_COMMAND=[ -z "${CLARITTY_SI_BASH_BOOT-}" ] || . "$CLARITTY_SI_BASH_BOOT"'
+            case fish
+                set -l dirs (string join : -- $XDG_DATA_DIRS)
+                if test -z "$dirs"
+                    printf '%s\n' CLARITTY_SI_FISH_XDG_UNSET=1
+                    set dirs /usr/local/share:/usr/share
+                end
+                printf '%s\n' CLARITTY_SI_FISH_XDG_DIR=$dir XDG_DATA_DIRS=$dir:$dirs
+        end
+    end
+
+    # Print the shell that nix-shell starts, what to call it, and whether it takes a command. Fails if
+    # it runs something else.
+    function __claritty_nix_shell_parse
+        set -l shell bash
+        set -l name
+        set -l wants_command 1
+        set -l packages 0
+        set -l file
+        while set -q argv[1]
+            switch $argv[1]
+                case --command --run
+                    set shell "$argv[2]"
+                    set wants_command 0
+                    contains -- $shell bash zsh fish; or return 1
+                    set -e argv[1]
+                case -A --attr
+                    set name "$argv[2]"
+                    set -e argv[1]
+                case -p --packages
+                    set packages 1
+                case --arg --argstr --option
+                    set -e argv[1]
+                    set -e argv[1]
+                case -I --keep --exclude -j --max-jobs --cores --log-format --builders --store --timeout
+                    set -e argv[1]
+                # The last one is for scripts.
+                case --help --version -i
+                    return 1
+                case '-*'
+                case '*'
+                    if test $packages = 1
+                        set -a name $argv[1]
+                    else if test -z "$file"
+                        set file $argv[1]
+                    end
+            end
+            set -e argv[1]
+        end
+        if test -z "$name"
+            test -n "$file"; and test -d "$file"; or set file $PWD
+            set name (string match -r '[^/]*$' -- (realpath -- $file))
+        end
+        test -z "$NIX_BUILD_SHELL"; or string match -rq '(?:^|/)bash$' -- $NIX_BUILD_SHELL
+        or set wants_command 0
+        printf '%s\n' $shell (string sub -l 60 -- "$name") $wants_command
+    end
+
+    # Quote for bash.
+    function __claritty_quote
+        printf "'%s'" (string replace -a "'" "'\\''" -- "$argv[1]" | string collect --allow-empty)
+    end
+
+    function __claritty_wrap_nix_shell
+        set -l parsed
+        if not test -t 0; or not test -t 1; or not set parsed (__claritty_nix_shell_parse $argv)
+            command nix-shell $argv
+            return
+        end
+
+        set -l id (__claritty_new_id)
+        set -l assignments
+        set -l added
+        set -l dir "$CLARITTY_SHELL_INTEGRATION_DIR"
+        if test "$parsed[3]" = 0
+            set assignments (__claritty_nested_env $parsed[1] $id)
+        else if test -r "$dir/claritty.bash"
+            # This runs after the hook of the Nix shell, and `return` keeps the shell open. Everything
+            # is in there, as nothing is passed on with --pure.
+            set -l line
+            for key in CLARITTY_SHELL_INTEGRATION_DIR CLARITTY_CONTEXT_ROWS CLARITTY_PROMPT \
+                CLARITTY_PROMPT_SYMBOL CLARITTY_PROMPT_SYMBOL_ROOT CLARITTY_PROMPT_ACCENT \
+                CLARITTY_PROMPT_ERROR CLARITTY_SCOPES CLARITTY_SCOPES_WRAP CLARITTY_SCOPES_KEEPALIVE \
+                CLARITTY_SCOPES_SSH_EXCLUDE CLARITTY_SCOPES_REMOTE CLARITTY_SCOPES_REMOTE_EXCLUDE
+                test -n "$$key"; and set line "$line"export" $key="(__claritty_quote "$$key")'; '
+            end
+            set line "$line"CLARITTY_SI_SCOPE="$id; . "(__claritty_quote $dir/claritty.bash)'; return'
+            set added --command $line
+        end
+        __claritty_scope_enter $id nix name "$parsed[2]"
+        command env $assignments nix-shell $added $argv
+        set -l ret $status
+        __claritty_scope_exit $id $ret
+        return $ret
+    end
+
+    # Print the shell that nix starts, and what to call it. Fails if it does something else.
+    function __claritty_nix_parse
+        set -l mode
+        set -l shell
+        set -l name
+        while set -q argv[1]
+            switch $argv[1]
+                case -c --command
+                    # Only a shell without arguments.
+                    test (count $argv) -eq 2; or return 1
+                    set shell (string match -r '[^/]*$' -- $argv[2])
+                    contains -- $shell bash zsh fish; or return 1
+                    break
+                case --help --version --phase --build --check --configure --install --installcheck --unpack
+                    return 1
+                case --option --arg --argstr --override-input --override-flake --redirect -s --set-env-var
+                    set -e argv[1]
+                    set -e argv[1]
+                case -I -f --file -k --keep -u --unset -j --max-jobs --cores --profile --inputs-from \
+                    --update-input --expr --store --eval-store --builders --log-format \
+                    --reference-lock-file --output-lock-file --experimental-features \
+                    --extra-experimental-features --substituters --extra-substituters
+                    set -e argv[1]
+                case '-*'
+                case '*'
+                    if test -z "$mode"
+                        contains -- $argv[1] develop shell; or return 1
+                        set mode $argv[1]
+                    else
+                        set -l part (string match -r '[^#/]*$' -- $argv[1])
+                        contains -- "$part" '' .; or set -a name $part
+                    end
+            end
+            set -e argv[1]
+        end
+        test -n "$mode"; or return 1
+        if test -z "$shell"
+            set shell bash
+            test $mode = develop; or set shell (string match -r '[^/]*$' -- "$SHELL")
+        end
+        test -n "$name"; or set name (string match -r '[^/]*$' -- $PWD)
+        printf '%s\n' "$shell" (string sub -l 60 -- "$name")
+    end
+
+    function __claritty_wrap_nix
+        set -l parsed
+        if not test -t 0; or not test -t 1; or not set parsed (__claritty_nix_parse $argv)
+            command nix $argv
+            return
+        end
+
+        set -l id (__claritty_new_id)
+        __claritty_scope_enter $id nix name "$parsed[2]"
+        command env (__claritty_nested_env "$parsed[1]" $id) nix $argv
+        set -l ret $status
+        __claritty_scope_exit $id $ret
+        return $ret
+    end
+
+    # A shell, $argv[1], with the arguments that follow.
+    function __claritty_wrap_shell
+        set -l shell $argv[1]
+        set -e argv[1]
+        set -l login (string match -r '^(?:-l|--login)$' -- $argv)
+        # A script, a command, or other startup files.
+        if not test -t 0; or not test -t 1; or string match -rvq '^(?:-l|--login|-i|--interactive)$' -- $argv
+            command $shell $argv
+            return
+        end
+
+        set -l id (__claritty_new_id)
+        set -l assignments (__claritty_nested_env $shell $id)
+        set -l added
+        if test $shell = bash; and test -z "$login"; and test -r "$CLARITTY_SHELL_INTEGRATION_DIR/claritty.bash"
+            # It runs ~/.bashrc first. For a login shell this has no effect.
+            set assignments CLARITTY_SI_SCOPE=$id CLARITTY_SI_BASH_NESTED=1
+            set added --rcfile $CLARITTY_SHELL_INTEGRATION_DIR/claritty.bash
+        end
+        __claritty_scope_enter $id shell name $shell
+        command env $assignments $shell $added $argv
+        set -l ret $status
+        __claritty_scope_exit $id $ret
+        return $ret
+    end
+
+    # Put the wrappers in place, except for functions there are already. Runs at the first prompt,
+    # when the startup files had their turn.
+    function __claritty_install_wrappers
+        set -g __claritty_wrapped 1
+        test "$CLARITTY_SCOPES" != 0; or return
+        string match -rq '^(?:tmux|screen)' -- $TERM; and return
+        set -l wanted ssh nix shell
+        set -q CLARITTY_SCOPES_WRAP; and set wanted (string split -n ' ' -- $CLARITTY_SCOPES_WRAP)
+        if contains -- ssh $wanted; and not functions -q ssh; and command -sq ssh
+            function ssh
+                __claritty_wrap_ssh $argv
+            end
+        end
+        if contains -- nix $wanted
+            if not functions -q nix-shell; and command -sq nix-shell
+                function nix-shell
+                    __claritty_wrap_nix_shell $argv
+                end
+            end
+            if not functions -q nix; and command -sq nix
+                function nix
+                    __claritty_wrap_nix $argv
+                end
+            end
+        end
+        contains -- shell $wanted; or return 0
+        for name in bash zsh fish
+            if not functions -q $name; and command -sq $name
+                function $name --inherit-variable name
+                    __claritty_wrap_shell $name $argv
+                end
+            end
+        end
+    end
+
     # Wrap fish_prompt to add the context row and the end-of-prompt mark, or to replace it. Prompt
     # themes define fish_prompt after this file ran, so the wrapper is put back whenever fish_prompt
     # was replaced.
@@ -389,6 +813,7 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
     end
 
     function __claritty_prompt_start --on-event fish_prompt
+        __claritty_report_scope
         if test $__claritty_state = 1
             # The prompt is redrawn without a command having run (empty line, Ctrl+C).
             printf '\e]133;D\a'
@@ -420,6 +845,7 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
             and __claritty_needs_wrapper fish_mode_prompt
             __claritty_wrap_mode_prompt
         end
+        set -q __claritty_wrapped; or __claritty_install_wrappers
         if test -n "$__claritty_context"; and not set -q __claritty_bound
             set -g __claritty_bound 1
             __claritty_bind_clear_screen

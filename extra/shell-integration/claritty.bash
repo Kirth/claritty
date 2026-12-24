@@ -63,6 +63,21 @@ if [ -n "${CLARITTY_SI_BASH_INJECT-}" ]; then
     builtin unset _claritty_inject _claritty_rcfile CLARITTY_SI_BASH_SYS_BASHRC CLARITTY_SI_BASH_RCFILE
 fi
 
+# Started by a wrapper from another shell, see the part about scopes below. Either as the file for
+# --rcfile, which is in place of ~/.bashrc, or from PROMPT_COMMAND at the first prompt.
+if [ -n "${CLARITTY_SI_BASH_NESTED-}" ]; then
+    builtin unset CLARITTY_SI_BASH_NESTED
+    [ -r "$HOME/.bashrc" ] && builtin source "$HOME/.bashrc"
+fi
+if [ -n "${CLARITTY_SI_BASH_BOOT-}" ]; then
+    builtin unset CLARITTY_SI_BASH_BOOT
+    _claritty_boot='[ -z "${CLARITTY_SI_BASH_BOOT-}" ] || . "$CLARITTY_SI_BASH_BOOT"'
+    PROMPT_COMMAND=${PROMPT_COMMAND//"$_claritty_boot"/}
+    builtin export -n PROMPT_COMMAND
+    # The hooks take part from the next prompt on, so they are called here for this one.
+    [[ -n ${_claritty_loaded-} ]] && _claritty_boot= || _claritty_boot=1
+fi
+
 if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z ${_claritty_loaded-} ]]; then
     _claritty_loaded=1
 
@@ -376,11 +391,443 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
         PS2='\[\e[2m\]…\[\e[0m\] '
     }
 
+    # What this shell calls itself in marks for scopes. It is given one if a wrapper below started it, and
+    # keeps the one it had if it was started in place of another shell with `exec`.
+    function _claritty_new_id {
+        builtin printf -v id '%x-%04x%04x%04x%04x' $$ $RANDOM $RANDOM $RANDOM $RANDOM
+    }
+    _claritty_scope=${CLARITTY_SI_SCOPE-}
+    builtin unset CLARITTY_SI_SCOPE
+    if [[ -z $_claritty_scope ]]; then
+        if [[ ${CLARITTY_SCOPE-} == *:$$ ]]; then
+            _claritty_scope=${CLARITTY_SCOPE%:*}
+        else
+            builtin printf -v _claritty_scope '%x-%04x%04x%04x%04x' $$ $RANDOM $RANDOM $RANDOM $RANDOM
+        fi
+    fi
+    builtin export CLARITTY_SCOPE=$_claritty_scope:$$
+    _claritty_wrapped=0
+    # What a shell needs that does not get the environment.
+    _claritty_passed_on=(
+        CLARITTY_SHELL_INTEGRATION_DIR CLARITTY_CONTEXT_ROWS CLARITTY_PROMPT CLARITTY_PROMPT_SYMBOL
+        CLARITTY_PROMPT_SYMBOL_ROOT CLARITTY_PROMPT_ACCENT CLARITTY_PROMPT_ERROR CLARITTY_SCOPES
+        CLARITTY_SCOPES_WRAP CLARITTY_SCOPES_KEEPALIVE CLARITTY_SCOPES_SSH_EXCLUDE CLARITTY_SCOPES_REMOTE
+        CLARITTY_SCOPES_REMOTE_EXCLUDE
+    )
+
+    # Add the fact $1 with the value $2 to `_claritty_scope_facts`, if there is a value.
+    function _claritty_fact {
+        local _claritty_reply
+        [[ -n $2 ]] && (( ${#2} <= 256 )) || return 0
+        _claritty_encode "$2"
+        (( ${#_claritty_scope_facts} + ${#1} + ${#_claritty_reply} > 1000 )) \
+            || _claritty_scope_facts+="&$1=$_claritty_reply"
+    }
+
+    # Whether $1 matches one of the patterns in $2, separated by spaces.
+    function _claritty_matches {
+        local pattern rest="$2 "
+        while [[ -n $rest ]]; do
+            pattern=${rest%% *}
+            rest=${rest#* }
+            [[ -z $pattern || $1 != $pattern ]] || return 0
+        done
+        return 1
+    }
+
+    # Whether there is a program called $1, and no function.
+    function _claritty_is_free {
+        ! builtin declare -F "$1" >/dev/null && builtin type -P "$1" >/dev/null
+    }
+
+    # --- Scopes: shells started from this one -----------------------------------------------------
+    #
+    # Commands that start an interactive shell are wrapped in functions of the same name, which tell the
+    # terminal where that shell is and when it is gone (docs/scopes.md). Anything else they are used for
+    # goes to the program as it is. From here on up to the end of this part, claritty.bash and
+    # claritty.zsh have the same code.
+
+    # Tell the terminal that shell $1 of kind $2 starts. The rest are pairs of facts.
+    function _claritty_scope_enter {
+        builtin local _claritty_scope_facts="id=$1&kind=$2&parent=$_claritty_scope"
+        builtin shift 2
+        while (( $# > 1 )); do
+            _claritty_fact "$1" "$2"
+            builtin shift 2
+        done
+        builtin printf '\e]133;P;k=scope;enter=%s\a' "$_claritty_scope_facts"
+    }
+
+    # Tell the terminal that shell $1 is gone, with status $2. $3 is `connection` if that can break.
+    function _claritty_scope_exit {
+        builtin local reason=exit
+        case $2 in
+            # Those of SIGHUP, SIGKILL and SIGTERM. Others are likely those of the last command.
+            129|137|143) reason=signal ;;
+            255) [[ ${3-} != connection ]] || reason=lost ;;
+        esac
+        builtin printf '\e]133;P;k=scope;exit=id=%s&status=%s&reason=%s\a' "$1" "$2" "$reason"
+    }
+
+    # Find the destination in arguments of ssh, and set `host` to it. Fails unless they ask for an
+    # interactive shell.
+    function _claritty_ssh_parse {
+        builtin local flags flag ended=0
+        host=
+        while (( $# )); do
+            if (( ! ended )) && [[ $1 == -- ]]; then
+                ended=1
+            elif (( ! ended )) && [[ $1 == -?* ]]; then
+                flags=${1#-}
+                while [[ -n $flags ]]; do
+                    flag=${flags:0:1}
+                    flags=${flags:1}
+                    case $flag in
+                        # No shell, no terminal, or no connection.
+                        [NfnWTsOQGV]) return 1 ;;
+                        [BbcDEeFIiJLlmopPRSw])
+                            [[ -z $flags ]] || break
+                            (( $# > 1 )) || return 1
+                            builtin shift
+                            ;;
+                    esac
+                done
+            elif [[ -z $host ]]; then
+                host=$1
+            else
+                # A command.
+                return 1
+            fi
+            builtin shift
+        done
+        host=${host#ssh://}
+        host=${host##*@}
+        [[ -n $host ]]
+    }
+
+    # Print the configuration of ssh for some arguments. It may run commands or look up names, so do not
+    # wait for long.
+    function _claritty_ssh_config {
+        if builtin type timeout >/dev/null 2>&1; then
+            command timeout 2 ssh -G "$@"
+        elif builtin type gtimeout >/dev/null 2>&1; then
+            command gtimeout 2 ssh -G "$@"
+        elif builtin type perl >/dev/null 2>&1; then
+            command perl -e 'alarm 2; exec @ARGV' ssh -G "$@"
+        fi </dev/null 2>/dev/null
+    }
+
+    # Hook for loading the integration into the shell on the other side. It is called with the id of the
+    # scope, the host as typed, its address, the user and the port, and can set two arrays: options for
+    # ssh in _claritty_bootstrap_options, and a command to run over there in _claritty_bootstrap_command.
+    # The shell started by that has to have CLARITTY_SI_SCOPE set to the id. For now this does nothing.
+    function _claritty_ssh_bootstrap_args {
+        :
+    }
+
+    function _claritty_wrap_ssh {
+        builtin local host= config key value ret id argument
+        builtin local address= user= port= via= alive= control= permit= local_command= remote_command=
+        builtin local tty= session= fork= pending=
+        builtin local -a added _claritty_bootstrap_options _claritty_bootstrap_command
+        if [[ ! -t 0 || ! -t 1 ]] || ! _claritty_ssh_parse "$@" \
+            || _claritty_matches "$host" "${CLARITTY_SCOPES_SSH_EXCLUDE-}"; then
+            command ssh "$@"
+            return
+        fi
+
+        config=$(_claritty_ssh_config "$@")
+        while builtin read -r key value; do
+            case $key in
+                hostname) address=$value ;;
+                user) user=$value ;;
+                port) port=$value ;;
+                proxyjump) [[ $value == none ]] || via=$value ;;
+                serveraliveinterval) alive=$value ;;
+                controlpath) [[ $value == none ]] || control=$value ;;
+                permitlocalcommand) permit=$value ;;
+                localcommand) [[ $value == none ]] || local_command=$value ;;
+                remotecommand) [[ $value == none ]] || remote_command=$value ;;
+                requesttty) tty=$value ;;
+                sessiontype) session=$value ;;
+                forkafterauthentication) fork=$value ;;
+            esac
+        done <<<"$config"
+        # What the options on the command line can say is in there as well.
+        if [[ $session == none || $session == subsystem || $tty == no || $tty == false || $fork == yes ]] \
+            || [[ -n $remote_command && $tty != yes && $tty != true && $tty != force ]] \
+            || _claritty_matches "$address" "${CLARITTY_SCOPES_SSH_EXCLUDE-}"; then
+            command ssh "$@"
+            return
+        fi
+
+        _claritty_new_id
+        # Without this a connection that is gone hangs for hours.
+        if [[ $alive == 0 && ${CLARITTY_SCOPES_KEEPALIVE-} != 0 ]]; then
+            added=(-o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+            for argument in "$@"; do
+                case $argument in
+                    *[Ss]erver[Aa]live[Ii]nterval*) added=() ;;
+                esac
+            done
+        fi
+        # ssh runs this once it is connected, which tells a broken connection from one that never was.
+        # It does not if it uses the connection of another ssh.
+        if [[ $permit == no && -z $local_command && -z $control ]]; then
+            case ${SHELL##*/} in
+                sh|bash|zsh|fish|dash|ksh)
+                    pending=0
+                    added+=(
+                        -o PermitLocalCommand=yes
+                        -o "LocalCommand=printf '\\033]133;P;k=scope;up=id=$id\\007'"
+                    )
+                    ;;
+            esac
+        fi
+        if [[ ${CLARITTY_SCOPES_REMOTE-} != 0 && -z $remote_command ]] \
+            && ! _claritty_matches "$host" "${CLARITTY_SCOPES_REMOTE_EXCLUDE-}" \
+            && ! _claritty_matches "$address" "${CLARITTY_SCOPES_REMOTE_EXCLUDE-}"; then
+            _claritty_ssh_bootstrap_args "$id" "$host" "$address" "$user" "$port"
+        fi
+
+        # The user is only of interest if it is not the same.
+        argument=$host
+        [[ -z $user || $user == "${USER-}" ]] || argument=$user@$host
+        [[ $address != "$host" ]] || address=
+        _claritty_scope_enter "$id" ssh label "$argument" host "$host" user "$user" addr "$address" \
+            port "$port" via "$via" up "$pending"
+        command ssh "${added[@]}" "${_claritty_bootstrap_options[@]}" "$@" \
+            "${_claritty_bootstrap_command[@]}"
+        ret=$?
+        _claritty_scope_exit "$id" $ret connection
+        return $ret
+    }
+
+    # Set `assignments` to the variables which load the integration into an interactive shell called $1
+    # that is started by another program, for scope `id`.
+    function _claritty_nested_env {
+        builtin local dir=${CLARITTY_SHELL_INTEGRATION_DIR-}
+        assignments=(CLARITTY_SI_SCOPE="$id")
+        [[ -n $dir && -r $dir/claritty.bash ]] || return 0
+        case $1 in
+            zsh)
+                [[ -z ${ZDOTDIR+set} ]] || assignments+=(CLARITTY_SI_ZDOTDIR="$ZDOTDIR")
+                assignments+=(ZDOTDIR="$dir/zsh")
+                ;;
+            bash)
+                # Runs at the first prompt, after all startup files, and cleans up behind itself.
+                assignments+=(
+                    CLARITTY_SI_BASH_BOOT="$dir/claritty.bash"
+                    PROMPT_COMMAND='[ -z "${CLARITTY_SI_BASH_BOOT-}" ] || . "$CLARITTY_SI_BASH_BOOT"'
+                )
+                ;;
+            fish)
+                [[ -n ${XDG_DATA_DIRS-} ]] || assignments+=(CLARITTY_SI_FISH_XDG_UNSET=1)
+                assignments+=(
+                    CLARITTY_SI_FISH_XDG_DIR="$dir"
+                    XDG_DATA_DIRS="$dir:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+                )
+                ;;
+        esac
+    }
+
+    # Find the shell that nix-shell starts, and what to call it. Sets `shell`, `name` and `wants_command`.
+    # Fails if it runs something else.
+    function _claritty_nix_shell_parse {
+        builtin local packages=0 file=
+        shell=bash name= wants_command=1
+        while (( $# )); do
+            case $1 in
+                --command|--run)
+                    shell=${2-} wants_command=0
+                    [[ $shell == bash || $shell == zsh || $shell == fish ]] || return 1
+                    builtin shift
+                    ;;
+                -A|--attr) name=${2-}; builtin shift ;;
+                -p|--packages) packages=1 ;;
+                --arg|--argstr|--option) builtin shift; (( ! $# )) || builtin shift ;;
+                -I|--keep|--exclude|-j|--max-jobs|--cores|--log-format|--builders|--store|--timeout) builtin shift ;;
+                # The last one is for scripts.
+                --help|--version|-i) return 1 ;;
+                -*) ;;
+                *)
+                    if (( packages )); then
+                        name+=${name:+ }$1
+                    elif [[ -z $file ]]; then
+                        file=$1
+                    fi
+                    ;;
+            esac
+            (( ! $# )) || builtin shift
+        done
+        if [[ -z $name ]]; then
+            [[ -n $file && -d $file ]] || file=.
+            file=$(builtin cd -- "$file" >/dev/null 2>&1 && builtin printf '%s' "$PWD")
+            name=${file##*/}
+        fi
+        (( ${#name} <= 60 )) || name=${name:0:60}
+        [[ -z ${NIX_BUILD_SHELL-} || ${NIX_BUILD_SHELL##*/} == bash ]] || wants_command=0
+    }
+
+    function _claritty_wrap_nix_shell {
+        builtin local shell name wants_command id ret command= key value
+        builtin local -a assignments added
+        if [[ ! -t 0 || ! -t 1 ]] || ! _claritty_nix_shell_parse "$@"; then
+            command nix-shell "$@"
+            return
+        fi
+
+        _claritty_new_id
+        assignments=() added=()
+        if (( ! wants_command )); then
+            _claritty_nested_env "$shell"
+        elif [[ -r ${CLARITTY_SHELL_INTEGRATION_DIR-}/claritty.bash ]]; then
+            # This runs after the hook of the Nix shell, and `return` keeps the shell open. Everything is
+            # in there, as nothing is passed on with --pure.
+            for key in "${_claritty_passed_on[@]}"; do
+                builtin eval "value=\${$key-}"
+                [[ -z $value ]] || builtin printf -v value 'export %s=%q; ' "$key" "$value"
+                command+=$value
+            done
+            builtin printf -v value 'CLARITTY_SI_SCOPE=%q; . %q; return' "$id" \
+                "$CLARITTY_SHELL_INTEGRATION_DIR/claritty.bash"
+            added=(--command "$command$value")
+        fi
+        _claritty_scope_enter "$id" nix name "$name"
+        command env "${assignments[@]}" nix-shell "${added[@]}" "$@"
+        ret=$?
+        _claritty_scope_exit "$id" $ret
+        return $ret
+    }
+
+    # Find the shell that nix starts, and what to call it. Sets `shell` and `name`. Fails if it does
+    # something else.
+    function _claritty_nix_parse {
+        builtin local mode= part
+        shell= name=
+        while (( $# )); do
+            case $1 in
+                -c|--command)
+                    # Only a shell without arguments.
+                    (( $# == 2 )) || return 1
+                    shell=${2##*/}
+                    [[ $shell == bash || $shell == zsh || $shell == fish ]] || return 1
+                    break
+                    ;;
+                --help|--version|--phase|--build|--check|--configure|--install|--installcheck|--unpack) return 1 ;;
+                --option|--arg|--argstr|--override-input|--override-flake|--redirect|-s|--set-env-var)
+                    builtin shift
+                    (( ! $# )) || builtin shift
+                    ;;
+                -I|-f|--file|-k|--keep|-u|--unset|-j|--max-jobs|--cores|--profile|--inputs-from|--update-input) builtin shift ;;
+                --expr|--store|--eval-store|--builders|--log-format|--reference-lock-file|--output-lock-file) builtin shift ;;
+                --experimental-features|--extra-experimental-features|--substituters|--extra-substituters) builtin shift ;;
+                -*) ;;
+                develop|shell)
+                    if [[ -z $mode ]]; then
+                        mode=$1
+                    else
+                        name+=${name:+ }$1
+                    fi
+                    ;;
+                *)
+                    [[ -n $mode ]] || return 1
+                    part=${1##*[#/]}
+                    [[ -z $part || $part == . ]] || name+=${name:+ }$part
+                    ;;
+            esac
+            (( ! $# )) || builtin shift
+        done
+        [[ -n $mode ]] || return 1
+        if [[ -z $shell ]]; then
+            [[ $mode == develop ]] && shell=bash || shell=${SHELL##*/}
+        fi
+        [[ -n $name ]] || name=${PWD##*/}
+        (( ${#name} <= 60 )) || name=${name:0:60}
+    }
+
+    function _claritty_wrap_nix {
+        builtin local shell name id ret
+        builtin local -a assignments
+        if [[ ! -t 0 || ! -t 1 ]] || ! _claritty_nix_parse "$@"; then
+            command nix "$@"
+            return
+        fi
+
+        _claritty_new_id
+        _claritty_nested_env "$shell"
+        _claritty_scope_enter "$id" nix name "$name"
+        command env "${assignments[@]}" nix "$@"
+        ret=$?
+        _claritty_scope_exit "$id" $ret
+        return $ret
+    }
+
+    # A shell, $1, with the arguments that follow.
+    function _claritty_wrap_shell {
+        builtin local shell=$1 id ret argument login=0
+        builtin local -a assignments added
+        builtin shift
+        for argument in "$@"; do
+            case $argument in
+                -l|--login) login=1 ;;
+                -i|--interactive) ;;
+                # A script, a command, or other startup files.
+                *) login=-1; break ;;
+            esac
+        done
+        if [[ ! -t 0 || ! -t 1 ]] || (( login < 0 )); then
+            command "$shell" "$@"
+            return
+        fi
+
+        _claritty_new_id
+        added=()
+        if [[ $shell == bash ]] && (( ! login )) && [[ -r ${CLARITTY_SHELL_INTEGRATION_DIR-}/claritty.bash ]]; then
+            # It runs ~/.bashrc first. For a login shell this has no effect.
+            assignments=(CLARITTY_SI_SCOPE="$id" CLARITTY_SI_BASH_NESTED=1)
+            added=(--rcfile "$CLARITTY_SHELL_INTEGRATION_DIR/claritty.bash")
+        else
+            _claritty_nested_env "$shell"
+        fi
+        _claritty_scope_enter "$id" shell name "$shell"
+        command env "${assignments[@]}" "$shell" "${added[@]}" "$@"
+        ret=$?
+        _claritty_scope_exit "$id" $ret
+        return $ret
+    }
+
+    # Put the wrappers in place, except for functions there are already. Runs at the first prompt, when
+    # the startup files had their turn.
+    function _claritty_install_wrappers {
+        builtin local name what
+        _claritty_wrapped=1
+        [[ ${CLARITTY_SCOPES-} != 0 && ${TERM-} != tmux* && ${TERM-} != screen* ]] || return 0
+        for name in ssh nix-shell nix bash zsh fish; do
+            case $name in
+                bash|zsh|fish) what=shell ;;
+                nix*) what=nix ;;
+                *) what=$name ;;
+            esac
+            [[ " ${CLARITTY_SCOPES_WRAP-ssh nix shell} " == *" $what "* ]] || continue
+            _claritty_is_free "$name" || continue
+            case $name in
+                bash|zsh|fish) what="_claritty_wrap_shell $name" ;;
+                nix-shell) what=_claritty_wrap_nix_shell ;;
+                *) what=_claritty_wrap_$name ;;
+            esac
+            builtin eval "function $name { $what \"\$@\"; }"
+        done
+    }
+    # --- End of the common part -------------------------------------------------------------------
+
     # First in PROMPT_COMMAND. Returns the status it found, so hooks after it still see it.
     _claritty_prompt_begin() {
         local ret=$?
         _claritty_status=$ret
         if (( _claritty_full )); then
+            # First, so that what follows is not taken for something from a shell that is gone.
+            builtin printf '\e]133;P;k=scope;here=id=%s&shell=bash\a' "$_claritty_scope"
             _claritty_ran=$(( _claritty_state == 2 ))
             if (( _claritty_state == 2 )); then
                 builtin printf '\e]133;D;%s\a' "$ret"
@@ -412,6 +859,7 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
             _claritty_remember
             [[ ${PS0-} == *_claritty_* ]] || PS0+=$_claritty_ps0
             (( ! _claritty_ran )) || _claritty_forget_cleared
+            (( _claritty_wrapped )) || _claritty_install_wrappers
         fi
         _claritty_report_environment
         _claritty_set_prompt
@@ -496,8 +944,13 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
     }
 
     _claritty_install
+    if [[ -n ${_claritty_boot-} ]]; then
+        _claritty_prompt_begin
+        _claritty_prompt_end
+    fi
 elif [[ -n ${_claritty_loaded-} ]] && builtin declare -F _claritty_install >/dev/null; then
     # Loaded before. Startup files may have replaced PROMPT_COMMAND since, so make sure the
     # hooks are still there.
     _claritty_install
 fi
+builtin unset _claritty_boot

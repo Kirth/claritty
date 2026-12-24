@@ -20,7 +20,7 @@ use alacritty_terminal::tty::{Options as PtyOptions, Shell};
 
 use crate::claritty::overlay::{BlocksConfig, Links, OverlayConfig, StatusBarConfig};
 use crate::claritty::recorder::HistoryConfig;
-use crate::claritty::shell_integration::{PromptConfig, ShellIntegration};
+use crate::claritty::shell_integration::{PromptConfig, ScopesConfig, ShellIntegration};
 use crate::config::LOG_TARGET_CONFIG;
 use crate::config::bell::BellConfig;
 use crate::config::bindings::{
@@ -94,6 +94,9 @@ pub struct UiConfig {
 
     /// Claritty shell prompt.
     pub prompt: PromptConfig,
+
+    /// Shells started from the shell.
+    pub scopes: ScopesConfig,
 
     /// Claritty command history.
     pub history: HistoryConfig,
