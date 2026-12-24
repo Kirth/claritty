@@ -367,6 +367,10 @@ impl GlExtensions {
             let extensions = gl::GetString(gl::EXTENSIONS);
 
             if extensions.is_null() {
+                // Core profiles do not have this string, asking for it is an error. Take it off
+                // the queue, or whoever checks for errors next (egui's painter) reports it.
+                let _ = gl::GetError();
+
                 let mut extensions_number = 0;
                 gl::GetIntegerv(gl::NUM_EXTENSIONS, &mut extensions_number);
 

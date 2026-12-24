@@ -3,10 +3,11 @@
 #@option debug.log_level="Trace"
 . "$HERE/blocks-lib.sh"
 blocks_start
-# At this log level a harmless GL error shows up in the message bar once; ctrl+l
-# dismisses that.
+
+# Errors of egui's painter are only logged at this level. It checks for ones that others left
+# behind as well.
 run_in_term "true"
-key ctrl+l
+! grep -a 'GL_[A-Z_]* .*Painter\|ERROR' "$STATE/alacritty.log" || fail "an error was logged"
 
 run_in_term "echo 'a finished command'"
 sleep_ms 500
