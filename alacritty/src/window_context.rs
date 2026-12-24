@@ -211,6 +211,8 @@ impl WindowContext {
         let master_fd = pty.file().as_raw_fd();
         #[cfg(not(windows))]
         let shell_pid = pty.child().id();
+        #[cfg(not(windows))]
+        display.overlay.set_shell(shell_pid);
 
         // Create the pseudoterminal I/O loop.
         //

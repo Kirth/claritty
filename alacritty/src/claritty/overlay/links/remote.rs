@@ -11,6 +11,7 @@
 //! there is nothing to do with it but copying.
 
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use alacritty_terminal::term::blocks::Block;
 use alacritty_terminal::term::scopes::{Integration, Scope};
@@ -18,8 +19,18 @@ use alacritty_terminal::term::{Term, TermMode};
 use claritty_core::{BlockState, ScopeKind, ScopeLevel};
 use claritty_store::same_host;
 
-use super::entity::{Anchor, Entity, is_deceptive};
+use crate::claritty::remote::agent::{DIRECTORY, Facts, LINK, REGULAR, Stat, TYPE};
+use crate::claritty::remote::channel::{Channel, Status};
+use crate::claritty::remote::files::{Files, Place};
+use crate::claritty::remote::look::{Candidate, Found, Query};
+use crate::claritty::remote::route::Route;
+
+use super::details::{Details, FileKind};
+use super::entity::{Anchor, Entity, Expect, is_deceptive};
 use super::helpers::Item;
+use super::is_local;
+use super::resolve::{EntryCount, Kind};
+use super::root::Root;
 
 /// The shell on another machine that a path came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +42,15 @@ pub struct Origin {
     /// Home directory of the shell, if it is a plain path.
     pub home: Option<String>,
     pub prompt: RemotePrompt,
+    /// Where the shell on this machine was when it connected.
+    pub local_directory: Option<PathBuf>,
+}
+
+/// Access to the files of the machine a path is on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Access {
+    pub channel: Channel,
+    pub query: Query,
 }
 
 /// Whether the prompt that is showing is that of the machine a path is on.
@@ -59,7 +79,27 @@ impl Origin {
             Path::new(home).is_absolute() && home != "/" && !home.chars().any(is_deceptive)
         });
         let prompt = RemotePrompt::of(terminal, block, chain);
-        Some(Self { chain: chain.to_vec(), host: block.host.clone(), home, prompt })
+        let local_directory = local_directory(terminal, scope);
+        Some(Self {
+            chain: chain.to_vec(),
+            host: block.host.clone(),
+            home,
+            prompt,
+            local_directory,
+        })
+    }
+
+    /// The same for a file that is opened.
+    pub fn place(&self) -> Place {
+        let level = self.level();
+        Place {
+            label: self.label(),
+            user: level.and_then(|level| level.user.clone()),
+            host: level.and_then(|level| level.host.clone()),
+            own_name: self.host.clone(),
+            chain: self.chain.clone(),
+            is_uncertain: false,
+        }
     }
 
     /// The scope that is the machine.
@@ -133,6 +173,129 @@ fn elsewhere<T>(
 pub fn remote_part(chain: &[ScopeLevel]) -> Option<&[ScopeLevel]> {
     let last = chain.iter().rposition(|level| level.kind.is_remote())?;
     Some(&chain[..=last])
+}
+
+/// Directory of the command on this machine that a scope is within.
+fn local_directory<T>(terminal: &Term<T>, scope: &Scope) -> Option<PathBuf> {
+    let mut first = None;
+    let mut scope = Some(scope);
+    while let Some(current) = scope {
+        if current.is_remote() {
+            first = Some(current);
+        }
+        scope = current.parent.and_then(|parent| terminal.scope(parent));
+    }
+    let header = terminal.block(first?.header?)?;
+    let local_host = claritty_store::local_hostname();
+    header.cwd.clone().filter(|_| is_local(header.host.as_deref(), local_host.as_deref()))
+}
+
+/// The connection to the machine of a block, or why there is none.
+pub fn channel<T>(files: &Files, terminal: &Term<T>, block: &Block) -> Result<Channel, String> {
+    let route = Route::of(terminal, block)?;
+    files.channel(&route)
+}
+
+/// What the card says about access to files, if there is none.
+pub fn describe(channel: &Result<Channel, String>) -> Option<String> {
+    match channel {
+        Err(reason) if reason.is_empty() => None,
+        Err(reason) => Some(format!("no access: {reason}")),
+        Ok(channel) => match channel.status() {
+            Status::Failed(reason) => Some(format!("no access: {reason}")),
+            Status::Connecting => Some("connecting…".into()),
+            Status::Idle | Status::Ready(_) => None,
+        },
+    }
+}
+
+/// What to ask the machine about paths that a helper found. Has as many candidates as there are items.
+pub fn query(items: &[Item], base: Option<&Path>, home: Option<&str>) -> Option<Query> {
+    let candidates = items.iter().map(|item| {
+        let Entity::Path { path, expect, anchor, .. } = &item.entity;
+        let (path, above) = match anchor {
+            Anchor::Above(root, start) if !path.starts_with('/') => {
+                let entry = match root {
+                    Root::Repository => ".git",
+                    // Reading manifests there would take too long. The lock file is only here.
+                    Root::Workspace => "Cargo.lock",
+                    Root::Package => "Cargo.toml",
+                };
+                (path.into(), Some((absolute(start, base, home)?, entry)))
+            },
+            _ => (absolute(path, base, home)?, None),
+        };
+        let plain = |path: PathBuf| -> PathBuf {
+            path.components().filter(|component| *component != Component::CurDir).collect()
+        };
+        Some(Candidate {
+            path: plain(path),
+            above: above.map(|(start, entry)| (plain(start), entry)),
+            broken_links: *expect != Expect::Existing,
+            directories: *expect != Expect::ListedFile,
+        })
+    });
+    candidates.collect::<Option<Vec<_>>>().map(Query).filter(|query| !query.0.is_empty())
+}
+
+/// Whether text that no helper read could be a path, so that it is worth a connection to find out.
+pub fn looks_like_path(item: &Item) -> bool {
+    let Entity::Path { path, .. } = &item.entity;
+    path.contains('/') || is_place_in_source(item)
+}
+
+fn followed(stat: &Stat) -> Option<&Facts> {
+    stat.followed.as_ref().or(stat.target.is_none().then_some(&stat.own))
+}
+
+/// What there is, for the menu.
+pub fn kind(found: &Found) -> Kind {
+    match followed(&found.stat) {
+        None => Kind::BrokenLink,
+        Some(facts) => match facts.mode & TYPE {
+            DIRECTORY => Kind::Directory,
+            REGULAR => Kind::File { size: facts.size, executable: facts.mode & 0o111 != 0 },
+            _ => Kind::Special,
+        },
+    }
+}
+
+/// What there is, for the card.
+pub fn details(found: &Found) -> Details {
+    let followed = followed(&found.stat);
+    let facts = followed.unwrap_or(&found.stat.own);
+    let kind = match facts.mode & TYPE {
+        _ if followed.is_none() => FileKind::BrokenLink,
+        DIRECTORY => FileKind::Directory,
+        REGULAR if facts.mode & 0o111 != 0 => FileKind::Executable,
+        REGULAR => FileKind::File,
+        0o140000 => FileKind::Socket,
+        0o010000 => FileKind::Pipe,
+        0o060000 => FileKind::BlockDevice,
+        0o020000 => FileKind::CharacterDevice,
+        LINK => FileKind::BrokenLink,
+        _ => FileKind::Unknown,
+    };
+    let is_file = matches!(kind, FileKind::File | FileKind::Executable);
+    let modified = facts.modified.and_then(|seconds| {
+        let age = Duration::from_secs(seconds.unsigned_abs());
+        if seconds < 0 { UNIX_EPOCH.checked_sub(age) } else { UNIX_EPOCH.checked_add(age) }
+    });
+    Details {
+        kind,
+        size: is_file.then_some(facts.size),
+        entries: found
+            .entries
+            .map(|count| EntryCount { count: count.min(1000), more: count > 1000 }),
+        modified,
+        mode: followed.map(|facts| facts.mode & 0o7777),
+        owner: Some((facts.user.clone(), facts.group.clone())),
+        link: found
+            .stat
+            .target
+            .as_ref()
+            .map(|target| PathBuf::from(String::from_utf8_lossy(target).into_owned())),
+    }
 }
 
 /// Text that shows as what it is: any program can name a scope.
@@ -240,6 +403,7 @@ mod tests {
             host: None,
             home: None,
             prompt: RemotePrompt::Showing { is_empty: true },
+            local_directory: None,
         };
         let address = |level| origin(level).address();
         let ssh = ScopeKind::Ssh;

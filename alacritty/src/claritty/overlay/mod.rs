@@ -202,6 +202,7 @@ use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 
+use crate::claritty::remote::files::Files;
 use crate::claritty::row_offsets::RowOffsets;
 use crate::config::font::Font;
 use crate::config::{Action, UiConfig};
@@ -223,6 +224,7 @@ mod history;
 mod input;
 mod links;
 mod map;
+mod notices;
 mod production;
 mod status_bar;
 mod theme;
@@ -234,7 +236,8 @@ pub use history::HistoryLayer;
 pub use input::handle_window_event;
 pub use links::Links;
 pub use map::{MapMode, jump_to_failed};
-pub use status_bar::{BarPosition, StatusBarConfig, StatusBarLayer};
+pub use notices::NoticesLayer;
+pub use status_bar::{BarPosition, StatusBarConfig, StatusBarLayer, notify};
 pub use theme::{OverlayConfig, Theme};
 
 use context::ContextLayer;
@@ -257,6 +260,7 @@ pub type CellRange = RangeInclusive<Point<usize>>;
 /// Feature layers register here, one line each. Later ones are drawn on top, and know what
 /// earlier ones [cover](OverlayLayer::covers).
 fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
+    let files = Files::for_window(config);
     let mut layers: Vec<Box<dyn OverlayLayer>> = vec![
         // First, as the others have to keep clear of it.
         Box::new(MapLayer::new(config)),
@@ -265,8 +269,9 @@ fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
         Box::new(BlocksLayer::new(config)),
         Box::new(ContextLayer::new(config)),
         Box::new(ProductionLayer::default()),
-        Box::new(LinksLayer::new(config)),
+        Box::new(LinksLayer::new(config, files.clone())),
         Box::new(StatusBarLayer::new(config)),
+        Box::new(NoticesLayer::new(files)),
         Box::new(HistoryLayer::new(config)),
     ];
     if config.debug.overlay_demo {
@@ -657,6 +662,13 @@ impl Overlay {
             layer.attach(&waker);
         }
         self.waker = Some(waker);
+    }
+
+    /// Tell which process the shell in the terminal is.
+    pub fn set_shell(&mut self, shell: u32) {
+        if let Some(notices) = self.layer_mut::<NoticesLayer>() {
+            notices.files().set_shell(shell);
+        }
     }
 
     /// Queue an action from outside of a layer, like a key binding handler.

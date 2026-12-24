@@ -59,6 +59,7 @@ mod view;
 mod worker;
 
 pub use config::{BarPosition, StatusBarConfig};
+pub use notification::notify;
 
 use config::SegmentName;
 use git::{Head, Status};

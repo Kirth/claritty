@@ -7,6 +7,7 @@
 use std::fmt::{self, Display, Formatter};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
+use std::sync::OnceLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as Base64;
@@ -38,8 +39,9 @@ const MAX_ANSWER: u64 = 64 * 1024;
 pub const MAX_PATHS: usize = 32;
 
 /// Command line for a shell that starts the agent.
-pub fn command_line() -> String {
-    command_line_of(AGENT)
+pub fn command_line() -> &'static str {
+    static LINE: OnceLock<String> = OnceLock::new();
+    LINE.get_or_init(|| command_line_of(AGENT))
 }
 
 pub fn command_line_of(agent: &str) -> String {
@@ -84,6 +86,7 @@ impl Display for Error {
         let mut words = reason.split(' ');
         f.write_str(match words.next().unwrap_or_default() {
             "none" => "there is no such file",
+            "changing" => "the file keeps changing",
             "denied" => "permission denied",
             "type" => "not a regular file",
             "large" => "the file is too large",
@@ -265,10 +268,6 @@ impl Agent {
         Ok(Self { pipe, hello })
     }
 
-    pub fn stopper(&self) -> Stopper {
-        self.pipe.stopper()
-    }
-
     fn ask(&mut self, request: &str) -> Result<()> {
         debug_assert!(!request.contains('\n'));
         self.pipe.write(format!("{request}\n").as_bytes()).map_err(Error::Broken)
@@ -302,6 +301,7 @@ impl Agent {
         Ok(text)
     }
 
+    #[cfg(test)]
     pub fn ping(&mut self) -> Result<()> {
         self.ask("ping")?;
         self.text().map(drop)
@@ -417,8 +417,8 @@ impl Agent {
 
 /// What to say about a connection that could not be made.
 fn reason(errors: &str, err: &io::Error) -> String {
-    let lines = errors.lines().map(str::trim).filter(|line| !line.is_empty());
-    let last = lines.last().unwrap_or_default();
+    let mut lines = errors.lines().map(str::trim).filter(|line| !line.is_empty());
+    let last = lines.next_back().unwrap_or_default();
     let text = match last.rsplit_once(": ") {
         // `me@jump-1: Permission denied (publickey).`
         Some((_, text)) if text.starts_with("Permission denied") => text,

@@ -57,6 +57,8 @@ use crate::claritty::overlay::{
     CellRange, ChipDirectory, FrameInfo, GridPress, OverlayAction, OverlayLayer, OverlayWaker,
     PointerState,
 };
+use crate::claritty::remote::files::{Files, Purpose};
+use crate::claritty::remote::look::Found;
 use crate::config::UiConfig;
 use crate::event::EventProxy;
 
@@ -75,9 +77,10 @@ mod row;
 
 pub(super) use card::format_age;
 pub use config::{Links, MenuButton};
-pub(super) use menu::abbreviate_home;
 pub(super) use menu::{MARGIN, SMALL, paint_frame};
+pub(super) use menu::{abbreviate_home, format_size};
 
+use crate::claritty::remote::channel::Status;
 use card::Card;
 use command::{Editor, Place};
 use details::Details;
@@ -85,7 +88,7 @@ use entity::{Anchor, Entity, Expect, Position};
 use helpers::{Item, ListedSize, Listing, generic};
 use menu::{Header, Item as MenuItem};
 use reader::Reader;
-use remote::{Origin, RemotePrompt};
+use remote::{Access, Origin, RemotePrompt};
 use resolve::{Kind, Query, Resolver, Target};
 use row::Row;
 
@@ -100,6 +103,8 @@ pub struct LinksLayer {
     home: Option<String>,
     reader: Reader,
     resolver: Resolver,
+    /// Those on other machines.
+    files: Files,
 
     /// The pointer as of its last event.
     pointer: PointerState,
@@ -135,6 +140,8 @@ pub struct LinksLayer {
     show_card: bool,
     /// When to look again whether to show it.
     card_wait: Option<Instant>,
+    /// When the pointer has been long enough on something that could be a path on another machine.
+    rest_wait: Option<Instant>,
 }
 
 /// Text in the terminal that is an existing path.
@@ -165,6 +172,12 @@ struct Remote {
     listing: Option<Arc<Listing>>,
     /// Where the path starts is a guess.
     is_assumed: bool,
+    /// Set if there can be access to the files there.
+    access: Option<Access>,
+    /// What is there. `None` if nobody looked.
+    found: Option<Found>,
+    /// What is in the way of that.
+    problem: Option<String>,
 }
 
 struct Menu {
@@ -173,8 +186,9 @@ struct Menu {
 }
 
 impl LinksLayer {
-    pub fn new(config: &UiConfig) -> Self {
+    pub fn new(config: &UiConfig, files: Files) -> Self {
         Self {
+            files,
             config: config.links.clone(),
             editor: editor(config),
             local_host: local_hostname(),
@@ -197,6 +211,7 @@ impl LinksLayer {
             card: None,
             show_card: false,
             card_wait: None,
+            rest_wait: None,
         }
     }
 
@@ -327,6 +342,35 @@ impl LinksLayer {
         let is_certain = items.is_some();
         let mut readings = items.unwrap_or_else(|| generic::candidates(&row.text, index));
         readings.retain(|item| item.entity.is_plausible());
+        if readings.is_empty() {
+            return None;
+        }
+
+        // Ask the machine, if that is possible.
+        let is_likely = is_certain || readings.iter().any(remote::looks_like_path);
+        let channel = remote::channel(&self.files, terminal, block);
+        let query = remote::query(&readings, base.as_deref(), home);
+        let access = channel.as_ref().ok().cloned().zip(query);
+        let access = access.map(|(channel, query)| Access { channel, query });
+        if let Some(access) = &access {
+            let epoch =
+                terminal.blocks().active().map_or(0, |block| block.id.0 << 3 | block.state as u64);
+            access.channel.refresh(epoch);
+            // Passing over it is no reason to connect.
+            let due = self.arrived.map(|arrived| arrived + self.config.hover_delay());
+            let is_resting = due.is_some_and(|due| due <= Instant::now());
+            self.rest_wait = due.filter(|_| is_likely && !is_resting);
+            match access.channel.look(&access.query, is_likely && is_resting) {
+                Some(Some(found)) => {
+                    let item = readings.into_iter().nth(found.index)?;
+                    return self.found_link(frame, row, item, origin, access.clone(), found);
+                },
+                Some(None) => return None,
+                None => self.unresolved = matches!(access.channel.status(), Status::Ready(_)),
+            }
+        }
+        let problem = remote::describe(&channel);
+
         // With several readings it takes a look at the files to tell which one is right.
         let item = match &readings[..] {
             [item] if is_certain => item,
@@ -343,7 +387,49 @@ impl LinksLayer {
             target: Target { path, kind },
             position,
             status: item.status,
-            remote: Some(Remote { listing: item.listing.clone(), is_assumed, origin }),
+            remote: Some(Remote {
+                listing: item.listing.clone(),
+                is_assumed,
+                origin,
+                access,
+                found: None,
+                problem,
+            }),
+            text: row.text_in(&cells),
+            cells,
+            visible,
+            display_offset: frame.display_offset,
+            columns: frame.columns,
+        })
+    }
+
+    /// A link to something that is on another machine for certain.
+    fn found_link(
+        &self,
+        frame: &FrameInfo,
+        row: &Row,
+        item: Item,
+        origin: Origin,
+        access: Access,
+        found: Found,
+    ) -> Option<Link> {
+        let kind = remote::kind(&found);
+        let path = found.path.to_str()?.to_owned();
+        let Entity::Path { position, .. } = item.entity;
+        let cells = row.cells(item.range);
+        let visible = visible_cells(frame, &cells)?;
+        Some(Link {
+            target: Target { path, kind },
+            position: position.filter(|_| matches!(kind, Kind::File { .. })),
+            status: item.status,
+            remote: Some(Remote {
+                listing: item.listing,
+                is_assumed: false,
+                origin,
+                access: Some(access),
+                found: Some(found),
+                problem: None,
+            }),
             text: row.text_in(&cells),
             cells,
             visible,
@@ -404,7 +490,12 @@ impl LinksLayer {
             self.menu = None;
         }
 
+        if self.files.has_channels() {
+            self.files.retain(|route| route.is_open(terminal));
+        }
+
         self.unresolved = false;
+        self.rest_wait = None;
         self.on_chip = frame.chip_directory.is_some();
         let link = self.find_link(terminal, frame);
         let looked_at = frame.pointer.map(|pointer| (pointer, frame.display_offset));
@@ -423,6 +514,9 @@ impl LinksLayer {
         {
             // The shell may have moved on while the menu is open.
             remote.origin = origin;
+        }
+        if let Some(menu) = &mut self.menu {
+            menu.look();
         }
         self.update_card();
 
@@ -503,11 +597,12 @@ impl LinksLayer {
     /// Do what comes first in the menu of a link. Show the menu if that is not possible now.
     fn activate(&mut self, link: Link, actions: &mut Vec<OverlayAction>) {
         if let Some(remote) = &link.remote {
-            let items = MenuItem::for_remote(link.target.kind, link.position, &remote.origin);
+            let items = remote.items(&link.target, link.position);
             // Only what it does with a prompt says what it is.
             let is_known = link.target.kind != Kind::Unverified || link.position.is_some();
+            let is_possible = remote.found.is_some() || remote.origin.at_prompt();
             match items.first() {
-                Some(item) if is_known && remote.origin.at_prompt() => {
+                Some(item) if is_known && is_possible => {
                     self.dismiss_card();
                     self.carry_out(*item, &link, actions);
                 },
@@ -546,6 +641,19 @@ impl LinksLayer {
                 let address = remote.origin.address().unwrap_or_default();
                 let path = format!("{address}:{}", link.target.path);
                 actions.push(OverlayAction::CopyToClipboard(path));
+                return;
+            }
+            let purpose = match item {
+                MenuItem::Open => Some(Purpose::Open(link.position.map(|position| position.line))),
+                MenuItem::Download => Some(Purpose::Copy(None)),
+                MenuItem::CopyHere => Some(Purpose::Copy(remote.origin.local_directory.clone())),
+                _ => None,
+            };
+            if let Some(purpose) = purpose {
+                if let Some((access, found)) = remote.access.as_ref().zip(remote.found.as_ref()) {
+                    let (place, path) = (remote.origin.place(), found.path.clone());
+                    self.files.get(&access.channel, place, path, purpose);
+                }
                 return;
             }
             // The shell may have been left since the last frame.
@@ -603,6 +711,12 @@ impl LinksLayer {
             self.resolver.count_entries(link.target.path.as_ref());
         }
         self.dismiss_card();
+        // A click is a reason to connect.
+        if let Some(remote) = &link.remote
+            && let Some(access) = remote.access.as_ref().filter(|_| remote.found.is_none())
+        {
+            let _ = access.channel.look(&access.query, true);
+        }
         self.menu = Some(Menu { link, selected: 0 });
     }
 }
@@ -617,7 +731,8 @@ impl OverlayLayer for LinksLayer {
     }
 
     fn wake_after(&self) -> Option<Duration> {
-        self.card_wait.map(|due| due.saturating_duration_since(Instant::now()))
+        let due = [self.card_wait, self.rest_wait].into_iter().flatten().min();
+        due.map(|due| due.saturating_duration_since(Instant::now()))
     }
 
     fn ui(&mut self, ctx: &egui::Context, frame: &FrameInfo, actions: &mut Vec<OverlayAction>) {
@@ -647,10 +762,13 @@ impl OverlayLayer for LinksLayer {
         let Link { target, position, .. } = &*link;
 
         let (header, items) = match &remote {
-            Some(Remote { origin, .. }) => (
-                Header::new(target, *position, None, origin.home.as_deref()).on_other_host(origin),
-                MenuItem::for_remote(target.kind, *position, origin),
-            ),
+            Some(remote) => {
+                let origin = &remote.origin;
+                let entries =
+                    remote.found.as_ref().and_then(|found| remote::details(found).entries);
+                let header = Header::new(target, *position, entries, origin.home.as_deref());
+                (header.on_other_host(origin), remote.items(target, *position))
+            },
             None => {
                 let entries = self.resolver.entries(target.path.as_ref());
                 (
@@ -769,7 +887,8 @@ impl OverlayLayer for LinksLayer {
 
     fn link_is_tentative(&self) -> bool {
         let link = self.menu.as_ref().map(|menu| &menu.link).or(self.hover.as_ref());
-        link.is_some_and(|link| link.remote.is_some())
+        let remote = link.and_then(|link| link.remote.as_ref());
+        remote.is_some_and(|remote| remote.found.is_none())
     }
 
     fn config_changed(&mut self, config: &UiConfig) {
@@ -787,15 +906,53 @@ impl OverlayLayer for LinksLayer {
     }
 }
 
+impl Menu {
+    /// Learn what is there in the meantime.
+    fn look(&mut self) {
+        let Some(remote) = &mut self.link.remote else { return };
+        let Some(access) = remote.access.as_ref().filter(|_| remote.found.is_none()) else {
+            return;
+        };
+        let found = access.channel.look(&access.query, false).flatten();
+        let path = found.as_ref().and_then(|found| found.path.to_str()).map(str::to_owned);
+        // With several readings it may be another one than that which the menu is for.
+        let Some((found, path)) =
+            found.zip(path).filter(|(_, path)| *path == self.link.target.path)
+        else {
+            return;
+        };
+        let before = remote.items(&self.link.target, self.link.position);
+        self.link.target = Target { path, kind: remote::kind(&found) };
+        remote.found = Some(found);
+        // What is selected stays so, as Enter may be about to be pressed.
+        let after = remote.items(&self.link.target, self.link.position);
+        let selected = before.get(self.selected);
+        let selected = after.iter().position(|item| Some(item) == selected);
+        self.selected = selected.unwrap_or(after.len().saturating_sub(1));
+    }
+}
+
 impl Remote {
-    /// The card for a link without access to the files over there.
+    fn items(&self, target: &Target, position: Option<Position>) -> Vec<MenuItem> {
+        let mut items = MenuItem::for_remote(target, position, &self.origin, self.found.is_some());
+        if self.origin.local_directory.is_none() {
+            items.retain(|item| *item != MenuItem::CopyHere);
+        }
+        items
+    }
+
     fn card(&self, link: &Link) -> Card {
         let home = self.origin.home.as_deref();
+        if let Some(found) = &self.found {
+            let details = remote::details(found);
+            let card = Card::new(&link.target.path, &details, home, SystemTime::now());
+            return card.on_host(self.origin.label(), None);
+        }
         let mut card = Card::listed(&link.target.path, self.listing.as_deref(), home);
         if self.is_assumed {
             card.facts += ", taken to be below the working directory";
         }
-        card.on_host(self.origin.label(), None)
+        card.on_host(self.origin.label(), self.problem.clone())
     }
 }
 

@@ -1,7 +1,7 @@
 //! Tests with the real agent, run by shells on this machine over a pipe.
 //!
 //! `CLARITTY_TEST_SHELLS` has more shells to run it with, as `NAME=PATH` separated by commas. A name of
-//! `busybox` also takes all tools from there. `scripts/test-remote-files.sh` sets it.
+//! `busybox` also takes all tools from there.
 
 use std::cell::RefCell;
 use std::fs;
@@ -14,6 +14,9 @@ use super::agent::{Agent, NONCE, SOURCE, command_line_of};
 use super::transport::Program;
 
 mod agent;
+mod files;
+mod session;
+mod ssh;
 
 /// What the agent may use, besides a shell.
 const TOOLS: [&str; 30] = [

@@ -49,8 +49,9 @@ impl Stopper {
 /// Input and output of an agent.
 #[derive(Debug)]
 pub struct Pipe {
+    /// `None` once it was closed.
     #[cfg(unix)]
-    input: std::process::ChildStdin,
+    input: Option<std::process::ChildStdin>,
     #[cfg(unix)]
     output: std::process::ChildStdout,
     errors: Arc<Mutex<Vec<u8>>>,
@@ -103,6 +104,7 @@ impl Transport for Program {
             }
         })?;
         let (buffer, position) = (Vec::new(), 0);
+        let input = Some(input);
         Ok(Pipe { input, output, errors, buffer, position, stopper, idle: IDLE })
     }
 }
@@ -225,12 +227,13 @@ impl Pipe {
 
     #[cfg(unix)]
     pub fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        let input = self.input.as_mut().ok_or(ErrorKind::BrokenPipe)?;
         while !bytes.is_empty() {
-            match self.input.write(&bytes[..bytes.len().min(64 * 1024)]) {
+            match input.write(&bytes[..bytes.len().min(64 * 1024)]) {
                 Ok(0) => return Err(ErrorKind::WriteZero.into()),
                 Ok(count) => bytes = &bytes[count..],
                 Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                    wait(&self.input, libc::POLLOUT, Instant::now() + self.idle)?;
+                    wait(input, libc::POLLOUT, Instant::now() + self.idle)?;
                 },
                 Err(err) if err.kind() == ErrorKind::Interrupted => (),
                 Err(err) => return Err(err),
@@ -242,6 +245,13 @@ impl Pipe {
     #[cfg(not(unix))]
     pub fn write(&mut self, _: &[u8]) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Pipe {
+    pub fn close_input(&mut self) {
+        self.input = None;
     }
 }
 

@@ -21,6 +21,7 @@ use alacritty_terminal::tty::{Options as PtyOptions, Shell};
 use crate::claritty::overlay::{BlocksConfig, Links, OverlayConfig, StatusBarConfig};
 use crate::claritty::production::ProductionConfig;
 use crate::claritty::recorder::HistoryConfig;
+use crate::claritty::remote::files::Settings as RemoteSettings;
 use crate::claritty::shell_integration::{PromptConfig, ScopesConfig, ShellIntegration};
 use crate::config::LOG_TARGET_CONFIG;
 use crate::config::bell::BellConfig;
@@ -158,6 +159,12 @@ impl UiConfig {
             output_capture_limit: self.history.capture_limit(),
             production: self.production.rules(&self.status_bar),
         }
+    }
+
+    /// Settings for files on other machines.
+    pub fn remote_settings(&self) -> RemoteSettings {
+        let rules = self.production.rules(&self.status_bar);
+        self.links.remote_settings(rules, home::home_dir().as_deref())
     }
 
     /// Derive [`PtyOptions`] from the config.

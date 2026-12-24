@@ -35,7 +35,7 @@ use alacritty_terminal::term::{ClipboardType, Term, TermMode, point_to_viewport}
 use alacritty_terminal::vi_mode::ViMotion;
 use alacritty_terminal::vte::ansi::{ClearMode, Handler};
 
-use crate::claritty::overlay::{self, DemoLayer, HistoryLayer, StatusBarLayer};
+use crate::claritty::overlay::{self, DemoLayer, HistoryLayer, NoticesLayer, StatusBarLayer};
 use crate::claritty::row_offsets::RowOffsets;
 use crate::clipboard::Clipboard;
 #[cfg(target_os = "macos")]
@@ -428,6 +428,12 @@ impl<T: EventListener> Execute<T> for Action {
             Action::ToggleHistorySearch => {
                 if let Some(history) = ctx.display().overlay.layer_mut::<HistoryLayer>() {
                     history.toggle();
+                    ctx.mark_dirty();
+                }
+            },
+            Action::ToggleRemoteNotice => {
+                if let Some(notices) = ctx.display().overlay.layer_mut::<NoticesLayer>() {
+                    notices.toggle_focus();
                     ctx.mark_dirty();
                 }
             },

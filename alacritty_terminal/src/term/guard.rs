@@ -179,7 +179,7 @@ enum Verdict {
 }
 
 /// Where a shell is, by the scopes around it. Of several hosts only the last one counts.
-fn place_of(chain: &[ScopeLevel]) -> Place {
+pub fn place_of(chain: &[ScopeLevel]) -> Place {
     let mut place = Place::default();
     for level in chain.iter().rev() {
         match level.kind {

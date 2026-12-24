@@ -57,9 +57,20 @@ pub fn send(record: &CommandRecord, redact: &[String]) {
     let (command, exit_code, duration) =
         (record.command.clone(), record.exit_code, record.duration);
     let redact = redact.to_vec();
-    let spawned = thread::Builder::new().name("claritty notification".into()).spawn(move || {
+    show(move || {
         let command = Redactor::new(&redact).redact_command(&command).into_owned();
-        let text = Text::new(&command, exit_code, duration);
+        Text::new(&command, exit_code, duration)
+    });
+}
+
+/// Tell the user about something else, without waiting for it.
+pub fn notify(title: String, body: String) {
+    show(move || Text { title, body });
+}
+
+fn show(text: impl FnOnce() -> Text + Send + 'static) {
+    let spawned = thread::Builder::new().name("claritty notification".into()).spawn(move || {
+        let text = text();
         let Some(mut program) = program(&text) else { return };
         program.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         match program.status() {

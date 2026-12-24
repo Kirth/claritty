@@ -52,6 +52,10 @@ pub enum Item {
     EditThere,
     /// With the user and host in front.
     CopyAddress,
+    /// Put a copy of a file on another machine into the directory for downloads.
+    Download,
+    /// Put a copy of it into the directory of the shell on this machine.
+    CopyHere,
 }
 
 impl Item {
@@ -83,7 +87,14 @@ impl Item {
     }
 
     /// What can be done with a target on another machine, the default first.
-    pub fn for_remote(kind: Kind, position: Option<Position>, origin: &Origin) -> Vec<Self> {
+    pub fn for_remote(
+        target: &Target,
+        position: Option<Position>,
+        origin: &Origin,
+        has_files: bool,
+    ) -> Vec<Self> {
+        let kind = target.kind;
+        let is_launcher = target.path.ends_with(".desktop");
         let mut items = match kind {
             Kind::Directory => vec![Self::ChangeDirectory, Self::ListContents],
             Kind::File { .. } => vec![Self::EditThere],
@@ -92,6 +103,16 @@ impl Item {
             // It can be either.
             Kind::Unverified => vec![Self::ChangeDirectory, Self::ListContents, Self::EditThere],
         };
+        if let Kind::File { executable, .. } = kind
+            && has_files
+        {
+            // A launcher could start anything here.
+            if !is_launcher {
+                let is_first = position.is_none() && !executable;
+                items.insert(if is_first { 0 } else { 1 }, Self::Open);
+            }
+            items.extend([Self::Download, Self::CopyHere]);
+        }
         items.extend([Self::CopyPath, Self::CopyAddress, Self::InsertPath]);
         items.retain(|item| match item {
             Self::CopyAddress => origin.address().is_some(),
@@ -141,6 +162,8 @@ impl Item {
                 format!("Edit on host{}{note}", line.unwrap_or_default())
             },
             Self::CopyAddress => "Copy as user@host:path".into(),
+            Self::Download => "Download".into(),
+            Self::CopyHere => "Copy to the local directory".into(),
         }
     }
 
@@ -154,6 +177,8 @@ impl Item {
             Self::InsertPath => Key::I,
             Self::EditThere => Key::E,
             Self::CopyAddress => Key::R,
+            Self::Download => Key::W,
+            Self::CopyHere => Key::H,
         }
     }
 
@@ -175,8 +200,10 @@ impl Item {
             Self::Edit => OverlayAction::Paste(editor.command_line(&place.name(path), position)),
             Self::InsertPath => OverlayAction::Paste(quote(&place.name(path))),
             Self::EditThere => OverlayAction::Paste(edit_there(&place.name(path), position)),
-            // Who the host is belongs to the layer, see `LinksLayer::carry_out_remote`.
-            Self::CopyPath | Self::CopyAddress => OverlayAction::CopyToClipboard(path.clone()),
+            // What needs the other machine is up to `LinksLayer::carry_out`.
+            Self::CopyPath | Self::CopyAddress | Self::Download | Self::CopyHere => {
+                OverlayAction::CopyToClipboard(path.clone())
+            },
             Self::Open => OverlayAction::Spawn { program: OPENER.into(), args: vec![path.clone()] },
         }
     }

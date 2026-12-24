@@ -37,7 +37,7 @@ impl Fixture {
         fs::write(dir.path().join("sub/b.txt"), "sub").unwrap();
 
         let size = SizeInfo::new(400., 200., 10., 20., 0., 0., false);
-        let mut layer = LinksLayer::new(&UiConfig::default());
+        let mut layer = LinksLayer::new(&UiConfig::default(), Files::new(None));
         layer.local_host = Some("Box.example.org".into());
         layer.editor = Editor::Command("vi".into());
         Self {
@@ -915,7 +915,7 @@ impl Fixture {
     /// Items of the menu for the link under the pointer.
     fn items_there(&mut self, line: usize, column: usize) -> Vec<MenuItem> {
         let link = self.hover_there(line, column).expect("no link");
-        MenuItem::for_remote(link.target.kind, link.position, &link.remote.unwrap().origin)
+        link.remote.unwrap().items(&link.target, link.position)
     }
 }
 
@@ -1099,4 +1099,105 @@ fn commands_in_production() {
             fixture.terminal.guard_key(GuardKey::Clear);
         }
     }
+}
+
+/// With access to the files there everything that exists is a link, like on this machine.
+#[cfg(unix)]
+#[test]
+fn verified_links_on_other_machines() {
+    use crate::claritty::remote::files::{Directories, Settings};
+    use crate::claritty::remote::route::Route;
+    use crate::claritty::remote::tests::Host;
+
+    let host = Host::new();
+    host.write("a.txt", "12345");
+    host.write("run.desktop", "");
+    fs::create_dir(host.path("conf")).unwrap();
+    let directory = host.path("").to_str().unwrap().trim_end_matches('/').to_owned();
+
+    let mut fixture = Fixture::new();
+    let base = fixture.dir.path().to_owned();
+    let directories = Directories { copies: base.join("copies"), unsaved: base.join("unsaved") };
+    let files = Files::new(Some(directories));
+    let program = base.join("open");
+    files.configure(Settings {
+        is_enabled: true,
+        idle: Duration::from_secs(60),
+        max_size: 1000,
+        open: Some(vec!["cp".into(), "{file}".into(), program.to_str().unwrap().into()]),
+        download_dir: None,
+        rules: Arc::default(),
+    });
+    fixture.layer.files = files.clone();
+
+    fixture.print("\x1b]133;P;k=scope;here=id=root&shell=zsh\x07");
+    fixture.print(&format!("\x1b]7;file://box/\x07{PROMPT}ssh jump-1\r\n"));
+    fixture.print("\x1b]133;C;cmdline_url=ssh%20jump-1\x07");
+    fixture.print(&enter_ssh("a", "jump-1", &local_hostname().unwrap(), &directory));
+    // Rows 1 to 4.
+    fixture.run_there("cat x", "conf gone a.txt ./a.txt run.desktop\r\n");
+    fixture.run_there("ls", "a.txt  gone\r\n");
+    fixture.print(PROMPT);
+
+    // Without a running ssh there is no way there, and nothing that is certain.
+    assert_eq!(fixture.hover_there(2, 0), None);
+    let link = fixture.hover_there(4, 0).unwrap();
+    let problem = link.remote.unwrap().problem.unwrap();
+    assert_eq!(problem, "no access: there is no ssh running in the terminal");
+
+    let route = {
+        let id = fixture.terminal.block_at(fixture.terminal.grid().cursor.point.line).unwrap();
+        Route::of(&fixture.terminal, fixture.terminal.block(id).unwrap()).unwrap()
+    };
+    let transport = Box::new(host.transport());
+    let channel = files.add_channel(route, transport, Duration::from_secs(60));
+    // Passing over a path does not connect.
+    assert!(fixture.hover_there(4, 0).is_some());
+    assert_eq!(channel.status(), Status::Idle);
+    let find = |fixture: &mut Fixture, line, column| {
+        for _ in 0..500 {
+            // Resting there does.
+            fixture.layer.arrived = Some(Instant::now() - Duration::from_secs(9));
+            let link = fixture.hover_there(line, column);
+            let is_known =
+                link.as_ref().is_none_or(|link| link.remote.as_ref().unwrap().found.is_some());
+            channel.wait();
+            if is_known && matches!(channel.status(), Status::Ready(_)) && !fixture.layer.unresolved
+            {
+                return fixture.hover_there(line, column);
+            }
+        }
+        panic!("no answer");
+    };
+    let link = find(&mut fixture, 4, 0).unwrap();
+    assert_eq!(link.target.kind, Kind::File { size: 5, executable: false });
+    assert!(!fixture.layer.link_is_tentative());
+    let card = link.remote.as_ref().unwrap().card(&link);
+    assert_eq!(card.facts, "file · 5 bytes");
+    let labels: Vec<_> = card.rows.iter().map(|(label, _)| *label).collect();
+    assert_eq!(labels, ["host", "modified", "access"]);
+    assert_eq!(find(&mut fixture, 4, 8), None);
+
+    use MenuItem::*;
+    // Names nobody recognised.
+    assert_eq!(find(&mut fixture, 2, 0).unwrap().target.kind, Kind::Directory);
+    assert_eq!(find(&mut fixture, 2, 5), None);
+    assert!(find(&mut fixture, 2, 10).is_some());
+    let expected = [Open, EditThere, Download, CopyPath, CopyAddress, InsertPath];
+    assert_eq!(fixture.items_there(2, 10), expected);
+    // These could start a program here.
+    assert!(find(&mut fixture, 2, 26).is_some());
+    assert!(!fixture.items_there(2, 26).contains(&Open));
+
+    // The first item, whatever the prompt is.
+    fixture.print("sleep 9\r\n\x1b]133;C;cmdline_url=sleep%209\x07");
+    assert!(find(&mut fixture, 2, 10).is_some());
+    assert!(fixture.double_click(2, 10, ModifiersState::empty()).unwrap().is_empty());
+    for _ in 0..500 {
+        if fs::read(&program).is_ok_and(|contents| contents == b"12345") {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("not opened: {:?}", files.notices());
 }
