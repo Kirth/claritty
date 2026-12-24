@@ -877,3 +877,182 @@ fn measure_large_output() {
         measure("another line each frame", &|index| (20 + index % 25, 0));
     }
 }
+
+/// A shell on another machine, started from the first one or the one before.
+fn enter_ssh(id: &str, host: &str, shell_host: &str, directory: &str) -> String {
+    let mark = |facts: &str| format!("\x1b]133;P;k=scope;{facts}\x07");
+    [
+        mark(&format!("enter=id={id}&kind=ssh&host={host}&user=me")),
+        mark(&format!("up=id={id}")),
+        mark(&format!("here=id={id}&shell=bash")),
+        format!("\x1b]133;P;k=env;env=home=/home/me\x07\x1b]7;file://{shell_host}{directory}\x07"),
+    ]
+    .concat()
+}
+
+impl Fixture {
+    /// Run `ssh jump-1` in the first shell. It is on line 0.
+    fn connect(&mut self) {
+        self.print("\x1b]133;P;k=scope;here=id=root&shell=zsh\x07");
+        self.print(&format!("\x1b]7;file://box/\x07{PROMPT}ssh jump-1\r\n"));
+        self.print("\x1b]133;C;cmdline_url=ssh%20jump-1\x07");
+        self.print(&enter_ssh("a", "jump-1", "jump", "/srv/app"));
+    }
+
+    /// A command and its output in the shell that is there, with its prompt before.
+    fn run_there(&mut self, command: &str, output: &str) {
+        let encoded = command.replace(' ', "%20").replace('\'', "%27");
+        self.print(&format!("{PROMPT}{command}\r\n\x1b]133;C;cmdline_url={encoded}\x07{output}"));
+        self.print("\x1b]133;D;0\x07");
+    }
+
+    fn hover_there(&mut self, line: usize, column: usize) -> Option<Link> {
+        self.layer.update(&self.terminal, &self.frame(Some((line, column))));
+        self.layer.hover.clone()
+    }
+
+    /// Items of the menu for the link under the pointer.
+    fn items_there(&mut self, line: usize, column: usize) -> Vec<MenuItem> {
+        let link = self.hover_there(line, column).expect("no link");
+        MenuItem::for_remote(link.target.kind, link.position, &link.remote.unwrap().origin)
+    }
+}
+
+#[test]
+fn links_on_other_machines() {
+    let mut fixture = Fixture::new();
+    fixture.connect();
+    // Rows 1 to 4.
+    fixture.run_there("ls", "conf  a.txt\r\n");
+    fixture.run_there("cat a.txt", "conf /etc/hosts x.c:7:3: error\r\n");
+    fixture.print(PROMPT);
+
+    let link = fixture.hover_there(2, 7).unwrap();
+    assert_eq!((link.target.path.as_str(), link.target.kind), ("/srv/app/a.txt", Kind::Unverified));
+    assert!(fixture.layer.link_is_tentative());
+    let origin = link.remote.unwrap().origin;
+    assert_eq!((origin.label(), origin.address()), ("me@jump-1".into(), Some("me@jump-1".into())));
+    assert_eq!(origin.prompt, RemotePrompt::Showing { is_empty: true });
+    assert_eq!(fixture.hover_there(2, 5), None);
+    // Names no helper read could be anything.
+    assert_eq!(fixture.hover_there(4, 0), None);
+    assert_eq!(fixture.hover_there(4, 7), None);
+    let link = fixture.hover_there(4, 17).unwrap();
+    assert_eq!(link.target.path, "/srv/app/x.c");
+    assert_eq!(link.position, Some(Position { line: 7, column: Some(3) }));
+
+    // It is not known what it is, so a double click asks.
+    assert!(fixture.hover_there(2, 7).is_some());
+    let none = ModifiersState::empty();
+    assert!(fixture.double_click(2, 7, none).unwrap().is_empty());
+    assert!(fixture.layer.menu.take().is_some());
+    // This one is a file.
+    assert!(fixture.hover_there(4, 17).is_some());
+    let actions = fixture.double_click(4, 17, none).unwrap();
+    assert!(is_command(&actions, "${EDITOR:-vi} +7 'x.c'", true), "{actions:?}");
+    // Before the shell reacted.
+    let actions = fixture.double_click(4, 17, none).unwrap();
+    assert!(is_command(&actions, "${EDITOR:-vi} +7 '/srv/app/x.c'", false), "{actions:?}");
+
+    // Behind something typed nothing runs.
+    fixture.print("echo ");
+    assert!(fixture.hover_there(4, 17).is_some());
+    let actions = fixture.double_click(4, 17, none).unwrap();
+    assert!(is_command(&actions, "${EDITOR:-vi} +7 'x.c'", false), "{actions:?}");
+
+    fixture.layer.config.remote = false;
+    assert_eq!(fixture.hover_there(2, 7), None);
+}
+
+#[test]
+fn listings_on_other_machines() {
+    let mut fixture = Fixture::new();
+    fixture.connect();
+    let output = "drwxr-xr-x 2 me me 40 Jan 2 03:04 it's\r\n-rw-r--r-- 1 me me 9 Jan 2 03:04 b\r\n";
+    fixture.run_there("ls -l /etc", output);
+    fixture.print(PROMPT);
+
+    let link = fixture.hover_there(2, 36).unwrap();
+    assert_eq!((link.target.path.as_str(), link.target.kind), ("/etc/it's", Kind::Directory));
+    let card = link.remote.as_ref().unwrap().card(&link);
+    assert_eq!((card.path.as_str(), card.facts.as_str()), ("/etc/it's", "directory"));
+    assert!(card.rows.contains(&("host", "me@jump-1".into())));
+    let actions = fixture.double_click(2, 36, ModifiersState::empty()).unwrap();
+    assert!(is_command(&actions, r"cd '/etc/it'\''s'", true), "{actions:?}");
+
+    use MenuItem::*;
+    let expected = [ChangeDirectory, ListContents, CopyPath, CopyAddress, InsertPath];
+    assert_eq!(fixture.items_there(2, 36), expected);
+    assert_eq!(fixture.items_there(3, 33), [EditThere, CopyPath, CopyAddress, InsertPath]);
+    let link = fixture.hover_there(3, 33).unwrap();
+    let mut actions = Vec::new();
+    fixture.layer.carry_out(CopyAddress, &link, &mut actions);
+    assert!(
+        matches!(&actions[..], [OverlayAction::CopyToClipboard(path)] if path == "me@jump-1:/etc/b")
+    );
+}
+
+/// A path only goes to a prompt on the machine it is from.
+#[test]
+fn prompts_elsewhere() {
+    let mut fixture = Fixture::new();
+    fixture.connect();
+    fixture.run_there("ls", "conf\r\n");
+    let reason = |fixture: &mut Fixture, line| {
+        let link = fixture.hover_there(line, 0).unwrap();
+        let copy = [MenuItem::CopyPath, MenuItem::CopyAddress];
+        assert_eq!(fixture.items_there(line, 0), copy);
+        assert!(fixture.double_click(line, 0, ModifiersState::empty()).unwrap().is_empty());
+        assert!(fixture.layer.menu.take().is_some());
+        match link.remote.unwrap().origin.prompt {
+            RemotePrompt::Elsewhere(reason) => reason,
+            prompt => panic!("{prompt:?}"),
+        }
+    };
+
+    // Rows 3 and 4: on to the next one.
+    fixture.print(&format!("{PROMPT}ssh host2\r\n\x1b]133;C;cmdline_url=ssh%20host2\x07"));
+    assert_eq!(reason(&mut fixture, 2), "a command is running");
+    fixture.print(&enter_ssh("b", "host2", "host2", "/srv/app"));
+    fixture.run_there("ls", "conf\r\n");
+    fixture.print(PROMPT);
+    assert_eq!(reason(&mut fixture, 2), "the prompt is on me@host2");
+    assert!(fixture.items_there(5, 0).contains(&MenuItem::ChangeDirectory));
+
+    // Back on the first one, whose shell reports itself.
+    fixture.print("exit\r\n\x1b]133;P;k=scope;exit=id=b&status=0&reason=exit\x07");
+    fixture.print("\x1b]133;D;0\x07\x1b]133;P;k=scope;here=id=a&shell=bash\x07");
+    fixture.print(&format!("\x1b]7;file://jump/srv/app\x07{PROMPT}"));
+    assert_eq!(reason(&mut fixture, 5), "the prompt is on me@jump-1");
+    assert!(fixture.items_there(2, 0).contains(&MenuItem::ChangeDirectory));
+
+    // The name now leads to another machine.
+    fixture.print(&format!("\r\x1b[K\x1b]7;file://other/srv/app\x07{PROMPT}"));
+    assert_eq!(reason(&mut fixture, 2), "the prompt is on another host");
+
+    // And on this machine.
+    fixture.print("exit\r\n\x1b]133;P;k=scope;exit=id=a&status=0&reason=exit\x07");
+    fixture.print("\x1b]133;D;0\x07\x1b]133;P;k=scope;here=id=root&shell=zsh\x07");
+    fixture.print(&format!("\x1b]7;file://box/\x07{PROMPT}"));
+    assert_eq!(reason(&mut fixture, 2), "the prompt is on this machine");
+}
+
+/// Prompts that could be those of another shell than the one that is known.
+#[test]
+fn no_links_in_uncertain_scopes() {
+    let mut fixture = Fixture::new();
+    fixture.connect();
+    fixture.run_there("ls", "conf\r\n");
+    fixture.print(&format!("{PROMPT}ssh host2\r\n\x1b]133;C;cmdline_url=ssh%20host2\x07"));
+    fixture.print(&enter_ssh("b", "host2", "host2", "/srv/app"));
+    fixture.print(&format!("{PROMPT}exit\r\n\x1b]133;C;cmdline_url=exit\x07"));
+    // Whose prompt this is nobody says.
+    fixture.print("\x1b]133;P;k=scope;exit=id=b&status=0&reason=exit\x07\x1b]133;D;0\x07");
+    fixture.run_there("ls", "conf\r\n");
+    fixture.print(PROMPT);
+    let block = fixture.terminal.blocks().last_finished().unwrap();
+    assert!(block.is_uncertain);
+    assert!(fixture.hover_there(2, 0).is_some());
+    assert_eq!(fixture.hover_there(6, 0), None);
+    assert!(!fixture.items_there(2, 0).contains(&MenuItem::ChangeDirectory));
+}

@@ -64,6 +64,8 @@ pub enum Kind {
     Special,
     /// A symbolic link that leads nowhere.
     BrokenLink,
+    /// On another machine, and nobody asked there.
+    Unverified,
 }
 
 /// The first path of a query that exists, and its index.
@@ -339,7 +341,7 @@ fn find(
 }
 
 /// Absolute path for one found in output.
-fn absolute(path: &str, base: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+pub fn absolute(path: &str, base: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
     if let Some(rest) = path.strip_prefix("~/") {
         return Some(home?.join(rest.trim_start_matches('/')));
     }

@@ -11,6 +11,7 @@ use crate::claritty::history_cli::local_time_parts;
 use crate::claritty::overlay::FrameInfo;
 use crate::claritty::overlay::links::details::{Details, FileKind};
 use crate::claritty::overlay::links::entity::{Position, is_deceptive};
+use crate::claritty::overlay::links::helpers::{ListedSize, Listing};
 use crate::claritty::overlay::links::menu::{self, abbreviate_home, format_entries, format_size};
 
 /// Space between the border and the text.
@@ -73,6 +74,62 @@ impl Card {
         }
 
         Self { path: abbreviate_home(path, home), facts, rows }
+    }
+
+    /// For a path on another machine that nobody looked at: what the output says about it.
+    pub fn listed(path: &str, listing: Option<&Listing>, home: Option<&str>) -> Self {
+        let path = abbreviate_home(path, home);
+        let Some(listing) = listing else {
+            return Self { path, facts: "not verified".into(), rows: Vec::new() };
+        };
+
+        let is_executable = listing.mode.chars().skip(1).any(|c| "xst".contains(c));
+        let mut facts = match listing.mode.chars().next() {
+            Some('d') => "directory",
+            Some('-') if is_executable => "executable",
+            Some('-') => "file",
+            Some('l') => "symlink",
+            Some('s') => "socket",
+            Some('p') => "named pipe",
+            Some('b') => "block device",
+            Some('c') => "character device",
+            _ => "special file",
+        }
+        .to_owned();
+        let size = match &listing.size {
+            // Those of directories and links say nothing about what is in there.
+            _ if listing.mode.starts_with(['d', 'l']) => None,
+            ListedSize::Bytes(size) => Some(format_size(*size)),
+            ListedSize::Text(size) => Some(printable(size)),
+            ListedSize::None => None,
+        };
+        if let Some(size) = size {
+            facts += &format!(" · {size}");
+        }
+        if listing.links != "1" && !listing.mode.starts_with('d') {
+            facts += &format!(" · {} links", printable(&listing.links));
+        }
+
+        let mut rows = Vec::new();
+        if let Some(target) = &listing.target {
+            rows.push(("target", printable(target)));
+        }
+        rows.push(("modified", printable(&listing.modified)));
+        let mode = listing.mode.chars().skip(1).collect();
+        let owner = [&listing.owner, &listing.group].into_iter().flatten().cloned();
+        let owner = owner.collect::<Vec<_>>().join(":");
+        let access: Vec<String> = [mode, owner].into_iter().filter(|s| !s.is_empty()).collect();
+        rows.push(("access", printable(&access.join(" · "))));
+        Self { path, facts, rows }
+    }
+
+    /// Add the machine the path is on, and what is known about access to its files.
+    pub fn on_host(mut self, host: String, access: Option<String>) -> Self {
+        self.rows.insert(0, ("host", host));
+        if let Some(access) = access {
+            self.rows.push(("files", printable(&access)));
+        }
+        self
     }
 
     /// Add what the output says besides the path.
@@ -261,6 +318,43 @@ mod tests {
         let shown = card(&broken);
         assert_eq!(shown.facts, "broken symlink");
         assert_eq!(shown.rows, [("target", "gone · missing".into())]);
+    }
+
+    #[test]
+    fn listed_contents() {
+        let mut listing = Listing {
+            mode: "-rw-r--r--".into(),
+            links: "2".into(),
+            owner: Some("me".into()),
+            group: Some("users".into()),
+            size: ListedSize::Bytes(1536),
+            modified: "Jan 2 03:04".into(),
+            target: None,
+        };
+        let card = |listing: &Listing| Card::listed("/home/me/x", Some(listing), Some("/home/me"));
+        let shown = card(&listing).on_host("me@jump-1".into(), Some("not verified".into()));
+        assert_eq!(
+            (shown.path.as_str(), shown.facts.as_str()),
+            ("~/x", "file · 1.5 KiB · 2 links")
+        );
+        assert_eq!(
+            shown.rows,
+            [
+                ("host", "me@jump-1".into()),
+                ("modified", "Jan 2 03:04".into()),
+                ("access", "rw-r--r-- · me:users".into()),
+                ("files", "not verified".into()),
+            ]
+        );
+
+        listing.mode = "lrwxrwxrwx".into();
+        (listing.links, listing.owner, listing.group) = ("1".into(), None, None);
+        listing.target = Some("a\u{202e}b".into());
+        let shown = card(&listing);
+        assert_eq!(shown.facts, "symlink");
+        assert_eq!(shown.rows[0], ("target", "a\u{fffd}b".into()));
+        assert_eq!(shown.rows[2], ("access", "rwxrwxrwx".into()));
+        assert_eq!(Card::listed("/x", None, None).facts, "not verified");
     }
 
     #[test]

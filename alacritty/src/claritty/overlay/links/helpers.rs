@@ -12,6 +12,7 @@
 //! `docs/helpers.md` explains how to add one.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use super::entity::Entity;
 
@@ -42,7 +43,7 @@ pub trait Helper: Sync {
 
     /// Find the items on one line of the output.
     ///
-    /// Only asked for lines the pointer is on, in blocks of shells on this machine. The result is
+    /// Only asked for lines the pointer is on, in blocks of shells on this machine or, if it is configured, others. The result is
     /// kept while the pointer stays on the line. When in doubt return nothing: a reading that
     /// exists by accident is worse than none.
     ///
@@ -109,11 +110,38 @@ pub struct Item {
     pub entity: Entity,
     /// What the command says about it, like `modified`.
     pub status: Option<&'static str>,
+    /// What a listing in the long format says about it. Files on this machine are looked at
+    /// instead.
+    pub listing: Option<Arc<Listing>>,
+}
+
+/// A line of `ls -l`, as it is written there apart from the size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    /// Type and permissions, like `-rw-r--r--`.
+    pub mode: String,
+    /// Number of hard links.
+    pub links: String,
+    pub owner: Option<String>,
+    pub group: Option<String>,
+    pub size: ListedSize,
+    pub modified: String,
+    /// Where a symbolic link leads.
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListedSize {
+    Bytes(u64),
+    /// With a unit, or in one that is not known.
+    Text(String),
+    /// Devices have numbers instead.
+    None,
 }
 
 impl Item {
     pub fn new(range: Range<usize>, entity: Entity) -> Self {
-        Self { range, entity, status: None }
+        Self { range, entity, status: None, listing: None }
     }
 }
 

@@ -406,6 +406,11 @@ pub trait OverlayLayer: Any {
         None
     }
 
+    /// Whether nobody checked that there is something behind [`Self::link`]. It looks different then.
+    fn link_is_tentative(&self) -> bool {
+        false
+    }
+
     /// The configuration was reloaded.
     fn config_changed(&mut self, _config: &UiConfig) {}
 
@@ -573,6 +578,9 @@ pub struct Overlay {
     /// Text to show as a link in the frame being drawn.
     link: Option<CellRange>,
 
+    /// See [`OverlayLayer::link_is_tentative`].
+    link_is_tentative: bool,
+
     /// The link changed, so the mouse cursor may have to.
     link_changed: bool,
 
@@ -631,6 +639,7 @@ impl Overlay {
             pointer_state: PointerState::default(),
             terminal_hint: false,
             link: None,
+            link_is_tentative: false,
             link_changed: false,
             captured_keys: Vec::new(),
             stacking: Vec::new(),
@@ -731,6 +740,11 @@ impl Overlay {
     /// Text to show as a link in the frame being drawn.
     pub fn link(&self) -> Option<&CellRange> {
         self.link.as_ref()
+    }
+
+    /// Whether nobody checked that the link leads somewhere.
+    pub fn link_is_tentative(&self) -> bool {
+        self.link_is_tentative
     }
 
     /// Take keyboard focus away from egui's widgets.
@@ -854,7 +868,9 @@ impl Overlay {
             }
             frame.reserved_columns = frame.reserved_columns.max(layer.reserved_columns());
         }
-        let link = self.layers.iter().find_map(|layer| layer.link());
+        let layer = self.layers.iter().find(|layer| layer.link().is_some());
+        self.link_is_tentative = layer.is_some_and(|layer| layer.link_is_tentative());
+        let link = layer.and_then(|layer| layer.link());
         if link != self.link.as_ref() {
             self.link = link.cloned();
             self.link_changed = true;

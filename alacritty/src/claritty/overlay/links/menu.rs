@@ -7,8 +7,9 @@ use egui::{
     pos2, vec2,
 };
 
-use crate::claritty::overlay::links::command::{Editor, Place, quote};
+use crate::claritty::overlay::links::command::{Editor, Place, edit_there, quote};
 use crate::claritty::overlay::links::entity::Position;
+use crate::claritty::overlay::links::remote::{Origin, RemotePrompt};
 use crate::claritty::overlay::links::resolve::{EntryCount, Kind, Target};
 use crate::claritty::overlay::{FrameInfo, OverlayAction, Theme};
 
@@ -47,6 +48,10 @@ pub enum Item {
     Open,
     CopyPath,
     InsertPath,
+    /// With the editor of the shell on another machine.
+    EditThere,
+    /// With the user and host in front.
+    CopyAddress,
 }
 
 impl Item {
@@ -69,22 +74,50 @@ impl Item {
                 vec![Self::Edit, Self::Open, Self::CopyPath, Self::InsertPath]
             },
             Kind::File { .. } => vec![Self::Open, Self::Edit, Self::CopyPath, Self::InsertPath],
-            Kind::Special | Kind::BrokenLink => vec![Self::CopyPath, Self::InsertPath],
+            Kind::Special | Kind::BrokenLink | Kind::Unverified => {
+                vec![Self::CopyPath, Self::InsertPath]
+            },
         };
         items.retain(|item| at_prompt || !item.needs_prompt());
         items
     }
 
-    fn needs_prompt(self) -> bool {
-        matches!(self, Self::ChangeDirectory | Self::ListContents | Self::Edit | Self::InsertPath)
+    /// What can be done with a target on another machine, the default first.
+    pub fn for_remote(kind: Kind, position: Option<Position>, origin: &Origin) -> Vec<Self> {
+        let mut items = match kind {
+            Kind::Directory => vec![Self::ChangeDirectory, Self::ListContents],
+            Kind::File { .. } => vec![Self::EditThere],
+            Kind::Special | Kind::BrokenLink => vec![],
+            Kind::Unverified if position.is_some() => vec![Self::EditThere],
+            // It can be either.
+            Kind::Unverified => vec![Self::ChangeDirectory, Self::ListContents, Self::EditThere],
+        };
+        items.extend([Self::CopyPath, Self::CopyAddress, Self::InsertPath]);
+        items.retain(|item| match item {
+            Self::CopyAddress => origin.address().is_some(),
+            item => origin.at_prompt() || !item.needs_prompt(),
+        });
+        items
+    }
+
+    pub fn needs_prompt(self) -> bool {
+        matches!(
+            self,
+            Self::ChangeDirectory
+                | Self::ListContents
+                | Self::Edit
+                | Self::InsertPath
+                | Self::EditThere
+        )
     }
 
     /// Whether the command line may run right away.
     ///
-    /// These are fixed commands that only look at a directory. Everything else needs a program
-    /// the user chose, or is only a part of a command.
+    /// These are fixed commands that only look at a directory, or open an editor on the machine
+    /// the prompt is on. Everything else needs a program the user chose, or is only a part of a
+    /// command.
     pub fn is_runnable(self) -> bool {
-        matches!(self, Self::ChangeDirectory | Self::ListContents)
+        matches!(self, Self::ChangeDirectory | Self::ListContents | Self::EditThere)
     }
 
     /// Text in the menu. `runs` tells whether [runnable](Self::is_runnable) items do run now.
@@ -102,6 +135,12 @@ impl Item {
             Self::Open => "Open".into(),
             Self::CopyPath => "Copy absolute path".into(),
             Self::InsertPath => "Insert path at prompt".into(),
+            Self::EditThere => {
+                let line = position.map(|position| format!(" at line {}", position.line));
+                let note = if runs { "" } else { " (at prompt)" };
+                format!("Edit on host{}{note}", line.unwrap_or_default())
+            },
+            Self::CopyAddress => "Copy as user@host:path".into(),
         }
     }
 
@@ -113,6 +152,8 @@ impl Item {
             Self::Open => Key::O,
             Self::CopyPath => Key::C,
             Self::InsertPath => Key::I,
+            Self::EditThere => Key::E,
+            Self::CopyAddress => Key::R,
         }
     }
 
@@ -133,7 +174,9 @@ impl Item {
             },
             Self::Edit => OverlayAction::Paste(editor.command_line(&place.name(path), position)),
             Self::InsertPath => OverlayAction::Paste(quote(&place.name(path))),
-            Self::CopyPath => OverlayAction::CopyToClipboard(path.clone()),
+            Self::EditThere => OverlayAction::Paste(edit_there(&place.name(path), position)),
+            // Who the host is belongs to the layer, see `LinksLayer::carry_out_remote`.
+            Self::CopyPath | Self::CopyAddress => OverlayAction::CopyToClipboard(path.clone()),
             Self::Open => OverlayAction::Spawn { program: OPENER.into(), args: vec![path.clone()] },
         }
     }
@@ -161,6 +204,7 @@ impl Header {
             Kind::File { size, .. } => format!("file · {}", format_size(size)),
             Kind::Special => "special file".into(),
             Kind::BrokenLink => "broken symlink".into(),
+            Kind::Unverified => "not verified".into(),
         };
         if let Some(Position { line, column }) = position {
             facts += &format!(" · line {line}");
@@ -169,6 +213,15 @@ impl Header {
             }
         }
         Self { path: abbreviate_home(&target.path, home), facts }
+    }
+
+    /// The same for a path on another machine, with why nothing can be done at the prompt.
+    pub fn on_other_host(mut self, origin: &Origin) -> Self {
+        self.path = format!("{}: {}", origin.label(), self.path);
+        if let RemotePrompt::Elsewhere(reason) = &origin.prompt {
+            self.facts += &format!(" · {reason}");
+        }
+        self
     }
 }
 
@@ -257,7 +310,7 @@ pub fn show(
         ctx.fonts_mut(|fonts| fonts.layout_job(job))
     };
     let path = layout(header.path, theme.foreground, MAX_PATH_ROWS);
-    let facts = layout(header.facts, theme.dim(), 1);
+    let facts = layout(header.facts, theme.dim(), 2);
 
     let row_height = (cell.y * 1.25).round();
     let header_height = path.size().y + facts.size().y + 12.;

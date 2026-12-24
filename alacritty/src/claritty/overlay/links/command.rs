@@ -39,9 +39,10 @@ pub fn quote(text: &str) -> String {
 /// Where the shell is that reads the command lines, as far as that is known.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Place {
-    /// Working directory of a shell on this machine.
+    /// Working directory of the shell.
     directory: Option<PathBuf>,
-    /// What `~` stands for there, only if it is the home directory of the terminal as well.
+    /// What `~` stands for there. On this machine only if it is the home directory of the
+    /// terminal as well.
     home: Option<PathBuf>,
 }
 
@@ -53,6 +54,12 @@ impl Place {
         let Some(directory) = directory else { return Self::default() };
         let home = home.filter(|home| terminal.shell_home().map(Path::new) == Some(home));
         Self { directory: Some(directory.path.clone()), home: home.map(Path::to_owned) }
+    }
+
+    /// The shell whose prompt is showing, for paths on the machine it is on.
+    pub fn of_remote<T>(terminal: &Term<T>) -> Self {
+        let directory = terminal.working_directory().map(|directory| directory.path.clone());
+        Self { directory, home: terminal.shell_home().map(Into::into) }
     }
 
     /// The path relative to the working directory, if it is there or below.
@@ -99,6 +106,12 @@ impl Place {
             .unwrap_or_else(|| quote(path));
         format!("cd {path}")
     }
+}
+
+/// Command line that opens a file with the editor of the shell it is put into, on another machine.
+pub fn edit_there(path: &str, position: Option<Position>) -> String {
+    let line = position.map(|position| format!("+{} ", position.line)).unwrap_or_default();
+    format!("${{EDITOR:-vi}} {line}{}", quote(path))
 }
 
 /// Whether a path is absolute and names every directory on its way.

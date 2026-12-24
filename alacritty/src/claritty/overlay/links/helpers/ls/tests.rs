@@ -405,3 +405,65 @@ fn matching() {
         assert!(!matches(command), "{command}");
     }
 }
+
+/// What a line in the long format says about the first name on it.
+fn listing(command: &str, line: &str) -> (String, Listing) {
+    let items = testing::read(&Ls, command, None, line).remove(0).unwrap();
+    let (_, item) = items.into_iter().next().unwrap_or_else(|| panic!("{command}: {line}"));
+    (show(&item), Arc::unwrap_or_clone(item.listing.unwrap()))
+}
+
+#[test]
+fn facts_in_the_long_format() {
+    let some = |text: &str| Some(text.to_owned());
+    let (path, facts) = listing("ls -l", "-rw-r--r-- 1 me users 1234 Jan  2 03:04 a.txt");
+    assert_eq!(path, "./a.txt");
+    assert_eq!(
+        facts,
+        Listing {
+            mode: "-rw-r--r--".into(),
+            links: "1".into(),
+            owner: some("me"),
+            group: some("users"),
+            size: ListedSize::Bytes(1234),
+            modified: "Jan 2 03:04".into(),
+            target: None,
+        }
+    );
+
+    // Quoted like GNU ls does on a terminal, and not quoted like others do.
+    for name in ["'my file.txt'", "my file.txt"] {
+        let line = format!("-rwsr-xr-x+ 2 root root 4.0K 2026-01-02 03:04 {name}");
+        let (path, facts) = listing("ls -lh --time-style=long-iso", &line);
+        assert_eq!((path.as_str(), facts.mode.as_str()), ("./my file.txt", "-rwsr-xr-x+"));
+        assert_eq!(facts.size, ListedSize::Text("4.0K".into()));
+        assert_eq!((facts.links.as_str(), facts.modified.as_str()), ("2", "2026-01-02 03:04"));
+    }
+    let line = "lrwxrwxrwx 1 0 0 9 2026-01-02 03:04:05.123456789 +0100 'a -> b' -> 'c d'";
+    let (path, facts) = listing("ls -ln --time-style=full-iso", line);
+    assert_eq!((path.as_str(), facts.target), ("./a -> b", some("c d")));
+    assert_eq!(facts.modified, "2026-01-02 03:04:05.123456789 +0100");
+    assert_eq!((facts.owner, facts.group), (some("0"), some("0")));
+
+    // BusyBox aligns with more blanks, and has another date with `--full-time`.
+    let line = "drwxr-xr-x    3 root     root          4096 Jan  2  2025 my dir";
+    let (path, facts) = listing("ls -la", line);
+    assert_eq!((path.as_str(), facts.modified.as_str()), ("./my dir", "Jan 2 2025"));
+    assert_eq!(facts.size, ListedSize::Bytes(4096));
+    let line = "-rw-r--r--    1 root     root           1.2M 2026-01-02 03:04:05 +0000 x y";
+    let (path, facts) = listing("ls -lh --full-time", line);
+    assert_eq!((path.as_str(), facts.size), ("./x y", ListedSize::Text("1.2M".into())));
+
+    // Without some of the columns, or in another unit.
+    let (_, facts) = listing("ls -lgo", "-rw-r--r-- 1 1234 Jan  2 03:04 a");
+    assert_eq!((facts.owner, facts.group, facts.size), (None, None, ListedSize::Bytes(1234)));
+    let (_, facts) = listing("ls -l --block-size=K", "-rw-r--r-- 1 me us 2K Jan  2 03:04 a");
+    assert_eq!(facts.size, ListedSize::Text("2K".into()));
+    let (_, facts) = listing("ls -l --block-size=1000", "-rw-r--r-- 1 me us 2 Jan  2 03:04 a");
+    assert_eq!(facts.size, ListedSize::Text("2".into()));
+    let (_, facts) = listing("ls -l", "brw-rw---- 1 root disk 8, 1 Jan  2 03:04 sda1");
+    assert_eq!(facts.size, ListedSize::None);
+    let (path, facts) =
+        listing("ls -l '--time-style=+%d.%m. %H'", "-rw-r--r-- 1 a b 5 02.01. 03 x");
+    assert_eq!((path.as_str(), facts.modified.as_str()), ("./x", "02.01. 03"));
+}

@@ -133,6 +133,12 @@ impl Reader {
             || self.command(terminal, block).is_some_and(|command| command.is_remote)
     }
 
+    /// Whether the command of a block, wherever it ran, runs a shell or program somewhere else.
+    pub fn goes_elsewhere<T>(&mut self, terminal: &Term<T>, block: &Block) -> bool {
+        opened_remote_scope(terminal, block)
+            || self.command(terminal, block).is_some_and(|command| command.is_remote)
+    }
+
     /// Items at a character of a line, best first. `None` if this is for the default helper.
     pub fn items<T>(
         &mut self,
@@ -212,11 +218,23 @@ impl Reader {
 
 /// Whether a block is in a shell on another machine, or opened one.
 fn is_in_remote_scope<T>(terminal: &Term<T>, block: &Block) -> bool {
-    let is_remote = |scope: &Scope| scope.chain.iter().any(|level| level.kind.is_remote());
-    [Some(block.scope), block.launched]
-        .into_iter()
-        .flatten()
-        .any(|id| terminal.scope(id).is_some_and(is_remote))
+    runs_remotely(terminal, block) || opened_remote_scope(terminal, block)
+}
+
+/// Whether a block is in a shell on another machine.
+pub fn runs_remotely<T>(terminal: &Term<T>, block: &Block) -> bool {
+    terminal.scope(block.scope).is_some_and(is_remote)
+}
+
+fn opened_remote_scope<T>(terminal: &Term<T>, block: &Block) -> bool {
+    let launched = block.launched.and_then(|id| terminal.scope(id));
+    // Those within a remote one are remote as well, whatever they are.
+    launched.is_some_and(|scope| scope.kind.is_remote())
+        || launched.is_some_and(is_remote) && !runs_remotely(terminal, block)
+}
+
+fn is_remote(scope: &Scope) -> bool {
+    scope.chain.iter().any(|level| level.kind.is_remote())
 }
 
 impl ReadLine {

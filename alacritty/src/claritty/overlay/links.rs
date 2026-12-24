@@ -29,15 +29,16 @@
 //! pointer to stay on the same link for a while, and goes away with anything the user does. After
 //! that, or if something else scrolled below the pointer, the pointer has to move first.
 //!
-//! Only paths on this machine can be checked, so output of shells on other hosts has no links.
-//! Nothing in a [scope](alacritty_terminal::term::scopes) on another machine has any. Otherwise
-//! they are recognised by the host they report, if they have the shell integration. If not, all
-//! there is to go by is the [command](claritty_core::scope::is_remote_command) which started them here, with its alias
+//! Paths in [scopes](alacritty_terminal::term::scopes) on other machines are a matter of [`remote`].
+//! Apart from that only paths on this machine can be checked, so output of shells on other hosts
+//! has no links. They are recognised by the host they report, if they have the shell integration.
+//! If not, all there is to go by is the [command](claritty_core::scope::is_remote_command) which started them here, with its alias
 //! expanded. A remote shell hidden in a function or script is not recognised: names in its output
 //! are links if they happen to exist in the local directory it was started in.
 
 use std::ops::RangeInclusive;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::Rect;
@@ -46,6 +47,7 @@ use winit::event::MouseButton;
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Point};
+use alacritty_terminal::term::blocks::Block;
 use alacritty_terminal::term::cell::Hyperlink;
 use alacritty_terminal::term::{Term, TermMode};
 use claritty_core::{BlockState, OSC_WORKING_DIRECTORY, parse_working_directory};
@@ -66,6 +68,7 @@ mod entity;
 mod helpers;
 pub(super) mod menu;
 pub(super) mod reader;
+mod remote;
 pub(super) mod resolve;
 mod root;
 mod row;
@@ -79,9 +82,10 @@ use card::Card;
 use command::{Editor, Place};
 use details::Details;
 use entity::{Anchor, Entity, Expect, Position};
-use helpers::{Item, generic};
+use helpers::{Item, ListedSize, Listing, generic};
 use menu::{Header, Item as MenuItem};
 use reader::Reader;
+use remote::{Origin, RemotePrompt};
 use resolve::{Kind, Query, Resolver, Target};
 use row::Row;
 
@@ -107,6 +111,10 @@ pub struct LinksLayer {
     prompt_empty: bool,
     /// Where that shell is, as of the last frame with a link.
     place: Place,
+    /// Where the shell at the prompt is if that is on another machine, for links from there.
+    remote_place: Place,
+    /// Something was typed or run since the last frame.
+    typed: bool,
 
     /// Link under the pointer.
     hover: Option<Link>,
@@ -123,6 +131,8 @@ pub struct LinksLayer {
     looked_at: Option<(Point<usize>, usize)>,
     /// Shown for the link under the pointer.
     card: Option<Details>,
+    /// The same for a link to another machine, whose card needs no details.
+    show_card: bool,
     /// When to look again whether to show it.
     card_wait: Option<Instant>,
 }
@@ -134,6 +144,8 @@ struct Link {
     position: Option<Position>,
     /// What the command that printed it says about it.
     status: Option<&'static str>,
+    /// Set if the path is on another machine.
+    remote: Option<Remote>,
 
     /// Where it is, and what it says there.
     cells: RangeInclusive<Point>,
@@ -143,6 +155,16 @@ struct Link {
     visible: CellRange,
     display_offset: usize,
     columns: usize,
+}
+
+/// What is special about a link to something on another machine.
+#[derive(Debug, Clone, PartialEq)]
+struct Remote {
+    origin: Origin,
+    /// What the output says about it.
+    listing: Option<Arc<Listing>>,
+    /// Where the path starts is a guess.
+    is_assumed: bool,
 }
 
 struct Menu {
@@ -164,6 +186,8 @@ impl LinksLayer {
             at_prompt: false,
             prompt_empty: false,
             place: Place::default(),
+            remote_place: Place::default(),
+            typed: false,
             hover: None,
             unresolved: false,
             on_chip: false,
@@ -171,6 +195,7 @@ impl LinksLayer {
             arrived: None,
             looked_at: None,
             card: None,
+            show_card: false,
             card_wait: None,
         }
     }
@@ -207,6 +232,11 @@ impl LinksLayer {
             let running = || blocks.active().filter(|_| below_cursor);
             terminal.block_at(point.line).and_then(|id| terminal.block(id)).or_else(running)
         };
+        if let Some(block) = block.filter(|block| reader::runs_remotely(terminal, block)) {
+            let is_plain = !is_alt_screen && terminal.grid()[point].hyperlink().is_none();
+            let possible = self.config.remote && is_plain && !frame.terminal_hint;
+            return possible.then(|| self.find_remote(terminal, frame, block, &row, index))?;
+        }
         if block.is_some_and(|block| self.reader.is_remote(terminal, block)) {
             return None;
         }
@@ -252,7 +282,7 @@ impl LinksLayer {
         let answer = self.resolver.find(&query);
         self.unresolved = answer.is_none();
         let (found, target) = answer??;
-        let Item { range, entity: Entity::Path { position, .. }, status } =
+        let Item { range, entity: Entity::Path { position, .. }, status, .. } =
             readings.into_iter().nth(found)?;
         // A directory has no lines.
         let position = position.filter(|_| matches!(target.kind, Kind::File { .. }));
@@ -263,6 +293,57 @@ impl LinksLayer {
             target,
             position,
             status,
+            remote: None,
+            text: row.text_in(&cells),
+            cells,
+            visible,
+            display_offset: frame.display_offset,
+            columns: frame.columns,
+        })
+    }
+
+    /// Find the link at a character of a line that a shell on another machine printed.
+    fn find_remote<T>(
+        &mut self,
+        terminal: &Term<T>,
+        frame: &FrameInfo,
+        block: &Block,
+        row: &Row,
+        index: usize,
+    ) -> Option<Link> {
+        if self.reader.goes_elsewhere(terminal, block) {
+            return None;
+        }
+        let origin = Origin::of(terminal, block)?;
+        let home = origin.home.as_deref();
+        let mut base = block.cwd.clone();
+        let items = if self.config.helpers {
+            base = self.reader.directory(terminal, block, base, home);
+            self.reader.items(terminal, block, row, index)
+        } else {
+            None
+        };
+
+        let is_certain = items.is_some();
+        let mut readings = items.unwrap_or_else(|| generic::candidates(&row.text, index));
+        readings.retain(|item| item.entity.is_plausible());
+        // With several readings it takes a look at the files to tell which one is right.
+        let item = match &readings[..] {
+            [item] if is_certain => item,
+            items if !is_certain => items.iter().find(|item| remote::is_place_in_source(item))?,
+            _ => return None,
+        };
+
+        let (path, is_assumed) = remote::resolve(item, base.as_deref(), home)?;
+        let kind = item.listing.as_ref().map_or(Kind::Unverified, |listing| listing.kind());
+        let Entity::Path { position, .. } = item.entity;
+        let cells = row.cells(item.range.clone());
+        let visible = visible_cells(frame, &cells)?;
+        Some(Link {
+            target: Target { path, kind },
+            position,
+            status: item.status,
+            remote: Some(Remote { listing: item.listing.clone(), is_assumed, origin }),
             text: row.text_in(&cells),
             cells,
             visible,
@@ -293,6 +374,7 @@ impl LinksLayer {
             target,
             position: None,
             status: None,
+            remote: None,
             text: Row::read(terminal, *cells.start()).text_in(&cells),
             cells,
             visible,
@@ -316,6 +398,7 @@ impl LinksLayer {
         self.selecting = terminal.selection.as_ref().is_some_and(|selection| !selection.is_empty());
         let prompt = Prompt::of(terminal, self.local_host.as_deref());
         (self.at_prompt, self.prompt_empty) = (prompt.is_showing, prompt.is_empty);
+        self.typed = false;
 
         if self.menu.as_ref().is_some_and(|menu| !menu.link.is_current(terminal, frame)) {
             self.menu = None;
@@ -331,6 +414,15 @@ impl LinksLayer {
         if self.hover.is_some() || self.menu.is_some() {
             let home = self.home.as_deref().map(Path::new);
             self.place = Place::of(terminal, self.local_host.as_deref(), home);
+            self.remote_place = Place::of_remote(terminal);
+        }
+        if let Some(menu) = &mut self.menu
+            && let Some(remote) = &mut menu.link.remote
+            && let Some(block) = terminal.block_at(menu.link.cells.start().line)
+            && let Some(origin) = terminal.block(block).and_then(|b| Origin::of(terminal, b))
+        {
+            // The shell may have moved on while the menu is open.
+            remote.origin = origin;
         }
         self.update_card();
 
@@ -375,9 +467,14 @@ impl LinksLayer {
 
     /// Show the card if it is time.
     fn update_card(&mut self) {
-        (self.card, self.card_wait) = (None, None);
+        (self.card, self.card_wait, self.show_card) = (None, None, false);
         let Some((due, link)) = self.card_due().zip(self.hover.as_ref()) else { return };
 
+        if link.remote.is_some() {
+            self.show_card = Instant::now() >= due;
+            self.card_wait = (!self.show_card).then_some(due);
+            return;
+        }
         // Compare the time first: details arriving from now on wake up the overlay if it is due.
         let waiting = Instant::now() < due;
         // Ask right away, so they are there in time.
@@ -392,7 +489,7 @@ impl LinksLayer {
     /// The user turned to something else. Returns whether there was a card.
     fn dismiss_card(&mut self) -> bool {
         (self.arrived, self.card_wait) = (None, None);
-        self.card.take().is_some()
+        self.card.take().is_some() | std::mem::take(&mut self.show_card)
     }
 
     fn hide(&mut self) {
@@ -405,6 +502,20 @@ impl LinksLayer {
 
     /// Do what comes first in the menu of a link. Show the menu if that is not possible now.
     fn activate(&mut self, link: Link, actions: &mut Vec<OverlayAction>) {
+        if let Some(remote) = &link.remote {
+            let items = MenuItem::for_remote(link.target.kind, link.position, &remote.origin);
+            // Only what it does with a prompt says what it is.
+            let is_known = link.target.kind != Kind::Unverified || link.position.is_some();
+            match items.first() {
+                Some(item) if is_known && remote.origin.at_prompt() => {
+                    self.dismiss_card();
+                    self.carry_out(*item, &link, actions);
+                },
+                _ => self.open_menu(link),
+            }
+            return;
+        }
+
         let default = MenuItem::for_target(&link.target, link.position, true)[0];
         let possible = MenuItem::for_target(&link.target, link.position, self.at_prompt);
         if possible.contains(&default) {
@@ -422,8 +533,40 @@ impl LinksLayer {
         self.config.execute && self.prompt_empty
     }
 
+    /// The same for the prompt of the shell on the machine a path is on.
+    fn runs_there(&self, origin: &Origin) -> bool {
+        let is_empty = matches!(origin.prompt, RemotePrompt::Showing { is_empty: true });
+        self.config.execute && is_empty && !self.typed
+    }
+
     /// Do what an item of the menu says.
     fn carry_out(&mut self, item: MenuItem, link: &Link, actions: &mut Vec<OverlayAction>) {
+        if let Some(remote) = &link.remote {
+            if item == MenuItem::CopyAddress {
+                let address = remote.origin.address().unwrap_or_default();
+                let path = format!("{address}:{}", link.target.path);
+                actions.push(OverlayAction::CopyToClipboard(path));
+                return;
+            }
+            // The shell may have been left since the last frame.
+            if item.needs_prompt() && self.typed {
+                actions.push(item.action(
+                    &link.target,
+                    link.position,
+                    &self.editor,
+                    &Place::default(),
+                ));
+                return;
+            }
+            let runs = self.runs_there(&remote.origin);
+            let place = &self.remote_place;
+            if carry_out(item, &link.target, link.position, &self.editor, place, runs, actions) {
+                self.typed = true;
+                self.remote_place = Place::default();
+            }
+            return;
+        }
+
         let runs = self.runs_commands();
         let place = &self.place;
         if carry_out(item, &link.target, link.position, &self.editor, place, runs, actions) {
@@ -456,7 +599,7 @@ impl LinksLayer {
 
     fn open_menu(&mut self, link: Link) {
         debug!("Link menu for {:?}", link.target);
-        if link.target.kind == Kind::Directory {
+        if link.remote.is_none() && link.target.kind == Kind::Directory {
             self.resolver.count_entries(link.target.path.as_ref());
         }
         self.dismiss_card();
@@ -470,7 +613,7 @@ impl OverlayLayer for LinksLayer {
     }
 
     fn visible(&self) -> bool {
-        self.menu.is_some() || self.card.is_some()
+        self.menu.is_some() || self.card.is_some() || self.show_card
     }
 
     fn wake_after(&self) -> Option<Duration> {
@@ -478,7 +621,20 @@ impl OverlayLayer for LinksLayer {
     }
 
     fn ui(&mut self, ctx: &egui::Context, frame: &FrameInfo, actions: &mut Vec<OverlayAction>) {
-        let runs = self.runs_commands();
+        if self.menu.is_none()
+            && self.show_card
+            && let Some(link) = &self.hover
+            && let Some(remote) = &link.remote
+        {
+            let card = remote.card(link).with_context(link.position, link.status);
+            card.show(ctx, frame, link.rects(frame));
+            return;
+        }
+        let remote = self.menu.as_ref().and_then(|menu| menu.link.remote.clone());
+        let runs = match &remote {
+            Some(remote) => self.runs_there(&remote.origin),
+            None => self.runs_commands(),
+        };
         let Some(Menu { link, selected }) = &mut self.menu else {
             if let Some((link, details)) = self.hover.as_ref().zip(self.card.as_ref()) {
                 let path = &link.target.path;
@@ -490,12 +646,21 @@ impl OverlayLayer for LinksLayer {
         };
         let Link { target, position, .. } = &*link;
 
-        let entries = self.resolver.entries(target.path.as_ref());
-        let header = Header::new(target, *position, entries, self.home.as_deref());
-        let items: Vec<_> = MenuItem::for_target(target, *position, self.at_prompt)
-            .into_iter()
-            .map(|item| (item, item.label(target, *position, runs)))
-            .collect();
+        let (header, items) = match &remote {
+            Some(Remote { origin, .. }) => (
+                Header::new(target, *position, None, origin.home.as_deref()).on_other_host(origin),
+                MenuItem::for_remote(target.kind, *position, origin),
+            ),
+            None => {
+                let entries = self.resolver.entries(target.path.as_ref());
+                (
+                    Header::new(target, *position, entries, self.home.as_deref()),
+                    MenuItem::for_target(target, *position, self.at_prompt),
+                )
+            },
+        };
+        let items: Vec<_> =
+            items.into_iter().map(|item| (item, item.label(target, *position, runs))).collect();
 
         if let Some(item) = menu::show(ctx, frame, link.rects(frame), header, &items, selected) {
             let link = link.clone();
@@ -580,6 +745,7 @@ impl OverlayLayer for LinksLayer {
 
     fn on_terminal_input(&mut self) -> bool {
         // The next frame knows whether something was typed.
+        self.typed = true;
         let was_empty = std::mem::take(&mut self.prompt_empty);
         self.dismiss_card() || was_empty
     }
@@ -601,6 +767,11 @@ impl OverlayLayer for LinksLayer {
         link.map(|link| &link.visible)
     }
 
+    fn link_is_tentative(&self) -> bool {
+        let link = self.menu.as_ref().map(|menu| &menu.link).or(self.hover.as_ref());
+        link.is_some_and(|link| link.remote.is_some())
+    }
+
     fn config_changed(&mut self, config: &UiConfig) {
         self.config = config.links.clone();
         self.editor = editor(config);
@@ -613,6 +784,37 @@ impl OverlayLayer for LinksLayer {
 
     fn attach(&mut self, waker: &OverlayWaker) {
         self.resolver.attach(waker);
+    }
+}
+
+impl Remote {
+    /// The card for a link without access to the files over there.
+    fn card(&self, link: &Link) -> Card {
+        let home = self.origin.home.as_deref();
+        let mut card = Card::listed(&link.target.path, self.listing.as_deref(), home);
+        if self.is_assumed {
+            card.facts += ", taken to be below the working directory";
+        }
+        card.on_host(self.origin.label(), None)
+    }
+}
+
+impl Listing {
+    /// What the output says a name is. Nothing says what a symbolic link leads to.
+    fn kind(&self) -> Kind {
+        let executable = self.mode.chars().skip(1).any(|c| "xst".contains(c));
+        match self.mode.chars().next() {
+            Some('d') => Kind::Directory,
+            Some('-') => {
+                let size = match self.size {
+                    ListedSize::Bytes(size) => size,
+                    _ => 0,
+                };
+                Kind::File { size, executable }
+            },
+            Some('l') | None => Kind::Unverified,
+            Some(_) => Kind::Special,
+        }
     }
 }
 

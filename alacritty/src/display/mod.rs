@@ -467,7 +467,7 @@ pub struct Display {
     /// Claritty's egui overlay.
     pub overlay: Overlay,
     /// Overlay link underlined in the last frame.
-    overlay_link: Option<CellRange>,
+    overlay_link: Option<(CellRange, Flags)>,
 
     // Mouse point position when highlighting hints.
     hint_mouse_point: Option<Point>,
@@ -921,7 +921,12 @@ impl Display {
         self.validate_hint_highlights(display_offset);
 
         // Links of the overlay are shown like hints.
-        let overlay_link = self.overlay.link().filter(|_| self.window.mouse_visible()).cloned();
+        let underline = match self.overlay.link_is_tentative() {
+            true => Flags::DOTTED_UNDERLINE,
+            false => Flags::UNDERLINE,
+        };
+        let overlay_link = self.overlay.link().filter(|_| self.window.mouse_visible());
+        let overlay_link = overlay_link.map(|link| (link.clone(), underline));
         if overlay_link != self.overlay_link {
             self.damage_tracker.frame().mark_fully_damaged();
             self.overlay_link.clone_from(&overlay_link);
@@ -982,9 +987,11 @@ impl Display {
                     }
                 }
 
-                if overlay_link.as_ref().is_some_and(|link| link.contains(&cell.point)) {
+                if let Some((_, underline)) =
+                    overlay_link.as_ref().filter(|(link, _)| link.contains(&cell.point))
+                {
                     damage_tracker.frame().damage_point(cell.point);
-                    cell.flags.insert(Flags::UNDERLINE);
+                    cell.flags.insert(*underline);
                 }
 
                 // Update underline/strikeout.

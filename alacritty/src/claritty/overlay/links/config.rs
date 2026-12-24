@@ -45,6 +45,9 @@ pub struct Links {
 
     /// Milliseconds before the card shows.
     pub hover_delay: u64,
+
+    /// Links in the output of shells on other machines.
+    pub remote: bool,
 }
 
 impl Links {
@@ -65,6 +68,7 @@ impl Default for Links {
             helpers: true,
             hover_card: true,
             hover_delay: 350,
+            remote: true,
         }
     }
 }

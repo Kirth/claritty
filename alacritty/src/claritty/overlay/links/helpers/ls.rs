@@ -19,13 +19,14 @@
 //! Commands with options that lead to anything else (`-m`, `-Z`, `--zero`, ...) are not matched.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use super::shell::{Kept, Word};
 use super::text::{
     escaped_end, is_blank, join, next_word, path_entity, push, read_c, relative, trimmed, unescape,
     unescape_bytes,
 };
-use super::{BlockContext, Helper, Item, ParsedCommand, RowsView};
+use super::{BlockContext, Helper, Item, ListedSize, Listing, ParsedCommand, RowsView};
 use crate::claritty::overlay::links::entity::Expect;
 
 pub struct Ls;
@@ -58,6 +59,8 @@ struct Options<'a> {
     indicators: &'static str,
     inode: bool,
     blocks: bool,
+    /// Sizes are in a unit that is not written down.
+    scaled: bool,
     owner: bool,
     group: bool,
     author: bool,
@@ -97,6 +100,8 @@ struct LongLine {
     kind: char,
     executable: bool,
     name: usize,
+    /// All that is in front of the name.
+    listing: Listing,
 }
 
 impl Helper for Ls {
@@ -130,12 +135,16 @@ impl Helper for Ls {
 
                 let paths = options.long_paths(&section, &name.text, is_link, context, rows);
                 let Some(path) = paths else { return items };
-                items.push(Item::new(name.range, path_entity(path.clone(), Expect::Listed)));
+                let target = arrow
+                    .and_then(|arrow| options.name(line, arrow + 4, false, options.indicators));
+                let mut listing = entry.listing;
+                listing.target = target.as_ref().map(|target| target.text.clone());
+                let entity = path_entity(path.clone(), Expect::Listed);
+                let listing = Some(Arc::new(listing));
+                items.push(Item { listing, ..Item::new(name.range, entity) });
 
                 // Not a file name but relative to one.
-                if let Some(arrow) = arrow
-                    && let Some(target) = options.name(line, arrow + 4, false, options.indicators)
-                {
+                if let Some(target) = target {
                     let parent = path.rsplit_once('/').map_or(".", |(parent, _)| parent);
                     let path = join(parent, &target.text);
                     let entity = path_entity(path, Expect::Existing);
@@ -174,6 +183,7 @@ impl<'a> Options<'a> {
             indicators: "",
             inode: false,
             blocks: false,
+            scaled: false,
             owner: true,
             group: true,
             author: false,
@@ -230,7 +240,8 @@ impl<'a> Options<'a> {
                     | "reverse"
                     | "show-control-chars"
                     | "si" => (),
-                    "block-size" | "sort" | "tabsize" | "time" | "width" => drop(required()?),
+                    "block-size" => (options.scaled, _) = (true, required()?),
+                    "sort" | "tabsize" | "time" | "width" => drop(required()?),
                     "hide" | "ignore" if value.is_some() => (),
                     "hide" | "ignore" => drop(arguments.next()?),
                     "author" => options.author = true,
@@ -442,15 +453,19 @@ impl<'a> Options<'a> {
             Some(&line[word])
         };
 
+        let text = |word: &[char]| word.iter().collect::<String>();
         let mode = next()?;
         let is_mode = (10..=11).contains(&mode.len())
             && "-bcCdDlMnpPs?".contains(mode[0])
             && mode[1..10].iter().all(|c| "-rwxsStT?".contains(*c))
             && mode.get(10).is_none_or(|c| "+.@".contains(*c));
-        if !is_mode || !is_number(next()?) {
+        let links = next()?;
+        if !is_mode || !is_number(links) {
             return None;
         }
-        for _ in [self.owner, self.group, self.author].iter().filter(|field| **field) {
+        let owner = if self.owner { Some(text(next()?)) } else { None };
+        let group = if self.group { Some(text(next()?)) } else { None };
+        if self.author {
             next()?;
         }
         // Devices have two numbers instead of a size.
@@ -458,21 +473,43 @@ impl<'a> Options<'a> {
         if !is_number(size) || size.ends_with(&[',']) && !is_number(next()?) {
             return None;
         }
+        let size = match text(size) {
+            _ if matches!(mode[0], 'b' | 'c') => ListedSize::None,
+            size if self.scaled => ListedSize::Text(size),
+            size => size.parse().map_or(ListedSize::Text(size), ListedSize::Bytes),
+        };
 
         let (date, padding) = match self.date_words {
             Some(words) => {
+                let mut end = position;
                 for _ in 0..words {
-                    next()?;
+                    end = next_word(line, end)?.end;
                 }
-                (position, 0)
+                (end, 0)
             },
             None => date_end(line, position)?,
+        };
+        let modified = text(&line[position..date]);
+        let words: Vec<_> = modified.split_whitespace().collect();
+        let listing = Listing {
+            mode: text(mode),
+            links: text(links),
+            owner,
+            group,
+            size,
+            modified: words.join(" "),
+            target: None,
         };
         let blanks = line[date..].iter().take_while(|c| is_blank(**c)).count();
         let blanks = if self.style == Style::Literal { blanks.min(1 + padding) } else { blanks };
         let executable = mode[1..10].iter().any(|c| "xst".contains(*c));
         let name = date + blanks;
-        (blanks > 0 && name < line.len()).then_some(LongLine { kind: mode[0], executable, name })
+        (blanks > 0 && name < line.len()).then_some(LongLine {
+            kind: mode[0],
+            executable,
+            name,
+            listing,
+        })
     }
 
     /// Read a name.
