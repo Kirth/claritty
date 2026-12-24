@@ -13,6 +13,7 @@ use crate::error::{Result, StoreError};
 use crate::git::GitContext;
 use crate::output_index;
 use crate::query::{CommandSummary, StoredCommand, from_millis, to_millis};
+use crate::recorder::same_host;
 use claritty_core::CommandRecord;
 
 /// A command ready to be stored.
@@ -88,6 +89,14 @@ const REINDEX_FACTOR: usize = 64;
 /// Pages returned to the file system in one transaction.
 const VACUUM_BATCH: u32 = 1000;
 
+/// Runs of a command to look at for [`Store::recent_durations`].
+const MAX_RECENT_RUNS: i64 = 1000;
+
+/// Served by the index `commands_same_run`, which has them in this order.
+pub(crate) const RECENT_RUNS: &str = "SELECT exit_code, host, duration_ms FROM commands WHERE \
+                                      command = ?1 AND cwd = ?2 ORDER BY started_at DESC, id DESC \
+                                      LIMIT ?3";
+
 pub(crate) const SUMMARY_COLUMNS: &str = "id, session_id, block_id, command, cwd, host, git_branch, \
                                git_commit, exit_code, started_at, duration_ms, \
                                output_truncated_bytes, total_lines";
@@ -101,6 +110,8 @@ pub struct Store {
     pub(crate) conn: Connection,
     path: PathBuf,
     read_only: bool,
+    /// Bytes of output to index in the next batch.
+    pub(crate) index_bytes: usize,
 }
 
 impl Store {
@@ -121,7 +132,12 @@ impl Store {
 
         array::load_module(&conn)?;
 
-        let mut store = Self { conn, path: path.to_owned(), read_only: false };
+        let mut store = Self {
+            conn,
+            path: path.to_owned(),
+            read_only: false,
+            index_bytes: output_index::FIRST_BATCH_BYTES,
+        };
         store.migrate()?;
         restrict_sidecars(path);
         Ok(store)
@@ -140,7 +156,7 @@ impl Store {
             return Err(StoreError::SchemaNotCurrent { found: version, expected: SCHEMA_VERSION });
         }
         array::load_module(&conn)?;
-        Ok(Self { conn, path: path.to_owned(), read_only: true })
+        Ok(Self { conn, path: path.to_owned(), read_only: true, index_bytes: 0 })
     }
 
     /// Location of the database file.
@@ -375,6 +391,37 @@ impl Store {
             columns.join(", ")
         );
         Ok(self.conn.query_row(&sql, [id], summary_from_row).optional()?)
+    }
+
+    /// How long the latest successful runs of exactly this command in this directory took, the
+    /// newest first. They count if they ran on `host`, with or without its domain, or for `None` on
+    /// an unknown one.
+    ///
+    /// Only looks at a bounded number of runs, so few may be found of a command that hardly ever
+    /// succeeds there.
+    pub fn recent_durations(
+        &self,
+        command: &str,
+        cwd: &Path,
+        host: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Duration>> {
+        let mut statement = self.conn.prepare(RECENT_RUNS)?;
+        let mut rows = statement.query(params![command, cwd.to_string_lossy(), MAX_RECENT_RUNS])?;
+        let mut durations = Vec::new();
+        while durations.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            let on_same_host = match (row.get::<_, Option<String>>(1)?.as_deref(), host) {
+                (Some(a), Some(b)) => same_host(a, b),
+                (a, b) => a == b,
+            };
+            if row.get::<_, Option<i64>>(0)? == Some(0) && on_same_host {
+                let millis = row.get::<_, i64>(2)?;
+                durations.push(Duration::from_millis(u64::try_from(millis).unwrap_or(0)));
+            }
+        }
+        Ok(durations)
     }
 
     /// Number of recorded commands.

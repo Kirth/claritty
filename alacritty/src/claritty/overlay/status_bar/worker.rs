@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use log::{debug, warn};
 
 use claritty_core::BlockId;
-use claritty_store::{CommandSummary, CwdFilter, ExitFilter, Query, Store, same_host};
+use claritty_store::Store;
 
 use crate::claritty::overlay::status_bar::git::{self, Head, Status};
 
@@ -17,9 +17,6 @@ const MIN_RUNS: usize = 3;
 
 /// Most runs that count, the latest ones.
 const MAX_RUNS: usize = 25;
-
-/// Most commands to look at. The search also finds others that contain the same words.
-const MAX_ROWS: usize = 500;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
@@ -135,21 +132,7 @@ fn usual_duration(request: &Usual) -> Option<Duration> {
 
 fn find_runs(database: &Path, request: &Usual) -> claritty_store::Result<Vec<Duration>> {
     let store = Store::open_read_only(database)?;
-    let rows = store.query(&Query {
-        text: Some(request.command.clone()),
-        cwd: Some(CwdFilter::Exact(request.directory.clone())),
-        exit: ExitFilter::Succeeded,
-        limit: Some(MAX_ROWS),
-        ..Default::default()
-    })?;
-    let same = |row: &CommandSummary| {
-        let on_same_host = match (&row.host, &request.host) {
-            (Some(a), Some(b)) => same_host(a, b),
-            (a, b) => a == b,
-        };
-        row.command.trim() == request.command.trim() && on_same_host
-    };
-    Ok(rows.into_iter().filter(same).take(MAX_RUNS).map(|row| row.duration).collect())
+    store.recent_durations(&request.command, &request.directory, request.host.as_deref(), MAX_RUNS)
 }
 
 fn median(mut durations: Vec<Duration>) -> Option<Duration> {

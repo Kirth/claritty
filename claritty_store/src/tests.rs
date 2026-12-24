@@ -236,6 +236,52 @@ fn previous_run() {
 }
 
 #[test]
+fn recent_durations() {
+    let (_dir, mut store) = temp_store();
+    let mut add = |command: &str, cwd: Option<&str>, host: Option<&str>, exit_code, at| {
+        let mut record = record(command, "/", exit_code, at);
+        record.cwd = cwd.map(Into::into);
+        record.host = host.map(Into::into);
+        record.duration = Duration::from_secs(at);
+        store.insert(&new(record)).unwrap();
+    };
+    add("make", Some("/a"), Some("box"), Some(0), 30);
+    // Written later, but older.
+    add("make", Some("/a"), Some("BOX.example.org"), Some(0), 10);
+    add("make", Some("/a"), Some("box"), Some(0), 20);
+    add("make", Some("/a"), None, Some(0), 40);
+    // None of these are the same or successful.
+    add("make", Some("/a"), Some("box"), Some(2), 41);
+    add("make", Some("/a"), Some("box"), None, 42);
+    add("make", Some("/a"), Some("web"), Some(0), 43);
+    add("make", Some("/a/b"), Some("box"), Some(0), 44);
+    add("make", None, Some("box"), Some(0), 45);
+    add("make x", Some("/a"), Some("box"), Some(0), 46);
+    add("Make", Some("/a"), Some("box"), Some(0), 47);
+
+    let find = |command: &str, host, limit| -> Vec<u64> {
+        let found = store.recent_durations(command, Path::new("/a"), host, limit).unwrap();
+        found.iter().map(Duration::as_secs).collect()
+    };
+    assert_eq!(find("make", Some("box"), 25), [30, 20, 10]);
+    assert_eq!(find("make", Some("box.lan"), 2), [30, 20]);
+    assert_eq!(find("make", None, 25), [40]);
+    assert_eq!(find("make", Some("box"), 0), [0u64; 0]);
+    assert_eq!(find("mak%", Some("box"), 25), [0u64; 0]);
+
+    // Without sorting.
+    let plan: Vec<String> = store
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", crate::store::RECENT_RUNS))
+        .unwrap()
+        .query_map(rusqlite::params!["make", "/a", 1], |row| row.get(3))
+        .unwrap()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap();
+    assert_eq!(plan, ["SEARCH commands USING INDEX commands_same_run (command=? AND cwd=?)"]);
+}
+
+#[test]
 fn delete_and_purge() {
     let (_dir, mut store) = populated();
     let first = store.query(&Query { limit: Some(1), ..Default::default() }).unwrap()[0].id;
