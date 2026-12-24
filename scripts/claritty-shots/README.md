@@ -104,6 +104,7 @@ Cells are 0-based `COL LINE`; line 0 is the top line of the window.
 | `sleep_ms N` | explicit pause; only for effects that have no observable condition |
 | `wait_for_input` | wait until the current prompt is printed and takes input (needs the shell integration) |
 | `close_terminal` | `exit` the shell and wait for the terminal to quit, which writes out the history |
+| `start_terminal` | start the terminal again after `close_terminal` (the harness starts the first one) |
 | `claritty_history ARGS` | `alacritty history ARGS` on the private database of the run |
 | `history_expect FILTER` | fail unless the jq filter holds for all recorded commands, oldest first |
 | `log 'MSG'` / `fail 'MSG'` | write to `harness.log` / abort the scenario |

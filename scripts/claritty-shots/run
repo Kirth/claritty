@@ -170,33 +170,39 @@ EOF
   while IFS= read -r o; do opts+=(-o "$o"); done < <(sed -n 's/^#@option *//p' "$HERE/scenarios/$SCENARIO.sh")
 
   log "scenario $SCENARIO on $BACKEND${renderer:+ ($renderer)}, binary $bin"
-  # A clean environment: only what Alacritty needs to reach the display and
-  # Mesa, plus a fixed locale and the private home. --ref-test makes Alacritty
-  # record all PTY output to ./alacritty.recording (cwd), which wait_for_text
-  # reads; it has no other effect until exit. Programs in $STATE/bin go before all others, for
-  # scenarios to replace what Alacritty starts.
-  (
-    cd "$STATE" || exit 1
-    exec env -i \
-      PATH="$STATE/bin:$PATH" HOME="$HOME_DIR" USER=demo LOGNAME=demo SHELL="$shell" \
-      LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC \
-      XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" \
-      XDG_CACHE_HOME="$STATE/cache" \
-      FONTCONFIG_FILE="$STATE/fonts.conf" \
-      LD_LIBRARY_PATH="$LD_LIBRARY_PATH" LIBGL_DRIVERS_PATH="$LIBGL_DRIVERS_PATH" \
-      __EGL_VENDOR_LIBRARY_DIRS="${__EGL_VENDOR_LIBRARY_DIRS:-}" \
-      GBM_BACKENDS_PATH="$GBM_BACKENDS_PATH" LIBGL_ALWAYS_SOFTWARE=1 \
-      CLARITTY_SHOTS_STATE="$STATE" RUST_BACKTRACE=1 \
-      $(be_env) \
-      "$bin" --ref-test --config-file "$HERE/alacritty.toml" \
-      --working-directory "$demo" -v "${opts[@]}"
-  ) >"$STATE/alacritty.log" 2>&1 &
-  ALACRITTY_PID=$!
+  # Also used by scenarios, after `close_terminal`.
+  start_terminal() {
+    rm -f "$STATE/alacritty.recording" "$STATE/prompts"
+    PROMPTS_SEEN=0
+    # A clean environment: only what Alacritty needs to reach the display and
+    # Mesa, plus a fixed locale and the private home. --ref-test makes Alacritty
+    # record all PTY output to ./alacritty.recording (cwd), which wait_for_text
+    # reads; it has no other effect until exit. Programs in $STATE/bin go before all others,
+    # for scenarios to replace what Alacritty starts.
+    (
+      cd "$STATE" || exit 1
+      exec env -i \
+        PATH="$STATE/bin:$PATH" HOME="$HOME_DIR" USER=demo LOGNAME=demo SHELL="$shell" \
+        LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC \
+        XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" \
+        XDG_CACHE_HOME="$STATE/cache" \
+        FONTCONFIG_FILE="$STATE/fonts.conf" \
+        LD_LIBRARY_PATH="$LD_LIBRARY_PATH" LIBGL_DRIVERS_PATH="$LIBGL_DRIVERS_PATH" \
+        __EGL_VENDOR_LIBRARY_DIRS="${__EGL_VENDOR_LIBRARY_DIRS:-}" \
+        GBM_BACKENDS_PATH="$GBM_BACKENDS_PATH" LIBGL_ALWAYS_SOFTWARE=1 \
+        CLARITTY_SHOTS_STATE="$STATE" RUST_BACKTRACE=1 \
+        $(be_env) \
+        "$bin" --ref-test --config-file "$HERE/alacritty.toml" \
+        --working-directory "$demo" -v "${opts[@]}"
+    ) >>"$STATE/alacritty.log" 2>&1 &
+    ALACRITTY_PID=$!
 
-  be_wait_window
-  update_geometry
-  log "window ${WIN_W}x${WIN_H}+${WIN_X}+${WIN_Y}, cell ${CELL_W}x${CELL_H}"
-  wait_for_prompt 1
+    be_wait_window
+    update_geometry
+    log "window ${WIN_W}x${WIN_H}+${WIN_X}+${WIN_Y}, cell ${CELL_W}x${CELL_H}"
+    wait_for_prompt 1
+  }
+  start_terminal
 
   . "$HERE/scenarios/$SCENARIO.sh"
 
