@@ -960,6 +960,354 @@ function _claritty_wrap_shell {
     return $ret
 }
 
+# Whether the arguments are an interactive shell and nothing else.
+function _claritty_is_shell {
+    builtin emulate -L zsh
+    case ${1##*/} in
+        sh|ash|bash|dash|fish|ksh|mksh|zsh) ;;
+        *) return 1 ;;
+    esac
+    while (( $# > 1 )); do
+        builtin shift
+        case $1 in
+            -i|-l|-il|-li|--interactive|--login) ;;
+            *) return 1 ;;
+        esac
+    done
+}
+
+# Find where kubectl opens a shell. Sets `pod`, `container`, `context`, `namespace` and `config`. Fails
+# if it does something else.
+function _claritty_kubectl_parse {
+    builtin emulate -L zsh
+    builtin local mode= flag flags value stdin=0 tty=0
+    pod= container= context= namespace= config=
+    while (( $# )); do
+        flags= flag= value=
+        case $1 in
+            --) builtin shift; break ;;
+            --*=*) flag=${1%%=*} value=${1#*=} ;;
+            --help) return 1 ;;
+            --stdin|--tty) flag=$1 value=true ;;
+            --quiet|--insecure-skip-tls-verify|--match-server-version|--warnings-as-errors) ;;
+            --disable-compression|--arguments-only|--attach|--replace|--same-node) ;;
+            --share-processes|--keep-*) ;;
+            --*)
+                (( $# > 1 )) || return 1
+                flag=$1 value=$2
+                builtin shift
+                ;;
+            -?*) flags=${1#-} ;;
+            *)
+                if [[ -z $mode ]]; then
+                    [[ $1 == exec || $1 == debug || $1 == attach ]] || return 1
+                    mode=$1
+                elif [[ -z $pod ]]; then
+                    pod=$1
+                else
+                    # A command, the way it used to be written.
+                    break
+                fi
+                ;;
+        esac
+        while [[ -n $flags ]]; do
+            flag=${flags:0:1}
+            flags=${flags:1}
+            case $flag in
+                i) stdin=1 ;;
+                t) tty=1 ;;
+                h) return 1 ;;
+                [cfnslv])
+                    value=${flags#=} flags=
+                    if [[ -z $value ]]; then
+                        (( $# > 1 )) || return 1
+                        value=$2
+                        builtin shift
+                    fi
+                    ;;
+            esac
+        done
+        case $flag in
+            --stdin) [[ $value == false ]] || stdin=1 ;;
+            --tty) [[ $value == false ]] || tty=1 ;;
+            n|--namespace) namespace=$value ;;
+            c|--container) container=$value ;;
+            --context) context=$value ;;
+            --kubeconfig) config=$value ;;
+        esac
+        builtin shift
+    done
+    [[ -n $pod ]] && (( stdin && tty )) || return 1
+    pod=${pod#pod/}
+    pod=${pod#pods/}
+    case $mode in
+        exec) _claritty_is_shell "$@" ;;
+        *) (( ! $# )) || _claritty_is_shell "$@" ;;
+    esac
+}
+
+# Read the current context from the configuration $1 of kubectl, or the usual one.
+function _claritty_kube_read {
+    builtin emulate -L zsh
+    [[ -z $1 ]] || builtin local KUBECONFIG=$1
+    _claritty_kube
+}
+
+function _claritty_wrap_kubectl {
+    builtin emulate -L zsh
+    builtin local pod container context namespace config id ret
+    if [[ ! -t 0 || ! -t 1 ]] || ! _claritty_kubectl_parse "$@"; then
+        command kubectl "$@"
+        return
+    fi
+
+    _claritty_kube_read "$config"
+    context=${context:-$_claritty_kube_context}
+    [[ $context != "$_claritty_kube_context" ]] || namespace=${namespace:-$_claritty_kube_namespace}
+    _claritty_new_id
+    _claritty_scope_enter "$id" kube pod "$pod" container "$container" ns "$namespace" context "$context"
+    command kubectl "$@"
+    ret=$?
+    _claritty_scope_exit "$id" $ret
+    return $ret
+}
+
+# Find the container docker or podman opens a shell in. Sets `container` and `user`. Fails if they do
+# something else.
+function _claritty_docker_parse {
+    builtin emulate -L zsh
+    builtin local mode= flag flags value entry= name= stdin=0 tty=0
+    container= user=
+    while (( $# )); do
+        flags= flag= value=
+        case $1 in
+            --*=*) flag=${1%%=*} value=${1#*=} ;;
+            --help|--version|--detach) return 1 ;;
+            --interactive|--tty) flag=$1 value=true ;;
+            --debug|--tls|--tlsverify|--remote|--privileged|--rm|--init|--read-only|--publish-all) ;;
+            --no-healthcheck|--oom-kill-disable|--sig-proxy|--disable-content-trust|--quiet) ;;
+            --replace|--no-hosts|--no-hostname|--rmi|--env-host|--http-proxy|--passwd) ;;
+            --read-only-tmpfs|--tls-verify|--use-api-socket) ;;
+            --*)
+                (( $# > 1 )) || return 1
+                flag=$1 value=$2
+                builtin shift
+                ;;
+            -?*) flags=${1#-} ;;
+            *)
+                if [[ -n $mode ]]; then
+                    container=$1
+                    builtin shift
+                    break
+                elif [[ $1 == exec || $1 == run ]]; then
+                    mode=$1
+                elif [[ $1 != container ]]; then
+                    return 1
+                fi
+                ;;
+        esac
+        while [[ -n $flags ]]; do
+            flag=${flags:0:1}
+            flags=${flags:1}
+            case $flag in
+                i) stdin=1 ;;
+                t) tty=1 ;;
+                [PqDr]) ;;
+                [aceHhlmpuvw])
+                    value=${flags#=} flags=
+                    if [[ -z $value ]]; then
+                        (( $# > 1 )) || return 1
+                        value=$2
+                        builtin shift
+                    fi
+                    ;;
+                *) return 1 ;;
+            esac
+        done
+        case $flag in
+            --interactive) [[ $value == false ]] || stdin=1 ;;
+            --tty) [[ $value == false ]] || tty=1 ;;
+            --detach) [[ $value == false ]] || return 1 ;;
+            u|--user) user=${value%%:*} ;;
+            --name) name=$value ;;
+            --entrypoint) entry=$value ;;
+        esac
+        builtin shift
+    done
+    [[ -n $container ]] && (( stdin && tty )) || return 1
+    container=${name:-$container}
+    if [[ -n $entry ]]; then
+        _claritty_is_shell "$entry" "$@"
+    elif [[ $mode == exec ]] || (( $# )); then
+        _claritty_is_shell "$@"
+    fi
+}
+
+# $1 is `docker` or `podman`.
+function _claritty_wrap_docker {
+    builtin emulate -L zsh
+    builtin local program=$1 container user id ret
+    builtin shift
+    if [[ ! -t 0 || ! -t 1 ]] || ! _claritty_docker_parse "$@"; then
+        command "$program" "$@"
+        return
+    fi
+
+    _claritty_new_id
+    _claritty_scope_enter "$id" docker name "$program" container "$container" user "$user"
+    command "$program" "$@"
+    ret=$?
+    _claritty_scope_exit "$id" $ret
+    return $ret
+}
+
+# Find the `user` that su starts a shell for. Fails if it runs something else.
+function _claritty_su_parse {
+    builtin emulate -L zsh
+    user=
+    while (( $# )); do
+        case $1 in
+            -|-l|--login|-m|-p|--preserve-environment|-P|--pty|--shell=*|--group=*|--supp-group=*) ;;
+            -lp|-pl|-lP|-Pl) ;;
+            -s|--shell|-g|--group|-G|--supp-group|-w|--whitelist-environment)
+                (( $# > 1 )) || return 1
+                builtin shift
+                ;;
+            -*) return 1 ;;
+            *)
+                [[ -z $user ]] || return 1
+                user=$1
+                ;;
+        esac
+        builtin shift
+    done
+    user=${user:-root}
+}
+
+# Find the `user` that sudo starts a shell for. Fails if it runs something else.
+function _claritty_sudo_parse {
+    builtin emulate -L zsh
+    builtin local flags flag value login=0
+    user=
+    while (( $# )); do
+        flags=
+        case $1 in
+            --) builtin shift; break ;;
+            --login|--shell) login=1 ;;
+            --user=*) user=${1#*=} ;;
+            --preserve-env|--preserve-env=*|--non-interactive|--stdin|--set-home|--askpass) ;;
+            --preserve-groups|--reset-timestamp|--bell) ;;
+            --group=*|--host=*|--prompt=*|--chdir=*|--chroot=*|--close-from=*|--command-timeout=*) ;;
+            --role=*|--type=*) ;;
+            --user)
+                (( $# > 1 )) || return 1
+                user=$2
+                builtin shift
+                ;;
+            --group|--host|--prompt|--chdir|--chroot|--close-from|--command-timeout|--role|--type)
+                (( $# > 1 )) || return 1
+                builtin shift
+                ;;
+            -?*) flags=${1#-} ;;
+            *=*) ;;
+            *) break ;;
+        esac
+        while [[ -n $flags ]]; do
+            flag=${flags:0:1}
+            flags=${flags:1}
+            case $flag in
+                i|s) login=1 ;;
+                [ABEHkNnPS]) ;;
+                [CDghpRrTtu])
+                    value=$flags flags=
+                    if [[ -z $value ]]; then
+                        (( $# > 1 )) || return 1
+                        value=$2
+                        builtin shift
+                    fi
+                    [[ $flag != u ]] || user=$value
+                    ;;
+                # Things like a list or an editor.
+                *) return 1 ;;
+            esac
+        done
+        builtin shift
+    done
+    user=${user:-root}
+    if (( ! $# )); then
+        (( login ))
+    elif (( login )); then
+        return 1
+    elif [[ ${1##*/} == su ]]; then
+        builtin shift
+        _claritty_su_parse "$@"
+    else
+        _claritty_is_shell "$@"
+    fi
+}
+
+# $1 is `sudo` or `su`. The other user may not have the integration, and sudo drops the environment, so
+# this does not try to load it.
+function _claritty_wrap_sudo {
+    builtin emulate -L zsh
+    builtin local program=$1 user id ret
+    builtin shift
+    if [[ ! -t 0 || ! -t 1 ]] || ! _claritty_${program}_parse "$@"; then
+        command "$program" "$@"
+        return
+    fi
+
+    _claritty_new_id
+    _claritty_scope_enter "$id" "$program" user "$user"
+    command "$program" "$@"
+    ret=$?
+    _claritty_scope_exit "$id" $ret
+    return $ret
+}
+
+# Find the destination of mosh. Sets `host` and `user`. Fails if it runs a command there.
+function _claritty_mosh_parse {
+    builtin emulate -L zsh
+    host= user=
+    while (( $# )); do
+        case $1 in
+            --) ;;
+            --help|--version|-h) return 1 ;;
+            --client|--server|--ssh|--predict|--port|--family|--bind-server|--experimental-remote-ip|-p)
+                (( $# > 1 )) || return 1
+                builtin shift
+                ;;
+            -*) ;;
+            *)
+                [[ -z $host ]] || return 1
+                host=$1
+                ;;
+        esac
+        builtin shift
+    done
+    [[ $host != *@* ]] || user=${host%@*}
+    host=${host##*@}
+    [[ -n $host ]]
+}
+
+function _claritty_wrap_mosh {
+    builtin emulate -L zsh
+    builtin local host user id ret
+    if [[ ! -t 0 || ! -t 1 ]] || ! _claritty_mosh_parse "$@" \
+        || _claritty_matches "$host" "${CLARITTY_SCOPES_SSH_EXCLUDE-}"; then
+        command mosh "$@"
+        return
+    fi
+
+    _claritty_new_id
+    # What it shows comes from a terminal of its own, without any marks.
+    _claritty_scope_enter "$id" ssh host "$host" user "$user" si 0
+    command mosh "$@"
+    ret=$?
+    _claritty_scope_exit "$id" $ret
+    return $ret
+}
+
 # Put the wrappers in place, except for functions there are already. Runs at the first prompt, when
 # the startup files had their turn.
 function _claritty_install_wrappers {
@@ -967,17 +1315,22 @@ function _claritty_install_wrappers {
     builtin local name what
     _claritty_wrapped=1
     [[ ${CLARITTY_SCOPES-} != 0 && ${TERM-} != tmux* && ${TERM-} != screen* ]] || return 0
-    for name in ssh nix-shell nix bash zsh fish; do
+    for name in ssh mosh nix-shell nix kubectl docker podman sudo su bash zsh fish; do
         case $name in
             bash|zsh|fish) what=shell ;;
             nix*) what=nix ;;
+            mosh) what=ssh ;;
+            podman) what=docker ;;
+            su) what=sudo ;;
             *) what=$name ;;
         esac
-        [[ " ${CLARITTY_SCOPES_WRAP-ssh nix shell} " == *" $what "* ]] || continue
+        [[ " ${CLARITTY_SCOPES_WRAP-ssh nix kubectl docker sudo shell} " == *" $what "* ]] || continue
         _claritty_is_free "$name" || continue
         case $name in
             bash|zsh|fish) what="_claritty_wrap_shell $name" ;;
             nix-shell) what=_claritty_wrap_nix_shell ;;
+            docker|podman) what="_claritty_wrap_docker $name" ;;
+            sudo|su) what="_claritty_wrap_sudo $name" ;;
             *) what=_claritty_wrap_$name ;;
         esac
         builtin eval "function $name { $what \"\$@\"; }"

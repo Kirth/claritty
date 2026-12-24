@@ -45,10 +45,35 @@ esac
 exit 7
 "#;
 
+/// Prints its name and its arguments in brackets, one per line, and exits with 7.
+const PROGRAM: &str = r#"#!/bin/sh
+printf '%s\n' "${0##*/}"
+[ $# = 0 ] || printf '[%s]\n' "$@"
+exit 7
+"#;
+
+const KUBECONFIG: &str = "\
+current-context: prod
+contexts:
+- context:
+    cluster: a
+    namespace: shop
+  name: prod
+- context:
+    cluster: b
+  name: test
+";
+
 fn home(rc: &str, startup: &str) -> Home {
-    let home = Home::new(&[(rc, startup), ("bin/ssh", SSH)]);
-    let ssh = home.path().join("bin/ssh");
-    fs::set_permissions(ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let programs = ["mosh", "kubectl", "docker", "podman", "sudo", "su"];
+    let paths = programs.map(|name| format!("bin/{name}"));
+    let mut files = vec![(rc, startup), ("bin/ssh", SSH), (".kube/config", KUBECONFIG)];
+    files.extend(paths.iter().map(|path| (path.as_str(), PROGRAM)));
+    let home = Home::new(&files);
+    for path in paths.iter().map(String::as_str).chain(["bin/ssh"]) {
+        let program = home.path().join(path);
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     home
 }
 
@@ -310,6 +335,121 @@ fn nested_shells() {
     });
 }
 
+/// What the program got to see: its name, and one argument per line.
+fn seen(command: &str) -> String {
+    let mut words = command.split(' ');
+    let program = words.next().unwrap().to_owned();
+    words.fold(program, |seen, word| format!("{seen}\n[{}]", word.replace('\'', "")))
+}
+
+#[test]
+fn other_programs_are_announced() {
+    for_all_shells(|shell, rc| {
+        let home = home(rc, "");
+        let other = home.path().join("other");
+        fs::write(&other, "current-context: 'far'\n").unwrap();
+        let Some(mut session) = start(shell, &home, &[]) else { return };
+        let far = format!("kubectl --kubeconfig {} exec -it a -- sh", other.display());
+        for (command, chip, context) in [
+            ("kubectl exec -it web-0 -- bash", "kube: web-0", "prod/shop"),
+            ("kubectl exec -ti pod/web-0 -c app -- /bin/sh -l", "kube: web-0", "prod/shop"),
+            ("kubectl -n a exec --stdin --tty deploy/web -- sh", "kube: deploy/web", "prod/a"),
+            ("kubectl exec -itn=a web-0 -- sh", "kube: web-0", "prod/a"),
+            ("kubectl --context=test exec -i -t web-0 -- zsh", "kube: web-0", "test/"),
+            ("kubectl debug -it web-0 --image busybox", "kube: web-0", "prod/shop"),
+            ("kubectl attach web-0 -c app -i -t", "kube: web-0", "prod/shop"),
+            (&far, "kube: a", "far/"),
+            ("docker exec -it app sh", "docker: app", "/"),
+            ("docker --context x container exec -u me:me -it app bash", "docker: app", "/"),
+            ("docker run --rm -it -v /a:/b -e A=b alpine", "docker: alpine", "/"),
+            ("docker run -ti --name=x --entrypoint sh alpine", "docker: x", "/"),
+            ("podman exec --interactive --tty app fish", "docker: app", "/"),
+            ("sudo -i", "sudo: root", "/"),
+            ("sudo -s", "sudo: root", "/"),
+            ("sudo -nu postgres -i", "sudo: postgres", "/"),
+            ("sudo su", "sudo: root", "/"),
+            ("sudo su - me", "sudo: me", "/"),
+            ("sudo A=b bash -l", "sudo: root", "/"),
+            ("su", "su: root", "/"),
+            ("su - postgres", "su: postgres", "/"),
+            ("su -s /bin/sh postgres", "su: postgres", "/"),
+            ("mosh me@host", "me@host", "/"),
+            ("mosh --ssh='ssh' -p 60001 -- host", "host", "/"),
+        ] {
+            let block = run(&mut session, command);
+            let what = format!("{shell}: {command}");
+            let scope = launched(&session, &block).expect(&what);
+            assert_eq!(scope.chain[0].to_string(), chip, "{what}");
+            let target = &scope.target;
+            let place = [&target.context, &target.namespace].map(|s| s.as_deref().unwrap_or(""));
+            assert_eq!(place.join("/"), context, "{what}");
+            assert_eq!(scope.end.unwrap().reason, ScopeReason::Exit, "{what}");
+            assert_eq!(block.exit_code, Some(7), "{what}");
+            assert_eq!(output(&session, &block), seen(command), "{what}");
+        }
+    });
+}
+
+#[test]
+fn other_programs_pass_everything_else_through() {
+    for_all_shells(|shell, rc| {
+        let home = home(rc, "");
+        let env = [(ENV_SCOPES_SSH_EXCLUDE, "odd-*")];
+        let Some(mut session) = start(shell, &home, &env) else { return };
+        for command in [
+            "kubectl",
+            "kubectl get pods -A",
+            "kubectl exec web-0 -- ls",
+            "kubectl exec -it web-0 -- ls -l",
+            "kubectl exec -i web-0 -- sh",
+            "kubectl exec -it web-0 -- sh -c 'x'",
+            "kubectl exec --help",
+            "kubectl exec -n",
+            "docker",
+            "docker ps -a",
+            "docker compose exec app sh",
+            "docker exec app sh",
+            "docker exec -it app ls",
+            "docker run -d -it alpine",
+            "docker run -it alpine ls",
+            "podman build -t a .",
+            "sudo",
+            "sudo ls -s",
+            "sudo -i ls",
+            "sudo -l",
+            "sudo -e file",
+            "sudo su -c 'id'",
+            "sudo bash script",
+            "su -c 'id' me",
+            "su --help",
+            "mosh host ls",
+            "mosh me@odd-1",
+            "mosh",
+        ] {
+            let block = run(&mut session, command);
+            assert_eq!(output(&session, &block), seen(command), "{shell}: {command}");
+            assert_eq!((block.launched, block.exit_code), (None, Some(7)), "{shell}: {command}");
+        }
+
+        // Arguments with blanks, and none at all, in both cases.
+        for (command, is_announced) in [
+            ("docker exec -it -e 'A=b  c' '' sh", false),
+            ("docker exec -it -e 'A=b  c' app sh", true),
+            ("sudo -p '' -i", true),
+        ] {
+            let block = run(&mut session, command);
+            let arguments = output(&session, &block);
+            assert!(arguments.contains("\n[]") || arguments.contains("[A=b  c]"), "{arguments}");
+            assert_eq!(block.launched.is_some(), is_announced, "{shell}: {command}");
+        }
+
+        // Without a terminal.
+        for command in ["sudo -i | cat", "docker exec -it app sh </dev/null"] {
+            assert_eq!(run(&mut session, command).launched, None, "{shell}: {command}");
+        }
+    });
+}
+
 /// The files for real Nix shells, with the packages this was built with.
 fn nix_home(rc: &str) -> Option<Home> {
     if find_shell("nix").is_none() {
@@ -384,17 +524,18 @@ fn nix_shells() {
 fn scopes_environment() {
     let defaults = scopes_env(&ScopesConfig::default());
     assert_eq!(defaults[ENV_SCOPES], "1");
-    assert_eq!(defaults[ENV_SCOPES_WRAP], "ssh nix shell");
+    assert_eq!(defaults[ENV_SCOPES_WRAP], "ssh nix kubectl docker sudo shell");
     assert_eq!(defaults[ENV_SCOPES_SSH_EXCLUDE], "");
 
     let config: UiConfig = toml::from_str(
-        "[scopes]\nwrap_ssh = false\nkeepalive = false\nssh_exclude = ['a*', 'b c', '']\n\
+        "[scopes]\nwrap_ssh = false\nwrap_docker = false\nkeepalive = false\n\
+         ssh_exclude = ['a*', 'b c', '']\n\
          remote_exclude = ['x', 'y?']\nremote_integration = false\n\
          remote_remember_failures = false\nremote_motd = false",
     )
     .unwrap();
     let env = scopes_env(&config.scopes);
-    assert_eq!(env[ENV_SCOPES_WRAP], "nix shell");
+    assert_eq!(env[ENV_SCOPES_WRAP], "nix kubectl sudo shell");
     assert_eq!(env[ENV_SCOPES_KEEPALIVE], "0");
     assert_eq!(env[ENV_SCOPES_SSH_EXCLUDE], "a*");
     assert_eq!(env[ENV_SCOPES_REMOTE], "0");

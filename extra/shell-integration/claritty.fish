@@ -886,17 +886,403 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         return $ret
     end
 
+    # Whether the arguments are an interactive shell and nothing else.
+    function __claritty_is_shell
+        string match -rq '^(?:.*/)?(?:sh|ash|bash|dash|fish|ksh|mksh|zsh)$' -- "$argv[1]"; or return 1
+        not string match -rvq '^(?:-i|-l|-il|-li|--interactive|--login)$' -- $argv[2..-1]
+    end
+
+    # Print pod, container, context, namespace and configuration if kubectl opens a shell there. Fails
+    # if it does something else.
+    function __claritty_kubectl_parse
+        set -l mode
+        set -l pod
+        set -l container
+        set -l context
+        set -l namespace
+        set -l config
+        set -l stdin 0
+        set -l tty 0
+        while set -q argv[1]
+            set -l flag
+            set -l value
+            switch "$argv[1]"
+                case --
+                    set -e argv[1]
+                    break
+                case '--*=*'
+                    set flag (string replace -r '=.*$' '' -- $argv[1])
+                    set value (string replace -r '^[^=]*=' '' -- $argv[1])
+                case --help
+                    return 1
+                case --stdin --tty
+                    set flag $argv[1]
+                case --quiet --insecure-skip-tls-verify --match-server-version --warnings-as-errors \
+                    --disable-compression --arguments-only --attach --replace --same-node \
+                    --share-processes '--keep-*'
+                case '--*'
+                    set -q argv[2]; or return 1
+                    set flag $argv[1]
+                    set value $argv[2]
+                    set -e argv[1]
+                case '-*'
+                    # Flags without a value, then one with a value that may be in the same word.
+                    set -l parts (string match -r -- '^-([^cfnslv]*)(.?)=?(.*)$' $argv[1])
+                    string match -q '*h*' -- "$parts[2]"; and return 1
+                    string match -q '*i*' -- "$parts[2]"; and set stdin 1
+                    string match -q '*t*' -- "$parts[2]"; and set tty 1
+                    if test -n "$parts[3]"
+                        set flag $parts[3]
+                        set value $parts[4]
+                        if test -z "$value"
+                            set -q argv[2]; or return 1
+                            set value $argv[2]
+                            set -e argv[1]
+                        end
+                    end
+                case '*'
+                    if test -z "$mode"
+                        contains -- "$argv[1]" exec debug attach; or return 1
+                        set mode $argv[1]
+                    else if test -z "$pod"
+                        set pod $argv[1]
+                    else
+                        # A command, the way it used to be written.
+                        break
+                    end
+            end
+            switch "$flag"
+                case --stdin
+                    test "$value" = false; or set stdin 1
+                case --tty
+                    test "$value" = false; or set tty 1
+                case n --namespace
+                    set namespace $value
+                case c --container
+                    set container $value
+                case --context
+                    set context $value
+                case --kubeconfig
+                    set config $value
+            end
+            set -e argv[1]
+        end
+        test -n "$pod"; and test $stdin$tty = 11; or return 1
+        if test $mode = exec; or set -q argv[1]
+            __claritty_is_shell $argv; or return 1
+        end
+        printf '%s\n' (string replace -r '^pods?/' '' -- $pod) "$container" "$context" "$namespace" "$config"
+    end
+
+    # Read the current context from the configuration $argv[1] of kubectl, or the usual one.
+    function __claritty_kube_read
+        test -z "$argv[1]"; or set -lx KUBECONFIG $argv[1]
+        __claritty_kube
+    end
+
+    function __claritty_wrap_kubectl
+        set -l parsed
+        if not test -t 0; or not test -t 1; or not set parsed (__claritty_kubectl_parse $argv)
+            command kubectl $argv
+            return
+        end
+
+        __claritty_kube_read "$parsed[5]"
+        set -l context $parsed[3]
+        set -l namespace $parsed[4]
+        test -n "$context"; or set context "$__claritty_kube_context"
+        if test -z "$namespace"; and test "$context" = "$__claritty_kube_context"
+            set namespace "$__claritty_kube_namespace"
+        end
+        set -l id (__claritty_new_id)
+        __claritty_scope_enter $id kube pod "$parsed[1]" container "$parsed[2]" ns "$namespace" \
+            context "$context"
+        command kubectl $argv
+        set -l ret $status
+        __claritty_scope_exit $id $ret
+        return $ret
+    end
+
+    # Print the container docker or podman opens a shell in, and the user. Fails if they do something
+    # else.
+    function __claritty_docker_parse
+        set -l mode
+        set -l container
+        set -l user
+        set -l name
+        set -l entry
+        set -l stdin 0
+        set -l tty 0
+        while set -q argv[1]
+            set -l flag
+            set -l value
+            switch "$argv[1]"
+                case '--*=*'
+                    set flag (string replace -r '=.*$' '' -- $argv[1])
+                    set value (string replace -r '^[^=]*=' '' -- $argv[1])
+                case --help --version --detach
+                    return 1
+                case --interactive --tty
+                    set flag $argv[1]
+                case --debug --tls --tlsverify --remote --privileged --rm --init --read-only \
+                    --publish-all --no-healthcheck --oom-kill-disable --sig-proxy \
+                    --disable-content-trust --quiet --replace --no-hosts --no-hostname --rmi \
+                    --env-host --http-proxy --passwd --read-only-tmpfs --tls-verify --use-api-socket
+                case '--*'
+                    set -q argv[2]; or return 1
+                    set flag $argv[1]
+                    set value $argv[2]
+                    set -e argv[1]
+                case '-*'
+                    # Flags without a value, then one with a value that may be in the same word.
+                    set -l parts (string match -r -- '^-([itPqDr]*)([aceHhlmpuvw]?)=?(.*)$' $argv[1])
+                    # One that is not known.
+                    test -n "$parts[4]"; and test -z "$parts[3]"; and return 1
+                    string match -q '*i*' -- "$parts[2]"; and set stdin 1
+                    string match -q '*t*' -- "$parts[2]"; and set tty 1
+                    if test -n "$parts[3]"
+                        set flag $parts[3]
+                        set value $parts[4]
+                        if test -z "$value"
+                            set -q argv[2]; or return 1
+                            set value $argv[2]
+                            set -e argv[1]
+                        end
+                    end
+                case '*'
+                    if test -n "$mode"
+                        set container $argv[1]
+                        set -e argv[1]
+                        break
+                    else if contains -- "$argv[1]" exec run
+                        set mode $argv[1]
+                    else if test "$argv[1]" != container
+                        return 1
+                    end
+            end
+            switch "$flag"
+                case --interactive
+                    test "$value" = false; or set stdin 1
+                case --tty
+                    test "$value" = false; or set tty 1
+                case --detach
+                    test "$value" = false; or return 1
+                case u --user
+                    set user (string replace -r ':.*$' '' -- $value)
+                case --name
+                    set name $value
+                case --entrypoint
+                    set entry $value
+            end
+            set -e argv[1]
+        end
+        test -n "$container"; and test $stdin$tty = 11; or return 1
+        test -n "$name"; and set container $name
+        if test -n "$entry"
+            __claritty_is_shell $entry $argv; or return 1
+        else if test $mode = exec; or set -q argv[1]
+            __claritty_is_shell $argv; or return 1
+        end
+        printf '%s\n' "$container" "$user"
+    end
+
+    # $argv[1] is `docker` or `podman`.
+    function __claritty_wrap_docker
+        set -l program $argv[1]
+        set -e argv[1]
+        set -l parsed
+        if not test -t 0; or not test -t 1; or not set parsed (__claritty_docker_parse $argv)
+            command $program $argv
+            return
+        end
+
+        set -l id (__claritty_new_id)
+        __claritty_scope_enter $id docker name $program container "$parsed[1]" user "$parsed[2]"
+        command $program $argv
+        set -l ret $status
+        __claritty_scope_exit $id $ret
+        return $ret
+    end
+
+    # Print the user that su starts a shell for. Fails if it runs something else.
+    function __claritty_su_parse
+        set -l user
+        while set -q argv[1]
+            switch "$argv[1]"
+                case - -l --login -m -p --preserve-environment -P --pty '--shell=*' '--group=*' \
+                    '--supp-group=*' -lp -pl -lP -Pl
+                case -s --shell -g --group -G --supp-group -w --whitelist-environment
+                    set -q argv[2]; or return 1
+                    set -e argv[1]
+                case '-*'
+                    return 1
+                case '*'
+                    test -z "$user"; or return 1
+                    set user $argv[1]
+            end
+            set -e argv[1]
+        end
+        test -n "$user"; or set user root
+        printf '%s\n' $user
+    end
+
+    # Print the user that sudo starts a shell for. Fails if it runs something else.
+    function __claritty_sudo_parse
+        set -l user
+        set -l login 0
+        while set -q argv[1]
+            switch "$argv[1]"
+                case --
+                    set -e argv[1]
+                    break
+                case --login --shell
+                    set login 1
+                case '--user=*'
+                    set user (string replace -- --user= '' $argv[1])
+                case --preserve-env '--preserve-env=*' --non-interactive --stdin --set-home --askpass \
+                    --preserve-groups --reset-timestamp --bell '--group=*' '--host=*' '--prompt=*' \
+                    '--chdir=*' '--chroot=*' '--close-from=*' '--command-timeout=*' '--role=*' '--type=*'
+                case --user
+                    set -q argv[2]; or return 1
+                    set user $argv[2]
+                    set -e argv[1]
+                case --group --host --prompt --chdir --chroot --close-from --command-timeout --role --type
+                    set -q argv[2]; or return 1
+                    set -e argv[1]
+                case '-*'
+                    # Flags without a value, then one with a value that may be in the same word.
+                    set -l parts (string match -r -- '^-([ABEHkNnPSis]*)([CDghpRrTtu]?)(.*)$' $argv[1])
+                    # Things like a list or an editor.
+                    test -n "$parts[4]"; and test -z "$parts[3]"; and return 1
+                    string match -rq '[is]' -- "$parts[2]"; and set login 1
+                    if test -n "$parts[3]"
+                        set -l value $parts[4]
+                        if test -z "$value"
+                            set -q argv[2]; or return 1
+                            set value $argv[2]
+                            set -e argv[1]
+                        end
+                        test $parts[3] = u; and set user $value
+                    end
+                case '*=*'
+                case '*'
+                    break
+            end
+            set -e argv[1]
+        end
+        test -n "$user"; or set user root
+        if not set -q argv[1]
+            test $login = 1; or return 1
+        else if test $login = 1
+            return 1
+        else if string match -rq '^(?:.*/)?su$' -- "$argv[1]"
+            __claritty_su_parse $argv[2..-1]
+            return
+        else
+            __claritty_is_shell $argv; or return 1
+        end
+        printf '%s\n' $user
+    end
+
+    # $argv[1] is `sudo` or `su`. The other user may not have the integration, and sudo drops the
+    # environment, so this does not try to load it.
+    function __claritty_wrap_sudo
+        set -l program $argv[1]
+        set -e argv[1]
+        set -l user
+        if not test -t 0; or not test -t 1; or not set user (__claritty_"$program"_parse $argv)
+            command $program $argv
+            return
+        end
+
+        set -l id (__claritty_new_id)
+        __claritty_scope_enter $id $program user "$user"
+        command $program $argv
+        set -l ret $status
+        __claritty_scope_exit $id $ret
+        return $ret
+    end
+
+    # Print the destination of mosh. Fails if it runs a command there.
+    function __claritty_mosh_parse
+        set -l host
+        while set -q argv[1]
+            switch "$argv[1]"
+                case --
+                case --help --version -h
+                    return 1
+                case --client --server --ssh --predict --port --family --bind-server \
+                    --experimental-remote-ip -p
+                    set -q argv[2]; or return 1
+                    set -e argv[1]
+                case '-*'
+                case '*'
+                    test -z "$host"; or return 1
+                    set host $argv[1]
+            end
+            set -e argv[1]
+        end
+        test -n "$host"; and printf '%s\n' $host
+    end
+
+    function __claritty_wrap_mosh
+        set -l destination
+        if not test -t 0; or not test -t 1; or not set destination (__claritty_mosh_parse $argv)
+            command mosh $argv
+            return
+        end
+        set -l host (string replace -r '^.*@' '' -- $destination)
+        if test -z "$host"; or __claritty_matches "$host" "$CLARITTY_SCOPES_SSH_EXCLUDE"
+            command mosh $argv
+            return
+        end
+
+        set -l user
+        test "$destination" = "$host"; or set user (string replace -r '@[^@]*$' '' -- $destination)
+        set -l id (__claritty_new_id)
+        # What it shows comes from a terminal of its own, without any marks.
+        __claritty_scope_enter $id ssh host "$host" user "$user" si 0
+        command mosh $argv
+        set -l ret $status
+        __claritty_scope_exit $id $ret
+        return $ret
+    end
+
     # Put the wrappers in place, except for functions there are already. Runs at the first prompt,
     # when the startup files had their turn.
     function __claritty_install_wrappers
         set -g __claritty_wrapped 1
         test "$CLARITTY_SCOPES" != 0; or return
         string match -rq '^(?:tmux|screen)' -- $TERM; and return
-        set -l wanted ssh nix shell
+        set -l wanted ssh nix kubectl docker sudo shell
         set -q CLARITTY_SCOPES_WRAP; and set wanted (string split -n ' ' -- $CLARITTY_SCOPES_WRAP)
         if contains -- ssh $wanted; and not functions -q ssh; and command -sq ssh
             function ssh
                 __claritty_wrap_ssh $argv
+            end
+        end
+        if contains -- ssh $wanted; and not functions -q mosh; and command -sq mosh
+            function mosh
+                __claritty_wrap_mosh $argv
+            end
+        end
+        if contains -- kubectl $wanted; and not functions -q kubectl; and command -sq kubectl
+            function kubectl
+                __claritty_wrap_kubectl $argv
+            end
+        end
+        for name in docker podman
+            if contains -- docker $wanted; and not functions -q $name; and command -sq $name
+                function $name --inherit-variable name
+                    __claritty_wrap_docker $name $argv
+                end
+            end
+        end
+        for name in sudo su
+            if contains -- sudo $wanted; and not functions -q $name; and command -sq $name
+                function $name --inherit-variable name
+                    __claritty_wrap_sudo $name $argv
+                end
             end
         end
         if contains -- nix $wanted

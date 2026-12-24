@@ -172,16 +172,25 @@ pub struct ScopesConfig {
     /// Have the shell announce the shells it starts.
     pub enabled: bool,
 
-    /// Do that for `ssh`.
+    /// Do that for `ssh` and `mosh`.
     pub wrap_ssh: bool,
 
     /// Do that for `nix-shell`, `nix develop` and `nix shell`.
     pub wrap_nix: bool,
 
+    /// Do that for shells in pods, opened with `kubectl`.
+    pub wrap_kubectl: bool,
+
+    /// Do that for shells in containers, opened with `docker` or `podman`.
+    pub wrap_docker: bool,
+
+    /// Do that for shells of other users, opened with `sudo` or `su`.
+    pub wrap_sudo: bool,
+
     /// Have ssh notice lost connections, unless its configuration says something about that.
     pub keepalive: bool,
 
-    /// Patterns of hosts for which `ssh` is left alone.
+    /// Patterns of hosts for which `ssh` and `mosh` are left alone.
     pub ssh_exclude: Vec<String>,
 
     /// Load the integration into shells on other hosts.
@@ -203,6 +212,9 @@ impl Default for ScopesConfig {
             enabled: true,
             wrap_ssh: true,
             wrap_nix: true,
+            wrap_kubectl: true,
+            wrap_docker: true,
+            wrap_sudo: true,
             keepalive: true,
             ssh_exclude: Vec::new(),
             remote_integration: true,
@@ -317,7 +329,14 @@ pub fn inject(config: &UiConfig, pty: &mut PtyOptions) {
 /// Like for the prompt all of them are always there.
 fn scopes_env(config: &ScopesConfig) -> HashMap<String, String> {
     let flag = |enabled: bool| if enabled { "1" } else { "0" }.to_owned();
-    let wrapped = [("ssh", config.wrap_ssh), ("nix", config.wrap_nix), ("shell", true)];
+    let wrapped = [
+        ("ssh", config.wrap_ssh),
+        ("nix", config.wrap_nix),
+        ("kubectl", config.wrap_kubectl),
+        ("docker", config.wrap_docker),
+        ("sudo", config.wrap_sudo),
+        ("shell", true),
+    ];
     let wrapped: Vec<_> =
         wrapped.into_iter().filter_map(|(name, is_on)| is_on.then_some(name)).collect();
     // A pattern with a space cannot match a host.
