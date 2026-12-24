@@ -106,9 +106,7 @@ compared with the host as you typed it and with its address in the configuration
 knows the former. To do without for one command, use `command ssh …`.
 
 `remote_integration` and `remote_exclude` are about loading the integration into shells on other hosts,
-which is not done yet. The hook for that is `_claritty_ssh_bootstrap_args` (`__claritty_ssh_bootstrap_args` in fish): it gets the
-id of the scope, host, address, user and port, and can add options and a remote command to the call of
-ssh.
+see [remote-integration.md](remote-integration.md).
 
 ## The sequences
 
