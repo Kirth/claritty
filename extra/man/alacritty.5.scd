@@ -1036,6 +1036,25 @@ _CopyLastCommandOutput_ actions work independently of them.
 
 	Default: _true_
 
+*stripe* = _"Quiet"_ | _"Full"_ | _"Failures"_ | _"Command"_ | _"None"_
+
+	What the stripes at the left edge look like. They are red for failed commands
+	and in the accent color for running ones, unless there are none.
+
+	*Quiet*
+		A thin, dim stripe for successful commands, in a mix of the background
+		with the green and blue of the terminal.
+	*Full*
+		Successful commands have a green stripe as wide as the others.
+	*Failures*
+		No stripe for successful commands.
+	*Command*
+		Like _Quiet_, but only next to the command and not its output.
+	*None*
+		No stripes. Failed commands still have a tint.
+
+	Default: _"Quiet"_
+
 *chips* = _true_ | _false_
 
 	Show the exit status and duration of a command at the right end of its row,

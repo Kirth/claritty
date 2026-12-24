@@ -3,7 +3,7 @@
 //! The shell integration tells the terminal where every command starts and ends. This layer shows
 //! it:
 //!
-//! - a stripe along the left edge of a block, colored by exit status,
+//! - a stripe along the left edge of a block, colored by exit status, see [`StripeMode`],
 //! - chips with the exit status and duration, right-aligned on the row of the command,
 //! - a header at the top of the window naming the command when its row is scrolled out of view,
 //! - buttons to copy and re-run a command while the pointer is on its row.
@@ -65,11 +65,29 @@ pub(super) const CHIP_GAP: f32 = 5.;
 /// Space between chips and the edge of the window, in points.
 const CHIP_MARGIN: f32 = 4.;
 
+/// What the stripes at the left edge look like, `blocks.stripe` in the configuration.
+#[derive(ConfigDeserialize, Serialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StripeMode {
+    /// Thin and dim for successful commands.
+    #[default]
+    Quiet,
+    /// Green and as wide as the others for successful commands.
+    Full,
+    /// Not there for successful commands.
+    Failures,
+    /// Like `Quiet`, but only next to the command and not its output.
+    Command,
+    None,
+}
+
 /// `[blocks]` config section.
 #[derive(ConfigDeserialize, Serialize, Copy, Clone, Debug, PartialEq, Eq)]
 pub struct BlocksConfig {
     /// Decorate command blocks.
     pub enabled: bool,
+
+    /// Stripes at the left edge, colored by exit status.
+    pub stripe: StripeMode,
 
     /// Show exit status and duration on the row of a command.
     pub chips: bool,
@@ -94,6 +112,7 @@ impl Default for BlocksConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            stripe: StripeMode::default(),
             chips: true,
             pinned_header: true,
             hover_actions: true,
@@ -166,6 +185,22 @@ impl Status {
         matches!(self, Self::Finished { .. })
     }
 
+    fn is_success(self) -> bool {
+        matches!(self, Self::Finished { exit_code: Some(0), .. })
+    }
+
+    /// Color of the stripe and whether it is a thin one, `None` if there is none.
+    fn stripe(self, mode: StripeMode, theme: &Theme) -> Option<(Color32, bool)> {
+        match mode {
+            StripeMode::None => None,
+            StripeMode::Failures if self.is_success() => None,
+            StripeMode::Quiet | StripeMode::Command if self.is_success() => {
+                Some((theme.quiet_good(), true))
+            },
+            _ => Some((self.color(theme), false)),
+        }
+    }
+
     fn color(self, theme: &Theme) -> Color32 {
         match self {
             Self::Running { .. } | Self::Scope { .. } => theme.accent,
@@ -233,6 +268,16 @@ struct Decoration {
     starts: bool,
 
     command_row: Option<CommandRow>,
+}
+
+impl Decoration {
+    /// First and last viewport line with a stripe.
+    fn stripe_lines(&self, mode: StripeMode) -> Option<(usize, usize)> {
+        match mode {
+            StripeMode::Command => self.command_row.as_ref().map(|row| (row.start, row.line)),
+            _ => Some((self.first, self.last)),
+        }
+    }
 }
 
 /// The viewport lines showing a command.
@@ -466,17 +511,23 @@ impl BlocksLayer {
         space.with_max_x(left)
     }
 
+    /// Draw the stripe of a command in the space there is for it.
+    fn draw_stripe(&self, painter: &Painter, frame: &FrameInfo, status: Status, space: Rect) {
+        let Some((color, is_thin)) = status.stripe(self.config.stripe, &frame.theme) else {
+            return;
+        };
+        let rect = if is_thin { thin_stripe(space, frame.pixels_per_point) } else { space };
+        painter.rect_filled(rect, 0., color);
+    }
+
     fn draw_header(&self, painter: &Painter, look: &Look, frame: &FrameInfo, header: &Header) {
         let theme = &frame.theme;
         let row = frame.span_rect(0, 0, frame.columns);
         let bar = frame.screen_rect().with_max_y(row.max.y);
         painter.rect_filled(bar, 0., look.raised);
         painter.hline(bar.x_range(), bar.max.y - 0.5, Stroke::new(1., look.border));
-        painter.rect_filled(
-            look.stripe(frame, 0).with_min_y(0.).with_max_y(bar.max.y),
-            0.,
-            header.status.color(theme),
-        );
+        let stripe = look.stripe(frame, 0).with_min_y(0.).with_max_y(bar.max.y);
+        self.draw_stripe(painter, frame, header.status, stripe);
 
         // At least half of the header is for the command.
         let mut space = row.with_max_x(look.right);
@@ -674,11 +725,14 @@ impl OverlayLayer for BlocksLayer {
                 painter.rect_filled(tint, 0., look.tint);
             }
 
-            // Keep stripes of successive blocks apart.
-            let top = if block.starts { rows.min.y + 1. } else { rows.min.y };
-            let bottom = rows.max.y - 1.;
-            let stripe = stripe.with_min_y(top).with_max_y(bottom);
-            painter.rect_filled(stripe, 0., block.status.color(&frame.theme));
+            if let Some((first, last)) = block.stripe_lines(self.config.stripe) {
+                // Keep stripes of successive blocks apart.
+                let gap = if block.starts || first > block.first { 1. } else { 0. };
+                let top = frame.span_rect(first, 0, 0).min.y + gap;
+                let bottom = frame.span_rect(last, 0, 0).max.y - 1.;
+                let stripe = stripe.with_min_y(top).with_max_y(bottom);
+                self.draw_stripe(&painter, frame, block.status, stripe);
+            }
 
             let Some(row) = &block.command_row else { continue };
             let mut space = self.draw_row_chips(&painter, &look, frame, block, row);
@@ -1080,6 +1134,13 @@ pub(super) fn stripe_position(padding: f32) -> (f32, f32) {
     }
 }
 
+/// About half as wide as a stripe and in the middle of it, in whole physical pixels.
+fn thin_stripe(stripe: Rect, scale: f32) -> Rect {
+    let width = (stripe.width() * scale / 2.).round().max(1.);
+    let x = (stripe.center().x * scale - width / 2.).floor().max(0.);
+    stripe.with_min_x(x / scale).with_max_x((x + width) / scale)
+}
+
 /// Width of chips next to each other.
 fn total_width(widths: &[f32]) -> f32 {
     widths.iter().sum::<f32>() + CHIP_GAP * widths.len().saturating_sub(1) as f32
@@ -1387,6 +1448,62 @@ mod tests {
                 assert_eq!((x, width), (0., 2.));
             }
         }
+    }
+
+    #[test]
+    fn thin_stripes_are_whole_pixels() {
+        for (scale, padding, expected) in [
+            (1., 8., (3., 5.)),
+            (1., 0., (0., 1.)),
+            (2., 8., (7., 10.)),
+            (2., 0., (1., 3.)),
+            (0.5, 0., (0., 1.)),
+        ] {
+            let (x, width) = stripe_position(padding);
+            let full = Rect::from_min_max(pos2(x, 1.), pos2(x + width, 9.));
+            let thin = thin_stripe(full, scale);
+            assert_eq!((thin.min.x * scale, thin.max.x * scale), expected, "{scale} {padding}");
+            assert_eq!(thin.y_range(), full.y_range());
+        }
+    }
+
+    #[test]
+    fn stripes_by_mode() {
+        let finished = |exit_code| Status::Finished { exit_code, duration: None, scope: None };
+        let theme = Theme::default();
+        let full = |color| Some((color, false));
+        let quiet = Some((theme.quiet_good(), true));
+        for (mode, success) in [
+            (StripeMode::Quiet, quiet),
+            (StripeMode::Full, full(theme.green())),
+            (StripeMode::Failures, None),
+            (StripeMode::Command, quiet),
+        ] {
+            let stripe = |status: Status| status.stripe(mode, &theme);
+            assert_eq!(stripe(finished(Some(0))), success, "{mode:?}");
+            assert_eq!(stripe(finished(Some(2))), full(theme.red()), "{mode:?}");
+            assert_eq!(stripe(finished(None)), full(theme.shade(0.3)), "{mode:?}");
+            assert_eq!(
+                stripe(Status::Running { started_at: None }),
+                full(theme.accent),
+                "{mode:?}"
+            );
+        }
+        assert_eq!(finished(Some(2)).stripe(StripeMode::None, &theme), None);
+
+        let view = view(&term(40, 10, &command("ls", "a\r\nb\r\n", 0)));
+        assert_eq!(view.blocks[0].stripe_lines(StripeMode::Quiet), Some((0, 2)));
+        assert_eq!(view.blocks[0].stripe_lines(StripeMode::Command), Some((0, 0)));
+        let output = Decoration { command_row: None, ..view.blocks[0].clone() };
+        assert_eq!(output.stripe_lines(StripeMode::Command), None);
+    }
+
+    #[test]
+    fn stripes_follow_the_configuration() {
+        let mut layer = BlocksLayer::new(&UiConfig::default());
+        assert_eq!(layer.config.stripe, StripeMode::Quiet);
+        layer.config_changed(&toml::from_str("blocks.stripe = 'Failures'").unwrap());
+        assert_eq!(layer.config.stripe, StripeMode::Failures);
     }
 
     #[test]

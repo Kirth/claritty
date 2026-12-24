@@ -26,6 +26,11 @@ const DEFAULT_ACCENT: Color32 = Color32::from_rgb(0x56, 0xc7, 0xc2);
 /// Lowest contrast ratio of the default accent color to the background, what WCAG asks for text.
 const MIN_ACCENT_CONTRAST: f32 = 4.5;
 
+/// How much of [`Theme::quiet_good`] is not background, and its lowest contrast ratio to it. More is used
+/// where that is not reached.
+const QUIET_STRENGTH: f32 = 0.4;
+const MIN_QUIET_CONTRAST: f32 = 2.;
+
 /// `[overlay]` config section.
 #[derive(ConfigDeserialize, Serialize, Copy, Clone, Default, Debug, PartialEq, Eq)]
 pub struct OverlayConfig {
@@ -114,12 +119,32 @@ impl Theme {
         self.ansi[3]
     }
 
+    pub fn blue(&self) -> Color32 {
+        self.ansi[4]
+    }
+
     /// The normal or bright variant of an ANSI color, `0..8`, whichever has more contrast to the
     /// background.
     pub fn readable_ansi(&self, index: usize) -> Color32 {
         let contrast = |color: Color32| (color.intensity() - self.background.intensity()).abs();
         let (normal, bright) = (self.ansi[index], self.ansi[index + 8]);
         if contrast(bright) > contrast(normal) { bright } else { normal }
+    }
+
+    /// For what went well and needs no attention: a muted mix of blue, grey and green, close to the
+    /// background.
+    pub fn quiet_good(&self) -> Color32 {
+        let blend = mix(self.green(), self.blue(), 0.5);
+        let grey = Color32::from_gray(luminance(blend).round() as u8);
+        let blend = mix(blend, grey, 0.2);
+
+        let steps = |from: f32| (0..=10).map(move |step| from + (1. - from) * step as f32 / 10.);
+        let weaker = steps(QUIET_STRENGTH).map(|amount| mix(self.background, blend, amount));
+        let stronger = steps(0.).map(|amount| mix(blend, self.foreground, amount));
+        weaker
+            .chain(stronger)
+            .find(|color| contrast(*color, self.background) >= MIN_QUIET_CONTRAST)
+            .unwrap_or(self.foreground)
     }
 
     /// Muted text color, for secondary information.
@@ -374,6 +399,41 @@ mod tests {
         let theme = Theme::from_config(&config);
         assert_eq!(theme.accent, Color32::from_rgb(0xfe, 0xfe, 0xfe));
         assert_eq!(toml::from_str::<UiConfig>("").unwrap().overlay, OverlayConfig::default());
+    }
+
+    #[test]
+    fn quiet_color_stays_in_the_background() {
+        let themes = [
+            "",
+            "background = '#000000'\nforeground = '#ffffff'",
+            "background = '#181818'\nforeground = '#d8d8d8'",
+            "background = '#ffffff'\nforeground = '#000000'",
+            "background = '#fdf6e3'\nforeground = '#30404a'",
+            "background = '#808080'\nforeground = '#ffffff'",
+        ];
+        let palettes = [
+            "",
+            "green = '#90a959'\nblue = '#6a9fb5'",
+            "green = '#00cd00'\nblue = '#0000ee'",
+            "green = '#859900'\nblue = '#268bd2'",
+        ];
+        for (primary, normal) in themes.iter().flat_map(|a| palettes.iter().map(move |b| (a, b))) {
+            let config = format!("[colors.primary]\n{primary}\n[colors.normal]\n{normal}");
+            let theme = Theme::from_config(&toml::from_str(&config).unwrap());
+            let color = theme.quiet_good();
+            let ratio = contrast(color, theme.background);
+            assert!((MIN_QUIET_CONTRAST..3.).contains(&ratio), "{config}: {color:?} {ratio}");
+        }
+
+        // Red is the weakest, and it is far less colorful than the green of the theme.
+        let theme = Theme::default();
+        let color = theme.quiet_good();
+        assert!(color.r() < color.g() && color.r() < color.b(), "{color:?}");
+        let range = |color: Color32| {
+            let [r, g, b, _] = color.to_array();
+            r.max(g).max(b) - r.min(g).min(b)
+        };
+        assert!(range(color) * 2 < range(theme.green()), "{color:?}");
     }
 
     /// Lay out text with a font, which makes egui parse it.
