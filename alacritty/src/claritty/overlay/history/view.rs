@@ -731,18 +731,19 @@ impl Palette {
         ui.painter().rect_filled(rect, corner, theme.red().gamma_multiply(0.25));
         ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1., theme.red()));
 
+        let hints = [hint("Del", "remove", Command::Delete), hint("Esc", "keep", Command::Keep)];
+        let flow = lay_out_hints(ui, metrics, theme, &hints, f32::INFINITY);
+        let hints_width = flow.width();
+
         let width = rect.width() - 2. * metrics.pad;
-        let text = "Remove this entry and its output from the history?";
+        let text = delete_question((width - hints_width - metrics.pad) / metrics.small_char);
         let galley = elided(ui, text, &metrics.small, theme.foreground, width);
         let left = rect.left() + metrics.pad;
         let pos = pos2(left, rect.center().y - galley.size().y / 2.);
         let text_width = galley.size().x;
         ui.painter().galley(pos, galley, theme.foreground);
 
-        let hints = [hint("Del", "remove", Command::Delete), hint("Esc", "keep", Command::Keep)];
-        let flow = lay_out_hints(ui, metrics, theme, &hints, f32::INFINITY);
-        let hints_width = flow.width();
-        if text_width + hints_width + 2. * metrics.pad < width {
+        if text_width + hints_width <= width {
             let min = pos2(rect.right() - hints_width - metrics.pad, rect.center().y);
             let hints_rect = Rect::from_min_size(
                 min - vec2(0., flow.height / 2.),
@@ -751,6 +752,18 @@ impl Palette {
             hints_ui(ui, metrics, theme, hints_rect, &hints, &flow, commands);
         }
     }
+}
+
+/// The question before deleting an entry, if possible in no more than `columns` characters.
+fn delete_question(columns: f32) -> &'static str {
+    let texts = [
+        "Remove this entry and its output from the history?",
+        "Remove this entry and its output?",
+        "Remove this entry?",
+        "Remove entry?",
+        "Remove?",
+    ];
+    texts.into_iter().find(|text| text.len() as f32 <= columns).unwrap_or("Remove?")
 }
 
 /// Virtualised rows of equal height in `rect`, scrolled by `scroll`.
@@ -992,8 +1005,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ages_are_updated_once_a_minute() {
+    /// A palette with one command.
+    fn palette() -> Palette {
         let mut palette = Palette::new(true, "/h.db".into(), 0);
         palette.update_terminal(TerminalContext::default());
         let search = palette.take_requests().into_iter().find_map(|request| match request {
@@ -1017,18 +1030,72 @@ mod tests {
             total_lines: 0,
         };
         palette.receive(Response::Rows { generation, query, result: Ok(vec![row]) });
+        palette
+    }
 
-        let size = SizeInfo::new(1000., 600., 10., 20., 0., 0., false);
-        let frame = FrameInfo::new(&size, 1., 0, Theme::default());
-        let ctx = egui::Context::default();
-        let mut delay = Duration::ZERO;
-        for _ in 0..4 {
-            let input = egui::RawInput { screen_rect: Some(frame.screen_rect()), ..Default::default() };
-            let mut output = ctx.run_pass(input, |ctx| palette.ui(ctx, &frame, &mut Vec::new()));
-            output.textures_delta.clear();
-            delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    /// Draw some frames in a window of `columns` and `lines`. Returns the delay until the next one,
+    /// and the texts in the last one.
+    fn draw(palette: &mut Palette, columns: usize, lines: usize) -> (Duration, Vec<String>) {
+        fn texts(shape: &egui::Shape, found: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, found)),
+                egui::Shape::Text(text) if text.galley.elided => {
+                    found.push(format!("{} (cut)", text.galley.text()));
+                },
+                egui::Shape::Text(text) => found.push(text.galley.text().into()),
+                _ => (),
+            }
         }
+
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        ctx.all_styles_mut(|style| theme.apply(style));
+        let run = |palette: &mut Palette, frame: &FrameInfo| {
+            let screen_rect = Some(frame.screen_rect());
+            let input = egui::RawInput { screen_rect, ..Default::default() };
+            let mut output = ctx.run_pass(input, |ctx| palette.ui(ctx, frame, &mut Vec::new()));
+            output.textures_delta.clear();
+            output
+        };
+        let frame = |cell_width: f32, cell_height: f32| {
+            let (width, height) = (columns as f32 * cell_width, lines as f32 * cell_height);
+            let size = SizeInfo::new(width, height, cell_width, cell_height, 0., 0., false);
+            FrameInfo::new(&size, 1., 0, theme.clone())
+        };
+
+        // The font is only known after the first frame.
+        run(palette, &frame(10., 20.));
+        let metrics = Metrics::new(&ctx, &theme);
+        let frame = frame(metrics.char.floor(), metrics.line);
+        for _ in 0..3 {
+            run(palette, &frame);
+        }
+        let output = run(palette, &frame);
+        let mut found = Vec::new();
+        output.shapes.iter().for_each(|shape| texts(&shape.shape, &mut found));
+        (output.viewport_output[&egui::ViewportId::ROOT].repaint_delay, found)
+    }
+
+    #[test]
+    fn ages_are_updated_once_a_minute() {
+        let (delay, texts) = draw(&mut palette(), 100, 30);
+        assert!(texts.iter().any(|text| text == "just now"), "{texts:?}");
         assert!((59..=60).contains(&delay.as_secs()), "{delay:?}");
+    }
+
+    #[test]
+    fn deleting_is_explained_in_small_windows() {
+        for (columns, question) in
+            [(100, "Remove this entry and its output from the history?"), (40, "Remove entry?")]
+        {
+            let mut palette = palette();
+            palette.execute(Command::Delete, 10., &mut Vec::new());
+            let (_, texts) = draw(&mut palette, columns, 10);
+            for text in [question, "Delremove", "Esckeep"] {
+                assert!(texts.iter().any(|found| found == text), "{columns}: {text} in {texts:?}");
+            }
+        }
+        assert_eq!(delete_question(3.), "Remove?");
     }
 
     #[test]
