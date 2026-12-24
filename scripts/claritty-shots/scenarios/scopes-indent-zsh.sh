@@ -8,3 +8,4 @@
 scopes_indent_scenario zsh
 scopes_mouse_scenario zsh
 scopes_reload_scenario
+scopes_message_scenario zsh

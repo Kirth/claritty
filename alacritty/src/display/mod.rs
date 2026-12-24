@@ -1206,7 +1206,7 @@ impl Display {
 
         // Abort if mouse highlighting conditions are not met.
         if !self.window.mouse_visible()
-            || !mouse.inside_text_area
+            || !mouse.inside_text_area(&self.size_info, &self.row_offsets)
             || !term.selection.as_ref().is_none_or(Selection::is_empty)
         {
             if self.highlighted_hint.take().is_some() {

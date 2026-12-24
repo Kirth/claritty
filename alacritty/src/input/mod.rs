@@ -86,6 +86,15 @@ pub trait ActionContext<T: EventListener> {
     fn mark_dirty(&mut self) {}
     fn size_info(&self) -> SizeInfo;
     fn row_offsets(&self) -> &RowOffsets;
+    /// Cell at the mouse, or the closest one.
+    fn mouse_point(&self) -> Point {
+        let display_offset = self.terminal().grid().display_offset();
+        self.mouse().point(&self.size_info(), self.row_offsets(), display_offset)
+    }
+    /// Side of the cell the mouse is on.
+    fn mouse_side(&self) -> Side {
+        self.mouse().cell_side(&self.size_info(), self.row_offsets())
+    }
     fn copy_selection(&mut self, _ty: ClipboardType) {}
     fn start_selection(&mut self, _ty: SelectionType, _point: Point, _side: Side) {}
     fn toggle_selection(&mut self, _ty: SelectionType, _point: Point, _side: Side) {}
@@ -495,32 +504,27 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             self.update_selection_scrolling(y);
         }
 
-        let display_offset = self.ctx.terminal().grid().display_offset();
-        let old_point = self.ctx.mouse().point(&size_info, self.ctx.row_offsets(), display_offset);
+        let old_point = self.ctx.mouse_point();
+        let old_side = self.ctx.mouse_side();
+        let was_inside = self.ctx.mouse().inside_text_area(&size_info, self.ctx.row_offsets());
 
         let x = x.clamp(0, size_info.width() as i32 - 1) as usize;
         let y = y.clamp(0, size_info.height() as i32 - 1) as usize;
         self.ctx.mouse_mut().x = x;
         self.ctx.mouse_mut().y = y;
+        self.ctx.mouse_mut().inside_text_area = true;
 
-        // Everything below is about the row as if it was not indented.
-        let x = self.ctx.row_offsets().unshift(&size_info, x as f32, y as f32) as usize;
-        let inside_text_area = size_info.contains_point(x, y);
-        let cell_side = self.cell_side(x);
+        let inside_text_area =
+            self.ctx.mouse().inside_text_area(&size_info, self.ctx.row_offsets());
+        let cell_side = self.ctx.mouse_side();
 
-        let point = self.ctx.mouse().point(&size_info, self.ctx.row_offsets(), display_offset);
+        let point = self.ctx.mouse_point();
         let cell_changed = old_point != point;
 
         // If the mouse hasn't changed cells, do nothing.
-        if !cell_changed
-            && self.ctx.mouse().cell_side == cell_side
-            && self.ctx.mouse().inside_text_area == inside_text_area
-        {
+        if !cell_changed && old_side == cell_side && was_inside == inside_text_area {
             return;
         }
-
-        self.ctx.mouse_mut().inside_text_area = inside_text_area;
-        self.ctx.mouse_mut().cell_side = cell_side;
 
         // Update mouse state and check for URL change.
         let mouse_state = self.cursor_state();
@@ -551,31 +555,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         }
     }
 
-    /// Check which side of a cell an X coordinate lies on, in a row that is not indented.
-    fn cell_side(&self, x: usize) -> Side {
-        let size_info = self.ctx.size_info();
-
-        let cell_x =
-            x.saturating_sub(size_info.padding_x() as usize) % size_info.cell_width() as usize;
-        let half_cell_width = (size_info.cell_width() / 2.0) as usize;
-
-        let grid_width = size_info.columns() as f32 * size_info.cell_width();
-        let end_of_grid = size_info.padding_x() + grid_width;
-
-        if cell_x > half_cell_width
-            // Edge case when mouse leaves the window.
-            || x as f32 >= end_of_grid
-        {
-            Side::Right
-        } else {
-            Side::Left
-        }
-    }
-
     fn mouse_report(&mut self, button: u8, state: ElementState) {
-        let display_offset = self.ctx.terminal().grid().display_offset();
-        let point =
-            self.ctx.mouse().point(&self.ctx.size_info(), self.ctx.row_offsets(), display_offset);
+        let point = self.ctx.mouse_point();
 
         // Assure the mouse point is not in the scrollback.
         if point.line < 0 {
@@ -682,12 +663,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             };
 
             // Load mouse point, treating message bar and padding as the closest cell.
-            let display_offset = self.ctx.terminal().grid().display_offset();
-            let point = self.ctx.mouse().point(
-                &self.ctx.size_info(),
-                self.ctx.row_offsets(),
-                display_offset,
-            );
+            let point = self.ctx.mouse_point();
 
             if let MouseButton::Left = button {
                 self.on_left_click(point)
@@ -697,7 +673,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
     /// Handle left click selection and vi mode cursor movement.
     fn on_left_click(&mut self, point: Point) {
-        let side = self.ctx.mouse().cell_side;
+        let side = self.ctx.mouse_side();
         let control = self.ctx.modifiers().state().control_key();
 
         match self.ctx.mouse().click_state {
@@ -1118,8 +1094,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
         let mouse = self.ctx.mouse();
         let display_offset = self.ctx.terminal().grid().display_offset();
-        let point =
-            self.ctx.mouse().point(&self.ctx.size_info(), self.ctx.row_offsets(), display_offset);
+        // The bar is below the grid, where nothing is indented.
+        let point = mouse.point(&size, &RowOffsets::NONE, display_offset);
 
         if self.ctx.message().is_none() || (mouse.y <= terminal_end) {
             None
@@ -1135,8 +1111,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     /// Icon state of the cursor.
     fn cursor_state(&mut self) -> CursorIcon {
         let display_offset = self.ctx.terminal().grid().display_offset();
-        let point =
-            self.ctx.mouse().point(&self.ctx.size_info(), self.ctx.row_offsets(), display_offset);
+        let point = self.ctx.mouse_point();
         let hyperlink = self.ctx.terminal().grid()[point].hyperlink();
 
         // Function to check if mouse is on top of a hint.
@@ -1205,9 +1180,10 @@ mod tests {
     use winit::window::WindowId;
 
     use alacritty_terminal::event::Event as TerminalEvent;
+    use alacritty_terminal::index::Line;
 
     use crate::config::Binding;
-    use crate::message_bar::MessageBuffer;
+    use crate::message_bar::{MessageBuffer, MessageType};
 
     const KEY: Key<&'static str> = Key::Character("0");
 
@@ -1217,6 +1193,7 @@ mod tests {
     struct ActionContext<'a, T> {
         pub terminal: &'a mut Term<T>,
         pub size_info: &'a SizeInfo,
+        pub row_offsets: RowOffsets,
         pub mouse: &'a mut Mouse,
         pub clipboard: &'a mut Clipboard,
         pub message_buffer: &'a mut MessageBuffer,
@@ -1260,7 +1237,7 @@ mod tests {
         }
 
         fn row_offsets(&self) -> &RowOffsets {
-            const { &RowOffsets::NONE }
+            &self.row_offsets
         }
 
         fn selection_is_empty(&self) -> bool {
@@ -1371,6 +1348,7 @@ mod tests {
                     terminal: &mut terminal,
                     mouse: &mut mouse,
                     size_info: &size,
+                    row_offsets: RowOffsets::NONE,
                     clipboard: &mut clipboard,
                     modifiers: Default::default(),
                     message_buffer: &mut message_buffer,
@@ -1396,6 +1374,50 @@ mod tests {
                 assert_eq!(processor.ctx.mouse.click_state, $end_state);
             }
         }
+    }
+
+    #[test]
+    fn message_bar_is_not_indented() {
+        // Five rows of ten columns and three to spare, with the message below.
+        let config = UiConfig::default();
+        let mut size = SizeInfo::new(130., 120., 10., 20., 0., 0., false);
+        size.reserve_columns(3);
+        size.reserve_lines(1);
+        assert_eq!((size.screen_lines(), size.columns()), (5, 10));
+
+        let mut message_buffer = MessageBuffer::default();
+        message_buffer.push(Message::new("error".into(), MessageType::Error));
+        let mut mouse = Mouse::default();
+        let context = ActionContext {
+            terminal: &mut Term::new(config.term_options(), &size, MockEventProxy),
+            mouse: &mut mouse,
+            size_info: &size,
+            row_offsets: RowOffsets::with_levels(vec![0, 30], &[0, 1, 1, 1, 1]),
+            clipboard: &mut Clipboard::new_nop(),
+            modifiers: Default::default(),
+            message_buffer: &mut message_buffer,
+            inline_search_state: &mut InlineSearchState::default(),
+            config: &config,
+        };
+        let processor = Processor::new(context);
+        let mut icon_at = |x, y| {
+            processor.ctx.mouse.x = x;
+            processor.ctx.mouse.y = y;
+            processor.message_bar_cursor_state()
+        };
+
+        // The button is where it is drawn, in the last three columns.
+        assert_eq!(icon_at(69, 110), Some(CursorIcon::Default));
+        for x in [70, 85, 99] {
+            assert_eq!(icon_at(x, 110), Some(CursorIcon::Pointer), "{x}");
+        }
+        assert_eq!(icon_at(85, 90), None);
+
+        // Selections that end down there are about the last row.
+        processor.ctx.mouse.x = 70;
+        processor.ctx.mouse.y = 110;
+        let point = super::ActionContext::mouse_point(&processor.ctx);
+        assert_eq!(point, Point::new(Line(4), Column(4)));
     }
 
     macro_rules! test_process_binding {

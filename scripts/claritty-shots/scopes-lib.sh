@@ -119,3 +119,28 @@ scopes_reload_scenario() {
     shot "indent-$indent"                # 15 to 17
   done
 }
+
+# Below the grid nothing is indented: the button that closes a message is where it looks to be, even
+# if the last row is as far to the right as rows get. Opens two more shells.
+scopes_message_scenario() {
+  local columns lines
+  run "$1"
+  run "$1"
+  run 'stty size > "$HOME/size"'
+  read -r lines columns < "$HOME_DIR/size"
+  [ "$lines" = "$GRID_LINES" ] || fail "$lines lines without a message, not $GRID_LINES"
+  run "'$bin' msg config 'scopes.indent=\"abc\"'"
+  sleep_ms 500
+  run 'stty size > "$HOME/size"'
+  read -r lines columns < "$HOME_DIR/size"
+  [ "$lines" -lt "$GRID_LINES" ] || fail 'there is no message'
+  wait_for_input
+  shot message                           # 18
+  click_cell $((columns - 2)) "$lines"
+  sleep_ms 500
+  run 'stty size > "$HOME/size"'
+  read -r lines columns < "$HOME_DIR/size"
+  [ "$lines" = "$GRID_LINES" ] || fail 'the message is still there after a click on its button'
+  wait_for_input
+  shot message-closed                    # 19
+}

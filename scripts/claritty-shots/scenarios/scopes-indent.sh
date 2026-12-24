@@ -7,3 +7,4 @@
 scopes_indent_scenario bash
 scopes_mouse_scenario bash
 scopes_reload_scenario
+scopes_message_scenario bash

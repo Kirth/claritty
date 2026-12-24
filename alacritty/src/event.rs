@@ -753,6 +753,8 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
 
         let old_vi_cursor = self.terminal.vi_mode_cursor;
         self.terminal.scroll_display(scroll);
+        let size_info = self.size_info();
+        self.display.row_offsets.update(self.terminal, &size_info, &self.config.scopes);
 
         let lines_changed = old_offset - self.terminal.grid().display_offset() as i32;
 
@@ -769,11 +771,7 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
         } else if self.mouse.left_button_state == ElementState::Pressed
             || self.mouse.right_button_state == ElementState::Pressed
         {
-            let display_offset = self.terminal.grid().display_offset();
-            let size_info = self.size_info();
-            self.display.row_offsets.update(self.terminal, &size_info, &self.config.scopes);
-            let point = self.mouse.point(&size_info, &self.display.row_offsets, display_offset);
-            self.update_selection(point, self.mouse.cell_side);
+            self.update_selection(self.mouse_point(), self.mouse_side());
         }
 
         // Scrolling inside Vi mode moves the cursor, so start typing.
@@ -1333,10 +1331,9 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
         };
 
         // Load mouse point, treating message bar and padding as the closest cell.
-        let display_offset = self.terminal().grid().display_offset();
-        let point = self.mouse().point(&self.size_info(), self.row_offsets(), display_offset);
+        let point = self.mouse_point();
 
-        let cell_side = self.mouse().cell_side;
+        let cell_side = self.mouse_side();
 
         let selection = match &mut self.terminal_mut().selection {
             Some(selection) => selection,
@@ -1819,9 +1816,11 @@ pub struct Mouse {
     pub last_click_button: MouseButton,
     pub click_state: ClickState,
     pub accumulated_scroll: AccumulatedScroll,
-    pub cell_side: Side,
     pub block_hint_launcher: bool,
     pub hint_highlight_dirty: bool,
+    /// Whether the pointer is on the terminal, and not outside of the window or on the overlay.
+    ///
+    /// See [`Mouse::inside_text_area`] for whether it is on the grid.
     pub inside_text_area: bool,
     pub x: usize,
     pub y: usize,
@@ -1836,7 +1835,6 @@ impl Default for Mouse {
             middle_button_state: ElementState::Released,
             right_button_state: ElementState::Released,
             click_state: ClickState::None,
-            cell_side: Side::Left,
             hint_highlight_dirty: Default::default(),
             block_hint_launcher: Default::default(),
             inside_text_area: Default::default(),
@@ -1862,6 +1860,31 @@ impl Mouse {
         let line = min(line, size.bottommost_line().0 as usize);
 
         term::viewport_to_point(display_offset, Point::new(line, col))
+    }
+
+    /// Check which side of a cell the mouse is on.
+    pub fn cell_side(&self, size: &SizeInfo, offsets: &RowOffsets) -> Side {
+        let x = offsets.unshift(size, self.x as f32, self.y as f32) as usize;
+
+        let cell_x = x.saturating_sub(size.padding_x() as usize) % size.cell_width() as usize;
+        let half_cell_width = (size.cell_width() / 2.0) as usize;
+
+        let end_of_grid = size.padding_x() + size.columns() as f32 * size.cell_width();
+
+        if cell_x > half_cell_width
+            // Edge case when mouse leaves the window.
+            || x as f32 >= end_of_grid
+        {
+            Side::Right
+        } else {
+            Side::Left
+        }
+    }
+
+    /// Check if the mouse is on the grid, and not left or right of its row.
+    pub fn inside_text_area(&self, size: &SizeInfo, offsets: &RowOffsets) -> bool {
+        let x = offsets.unshift(size, self.x as f32, self.y as f32) as usize;
+        self.inside_text_area && size.contains_point(x, self.y)
     }
 }
 

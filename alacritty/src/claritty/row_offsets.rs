@@ -180,7 +180,7 @@ mod tests {
 
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::grid::Scroll;
-    use alacritty_terminal::index::{Column, Point};
+    use alacritty_terminal::index::{Column, Point, Side};
     use alacritty_terminal::term::Config;
     use alacritty_terminal::vte::ansi::Processor;
 
@@ -353,6 +353,40 @@ mod tests {
         assert_eq!(point(20., 211.), Point::new(Line(9), Column(1)));
         assert_eq!(offsets.unshift(&size, 20., 0.), 20.);
         assert_eq!(offsets.unshift(&size, 20., 50.), 5.);
+    }
+
+    #[test]
+    fn rows_move_under_the_mouse() {
+        let size = size();
+        let levels = || vec![0, 8, 15];
+        let outer = RowOffsets::with_levels(levels(), &[0; 10]);
+        let inner = RowOffsets::with_levels(levels(), &[1; 10]);
+        let mut mouse = Mouse { x: 23, y: 50, inside_text_area: true, ..Default::default() };
+
+        // In the left half of the second cell, or in the right half of the first.
+        assert_eq!(mouse.point(&size, &outer, 0).column, 1);
+        assert_eq!(mouse.cell_side(&size, &outer), Side::Left);
+        assert_eq!(mouse.point(&size, &inner, 0).column, 0);
+        assert_eq!(mouse.cell_side(&size, &inner), Side::Right);
+
+        // Below the grid, like on the last row.
+        mouse.y = 211;
+        assert_eq!(mouse.cell_side(&size, &inner), Side::Right);
+        mouse.y = 50;
+
+        // In the strip left of the row, and in the room right of it.
+        let cases = [(14, true, false), (412, false, true), (430, false, false)];
+        for (x, is_outer, is_inner) in cases {
+            mouse.x = x;
+            assert_eq!(mouse.inside_text_area(&size, &outer), is_outer, "{x}");
+            assert_eq!(mouse.inside_text_area(&size, &inner), is_inner, "{x}");
+        }
+
+        // Outside of the window, or on the overlay.
+        mouse.x = 25;
+        assert!(mouse.inside_text_area(&size, &inner));
+        mouse.inside_text_area = false;
+        assert!(!mouse.inside_text_area(&size, &inner));
     }
 
     #[test]
