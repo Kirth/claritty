@@ -1,8 +1,9 @@
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use claritty_core::BlockId;
+use claritty_core::{BlockId, ScopeKind, ScopeLevel};
 
 use crate::pattern::Pattern;
 
@@ -135,6 +136,15 @@ pub struct Query {
     pub branch: Values<BranchFilter>,
     pub exit: Values<ExitFilter>,
 
+    /// Kinds of scopes around the command.
+    pub scope: Values<ScopeKind>,
+
+    /// Hosts on the way to the one the command ran on.
+    pub via: Values<Pattern>,
+
+    /// User of the innermost scope.
+    pub user: Values<Pattern>,
+
     /// Commands that started at or after a time.
     pub since: Values<SystemTime>,
 
@@ -193,6 +203,9 @@ impl Query {
                 format!("{} {status}", comparison.operator())
             },
         });
+        values(&mut lines, "scope is", &self.scope, |kind| kind.name().into());
+        values(&mut lines, "connected through host", &self.via, |name| format!("matching {name}"));
+        values(&mut lines, "user of the scope matches", &self.user, Pattern::to_string);
         values(&mut lines, "started at or after", &self.since, |time| format_time(*time));
         values(&mut lines, "started before", &self.before, |time| format_time(*time));
         values(&mut lines, "duration", &self.took, |filter| {
@@ -274,6 +287,9 @@ pub struct CommandSummary {
 
     /// Lines the command printed.
     pub total_lines: u64,
+
+    /// The scopes the command ran in, the outermost one first. Empty for the first shell.
+    pub scopes: Arc<[ScopeLevel]>,
 }
 
 impl CommandSummary {

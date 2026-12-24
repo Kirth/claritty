@@ -1,5 +1,7 @@
 //! Searches on commands with known answers, for everything in the search language.
 
+use claritty_core::{ScopeKind, ScopeLevel, ScopeTarget};
+
 use super::*;
 
 /// Newest last: command, directory, exit status, host, branch, seconds it ran, output.
@@ -349,4 +351,150 @@ fn many_different_directories() {
     store.insert_batch(&batch).unwrap();
     assert_eq!(store.count_matching(&typed("dir:d*/x")).unwrap(), 4500);
     assert_eq!(store.count_matching(&typed("dir:d44*/")).unwrap(), 100);
+}
+
+/// Commands with the scopes they ran in.
+fn scoped_store(dir: &Path) -> Store {
+    let level = |kind, user: &str, host: &str, address: &str, via: &[&str]| {
+        let some = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
+        let target = ScopeTarget {
+            user: some(user),
+            host: some(host),
+            address: some(address),
+            via: via.iter().map(|host| host.to_string()).collect(),
+            context: some("prod").filter(|_| kind == ScopeKind::Kube),
+            ..Default::default()
+        };
+        ScopeLevel::new(kind, &target)
+    };
+    let nix = || level(ScopeKind::Nix, "", "", "", &[]);
+    let jump = || level(ScopeKind::Ssh, "deploy", "jump-1", "10.0.0.1", &["me@Bastion.lan:22"]);
+    let worker = || level(ScopeKind::Ssh, "", "worker-1.lan", "", &[]);
+    let sudo = |user| level(ScopeKind::Sudo, user, "", "", &[]);
+    let kube = || level(ScopeKind::Kube, "", "", "", &[]);
+    let chains = [
+        vec![],
+        vec![nix()],
+        vec![nix(), jump()],
+        vec![nix(), jump(), worker()],
+        vec![jump(), sudo("root"), nix()],
+        vec![worker(), kube()],
+        vec![sudo("postgres")],
+    ];
+    let mut store = Store::open(&dir.join("h.db")).unwrap();
+    for (n, chain) in chains.into_iter().enumerate() {
+        let mut record = record("id", "/", Some(0), n as u64 + 1);
+        record.scopes = chain.into();
+        store.insert(&new(record.clone())).unwrap();
+        let id = store.conn.last_insert_rowid();
+        assert_eq!(store.summary(id).unwrap().unwrap().scopes, record.scopes);
+    }
+    store
+}
+
+#[test]
+fn scopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = scoped_store(dir.path());
+    let find = |text| find(&store, text);
+    assert_eq!(find("in:ssh"), [3, 4, 5, 6]);
+    assert_eq!(find("in:NIX"), [2, 3, 4, 5]);
+    assert_eq!(find("in:nix in:kube"), [2, 3, 4, 5, 6]);
+    assert_eq!(find("in:sudo,kube"), [5, 6, 7]);
+    assert_eq!(find("-in:nix"), [1, 6, 7]);
+    assert_eq!(find("in:ssh -in:nix,kube"), [] as [i64; 0]);
+    assert_eq!(find("in:docker"), [] as [i64; 0]);
+    assert_eq!(find("in:*"), [1, 2, 3, 4, 5, 6, 7]);
+
+    // Hosts on the way, but not the one at the end of it.
+    assert_eq!(find("via:jump-1"), [4]);
+    assert_eq!(find("via:10.0.0.*"), [4]);
+    assert_eq!(find("via:bastion"), [3, 4, 5]);
+    assert_eq!(find("via:bastion.lan"), [3, 4, 5]);
+    assert_eq!(find("via:worker-1"), [6]);
+    assert_eq!(find("via:jump-?,worker-*"), [4, 6]);
+    assert_eq!(find("-via:jump-*"), [1, 2, 3, 5, 6, 7]);
+
+    // The innermost user, if that is known.
+    assert_eq!(find("as:root"), [5]);
+    assert_eq!(find("as:deploy"), [3]);
+    assert_eq!(find("as:root,post*"), [5, 7]);
+    assert_eq!(find("-as:root in:ssh"), [3, 4, 6]);
+    assert_eq!(find("in:nix via:jump-1 -as:root"), [4]);
+}
+
+#[test]
+fn unknown_scopes_are_explained() {
+    let parsed = parse("in:mars,ssh", &context());
+    assert_eq!(parsed.query.scope.include, [ScopeKind::Ssh]);
+    assert!(parsed.diagnostics[0].message.contains("nix, kube"), "{:?}", parsed.diagnostics);
+    assert_eq!(parse("-in:*", &context()).diagnostics.len(), 1);
+    let query = parse("in:ssh via:a* -as:root", &context()).query;
+    let words = query.describe(|_| String::new());
+    assert_eq!(
+        words,
+        [
+            "scope is ssh",
+            "connected through host matching a*",
+            "not: user of the scope matches root"
+        ]
+    );
+}
+
+/// The second version of the schema had no scopes.
+#[test]
+fn scopes_are_added_to_old_databases() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = scoped_store(dir.path());
+    let path = store.path().to_owned();
+    store
+        .conn
+        .execute_batch(
+            "DROP INDEX commands_scopes; ALTER TABLE commands DROP COLUMN scopes; PRAGMA \
+             user_version = 2;",
+        )
+        .unwrap();
+    drop(store);
+
+    // Reading works before anybody migrated it, and goes on after that.
+    let reader = Store::open_read_only(&path).unwrap();
+    let check = |store: &Store| {
+        assert_eq!(find(store, "id"), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(find(store, "in:ssh"), [] as [i64; 0]);
+        assert_eq!(find(store, "-in:ssh -via:x -as:y"), [1, 2, 3, 4, 5, 6, 7]);
+        assert!(store.get(3).unwrap().unwrap().summary.scopes.is_empty());
+        assert_eq!(store.get(3).unwrap().unwrap().output, "out of id\n");
+        assert_eq!(store.previous_run(3).unwrap().unwrap().id, 2);
+    };
+    check(&reader);
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.conn_user_version(), 3);
+    check(&store);
+    check(&reader);
+
+    let mut record = record("id", "/", Some(0), 100);
+    record.scopes = [ScopeLevel::new(ScopeKind::Ssh, &ScopeTarget::default())].into();
+    let id = store.insert(&new(record)).unwrap();
+    assert_eq!(find(&store, "in:ssh"), [id]);
+    assert_eq!(find(&reader, "in:ssh"), [id]);
+}
+
+/// Without reading all commands.
+#[test]
+fn scopes_use_an_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = scoped_store(dir.path());
+    for sql in [
+        "SELECT MIN(scopes) FROM commands WHERE scopes IS NOT NULL",
+        "SELECT MIN(scopes) FROM commands WHERE scopes > 'x'",
+        "SELECT id FROM commands WHERE scopes = 'x' ORDER BY started_at DESC, id DESC",
+    ] {
+        let mut plan = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = plan
+            .query_map([], |row| row.get("detail"))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert!(plan.iter().any(|step| step.contains("commands_scopes")), "{sql}: {plan:?}");
+    }
 }

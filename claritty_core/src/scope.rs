@@ -197,6 +197,8 @@ pub struct ScopeLevel {
     pub host: Option<String>,
     pub address: Option<String>,
     pub via: Vec<String>,
+    pub context: Option<String>,
+    pub namespace: Option<String>,
 }
 
 impl ScopeLevel {
@@ -208,6 +210,8 @@ impl ScopeLevel {
             host: target.host.clone(),
             address: target.address.clone(),
             via: target.via.clone(),
+            context: target.context.clone(),
+            namespace: target.namespace.clone(),
         }
     }
 }

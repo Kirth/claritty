@@ -11,6 +11,7 @@ claritty_core = { path = "../claritty_core" }
 log = "0.4"
 regex = "1"
 rusqlite = { version = "0.37", features = ["array", "bundled", "functions"] }
+serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

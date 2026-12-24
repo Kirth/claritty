@@ -744,6 +744,7 @@ mod tests {
             duration: Duration::ZERO,
             output_truncated_bytes: 0,
             total_lines: 0,
+            scopes: Default::default(),
         }
     }
 

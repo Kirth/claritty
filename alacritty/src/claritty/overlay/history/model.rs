@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use unicode_width::UnicodeWidthChar;
 
+use claritty_core::ScopeLevel;
 use claritty_store::{
     CwdFilter, Highlighter, Key, Parsed, Query, Token, TokenKind, parse, set_filter,
 };
@@ -254,6 +255,24 @@ pub fn elide_start(text: &str, max: usize) -> String {
     ['…'].into_iter().chain(text.chars().skip(length - kept)).collect()
 }
 
+/// The scopes a command ran in, the outermost one first.
+pub fn scopes_text(scopes: &[ScopeLevel]) -> String {
+    let levels: Vec<_> = scopes.iter().map(|level| single_line(&level.to_string())).collect();
+    levels.join(" › ")
+}
+
+/// The same in no more than `max` characters. The innermost scopes matter most.
+pub fn short_scopes(scopes: &[ScopeLevel], max: usize) -> String {
+    let mut text = scopes_text(scopes);
+    for start in 1..scopes.len() {
+        if text.chars().count() <= max {
+            break;
+        }
+        text = format!("… › {}", scopes_text(&scopes[start..]));
+    }
+    elide_end(&text, max)
+}
+
 /// A command line on a single line.
 pub fn single_line(command: &str) -> String {
     let line: String = command
@@ -392,6 +411,7 @@ pub fn wrap_rows(text: &str, columns: usize) -> Vec<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
+    use claritty_core::{ScopeKind, ScopeTarget};
     use claritty_store::Values;
 
     use super::*;
@@ -579,5 +599,24 @@ mod tests {
         assert_eq!(rows("abcd", 4), ["abcd"]);
         assert_eq!(rows("日本語", 5), ["日本", "語"]);
         assert_eq!(rows("", 4), [""]);
+    }
+
+    #[test]
+    fn scopes_in_little_space() {
+        let level = |kind, name: &str| {
+            let name = Some(name.to_owned());
+            let target = ScopeTarget { host: name.clone(), name, ..Default::default() };
+            ScopeLevel::new(kind, &target)
+        };
+        let scopes = [
+            level(ScopeKind::Nix, "ops"),
+            level(ScopeKind::Ssh, "jump-1"),
+            level(ScopeKind::Ssh, "worker-1"),
+        ];
+        assert_eq!(short_scopes(&[], 10), "");
+        assert_eq!(short_scopes(&scopes, 40), "nix: ops › jump-1 › worker-1");
+        assert_eq!(short_scopes(&scopes, 24), "… › jump-1 › worker-1");
+        assert_eq!(short_scopes(&scopes, 14), "… › worker-1");
+        assert_eq!(short_scopes(&scopes, 8), "… › wor…");
     }
 }

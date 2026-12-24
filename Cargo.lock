@@ -445,6 +445,7 @@ dependencies = [
  "log",
  "regex",
  "rusqlite",
+ "serde_json",
  "tempfile",
 ]
 

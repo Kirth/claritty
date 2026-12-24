@@ -1,7 +1,7 @@
 //! Runs a [`Query`].
 //!
 //! Everything about the text of commands is looked up in the full text index first, which gives a
-//! list of ids. Directories, hosts and branches are matched against the few different ones there
+//! list of ids. Directories, hosts, branches and scopes are matched against the few different ones there
 //! are, which gives a list of values. The rest is one SQL statement over the indexes of the table,
 //! with functions for what neither SQL nor an index can tell.
 //!
@@ -13,6 +13,7 @@
 
 use std::rc::Rc;
 
+use claritty_core::ScopeKind;
 use regex::Regex;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::{Value, ValueRef};
@@ -26,7 +27,8 @@ use crate::query::{
     Values, to_millis,
 };
 use crate::recorder::same_host;
-use crate::store::{SUMMARY_COLUMNS, Store, summary_from_row};
+use crate::scopes;
+use crate::store::{Store, summary_from_row};
 
 /// Commands whose output is searched without an index.
 const SCAN_LIMIT: usize = 2000;
@@ -120,8 +122,8 @@ impl Store {
             return Ok(Found { rows: Vec::new(), note });
         }
         let mut statement = self.conn.prepare_cached(&format!(
-            "SELECT {SUMMARY_COLUMNS} FROM commands WHERE id IN rarray(?1) ORDER BY started_at \
-             DESC, id DESC"
+            "SELECT {} FROM commands WHERE id IN rarray(?1) ORDER BY started_at DESC, id DESC",
+            self.summary_columns("commands")
         ))?;
         let ids = Rc::new(ids.into_iter().map(Value::from).collect::<Vec<_>>());
         let rows = statement.query_map([ids], summary_from_row)?;
@@ -316,7 +318,7 @@ impl Store {
         })
     }
 
-    /// Conditions on directory, host and branch. Returns `false` if nothing can match.
+    /// Conditions on directory, host, branch and scopes. Returns `false` if nothing can match.
     fn name_conditions(&self, query: &Query, statement: &mut Statement) -> Result<bool> {
         // The common directory filters are ranges of the index.
         let is_glob = |filter: &CwdFilter| matches!(filter, CwdFilter::Glob(_));
@@ -379,7 +381,39 @@ impl Store {
             },
             BranchFilter::Like(pattern) => regex(pattern, Scope::Name),
         })?;
-        self.names("git_branch", &branches, |regex, branch| regex.is_match(branch), statement)
+        if !self.names("git_branch", &branches, |regex, name| regex.is_match(name), statement)? {
+            return Ok(false);
+        }
+        self.scope_conditions(query, statement)
+    }
+
+    /// Conditions on the scopes. Returns `false` if nothing can match.
+    fn scope_conditions(&self, query: &Query, statement: &mut Statement) -> Result<bool> {
+        if !self.has_scopes() {
+            // They were not recorded, which is as good as not known.
+            return Ok(query.scope.include.is_empty()
+                && query.via.include.is_empty()
+                && query.user.include.is_empty());
+        }
+
+        let is_in = |kind: &ScopeKind, stored: &str| {
+            scopes::decode(stored).iter().any(|level| level.kind == *kind)
+        };
+        if !self.names("scopes", &query.scope, is_in, statement)? {
+            return Ok(false);
+        }
+        let via = query.via.try_map(|pattern| regex(pattern, Scope::Name))?;
+        let is_via = |regex: &Regex, stored: &str| {
+            scopes::goes_via(&scopes::decode(stored), |host| regex.is_match(host))
+        };
+        if !self.names("scopes", &via, is_via, statement)? {
+            return Ok(false);
+        }
+        let users = query.user.try_map(|pattern| regex(pattern, Scope::Name))?;
+        let is_user = |regex: &Regex, stored: &str| {
+            scopes::user(&scopes::decode(stored)).is_some_and(|user| regex.is_match(user))
+        };
+        self.names("scopes", &users, is_user, statement)
     }
 
     /// Conditions on a column with few different values. Returns `false` if nothing can match.
@@ -427,8 +461,8 @@ impl Store {
     ) -> Result<Vec<Value>> {
         // One look into the index per value, instead of reading all of it.
         let lookups = format!(
-            "WITH RECURSIVE names (name) AS (SELECT MIN({column}) FROM commands UNION ALL SELECT \
-             (SELECT MIN({column}) FROM commands WHERE {column} > name) FROM names WHERE name IS \
+            "WITH RECURSIVE names (name) AS (SELECT MIN({column}) FROM commands WHERE \
+             {column} IS NOT NULL UNION ALL SELECT (SELECT MIN({column}) FROM commands WHERE {column} > name) FROM names WHERE name IS \
              NOT NULL) SELECT name FROM names WHERE name IS NOT NULL LIMIT {DISTINCT_LOOKUPS}"
         );
         let all = format!("SELECT DISTINCT {column} FROM commands WHERE {column} IS NOT NULL");

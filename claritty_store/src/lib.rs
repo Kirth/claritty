@@ -15,6 +15,7 @@ mod pattern;
 mod query;
 mod recorder;
 mod redact;
+mod scopes;
 mod search;
 mod select;
 mod store;
@@ -30,6 +31,7 @@ pub use query::{
 };
 pub use recorder::{Recorder, RecorderHandle, local_hostname, new_session_id, same_host};
 pub use redact::{REDACTED, Redactor};
+pub use scopes::scope_to_json;
 pub use search::{
     Context, Diagnostic, Key, Parsed, Token, TokenKind, TokenState, parse, set_filter,
 };

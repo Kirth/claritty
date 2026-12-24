@@ -192,13 +192,13 @@ fn fill(path: &Path, rows: u64, dir: &Path) -> Result<()> {
     }
 }
 
-/// Undo the second version of the schema, before anything uses it.
+/// Undo all but the first version of the schema, before anything uses it.
 fn fill_old(path: &Path, rows: u64, dir: &Path) -> Result<()> {
     drop(Store::open(path)?);
     let conn = rusqlite::Connection::open(path)?;
     conn.execute_batch(
         "DROP TRIGGER output_fts_insert; DROP TRIGGER output_fts_delete; DROP TABLE output_fts; \
-         DROP TABLE output_index;",
+         DROP TABLE output_index; DROP INDEX commands_scopes; ALTER TABLE commands DROP COLUMN scopes;",
     )?;
     let mut insert = conn.prepare(
         "INSERT INTO commands (session_id, block_id, command, cwd, host, git_branch, git_commit, \

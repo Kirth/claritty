@@ -61,6 +61,8 @@ const HELP: &[(&str, &str)] = &[
     ("dir:foo*", "just the directory called foo…"),
     ("host:web-*  host:.", "on these hosts, on this one"),
     ("branch:feat/*", "on these branches; branch:. is the current one"),
+    ("in:ssh  in:nix,kube", "in shells of this kind, also docker sudo su shell"),
+    ("via:jump-*  as:root", "through this host, as this user"),
     ("since:2d  before:1h", "also yesterday, 2026-12-01, 2026-12-01T09:30"),
     ("took:>30s  took:<1s", "how long it ran, in ms s m h"),
     ("out:panicked", "in the output, also out:\"no such file\" out:err*42"),
@@ -812,6 +814,9 @@ impl Palette {
             let kilobytes = row.output_truncated_bytes.div_ceil(1024);
             header.push(format!("{} KB left out", model::group_digits(kilobytes)));
         }
+        if !row.scopes.is_empty() {
+            header.push(model::scopes_text(&row.scopes));
+        }
         let filtered = self.search.setting(Filter::Directory) == Setting::Step(0);
         if let Some(cwd) = &row.cwd
             && !(filtered && self.search.context.directory.as_ref() == Some(cwd))
@@ -1001,7 +1006,12 @@ fn row_ui(
         (Some(branch), None) => branch.clone(),
         (None, commit) => commit.unwrap_or_default(),
     };
-    column(git, 24., false);
+    let place = match (model::short_scopes(&row.scopes, 24), git) {
+        (scopes, git) if git.is_empty() => scopes,
+        (scopes, git) if scopes.is_empty() => git,
+        (_, git) => format!("{} · {git}", model::short_scopes(&row.scopes, 14)),
+    };
+    column(place, 24., false);
 
     let galley = command_galley(ui, metrics, theme, row, search, right - command_left);
     let pos = pos2(command_left, center - galley.size().y / 2.);
@@ -1246,6 +1256,7 @@ mod tests {
             duration: Duration::ZERO,
             output_truncated_bytes: 0,
             total_lines: 0,
+            scopes: Default::default(),
         };
         palette.receive(Response::Rows {
             generation,

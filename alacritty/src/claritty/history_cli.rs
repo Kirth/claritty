@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use clap::{Args, Subcommand, ValueHint};
 use claritty_store::{
     BranchFilter, CommandSummary, Context, CwdFilter, ExitFilter, HostFilter, Key, Parsed, Pattern,
-    Store, StoredCommand, git_context, local_hostname, parse,
+    Store, StoredCommand, git_context, local_hostname, parse, scope_to_json,
 };
 use serde_json::{Map, Value, json};
 
@@ -25,7 +25,7 @@ pub struct HistoryOptions {
     ///
     /// Words must all occur in the command line. Quote phrases for the shell as well: '"cargo
     /// test"'. Exclude words with '!word', or with -word behind `--`. Filters are exit:, dir:,
-    /// host:, branch:, since:, before:, took: and out:, see SEARCH SYNTAX in alacritty(5).
+    /// host:, branch:, in:, via:, as:, since:, before:, took: and out:, see SEARCH SYNTAX in alacritty(5).
     pub text: Vec<String>,
 
     /// Only commands that failed (non-zero exit status).
@@ -387,6 +387,7 @@ fn summary_to_json(row: &CommandSummary) -> Map<String, Value> {
         "duration_ms": u64::try_from(row.duration.as_millis()).unwrap_or(u64::MAX),
         "output_truncated_bytes": row.output_truncated_bytes,
         "total_lines": row.total_lines,
+        "scopes": row.scopes.iter().map(scope_to_json).collect::<Vec<_>>(),
     }) else {
         unreachable!("json! of an object literal is an object")
     };
@@ -555,8 +556,12 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use clap::{Parser, Subcommand};
-    use claritty_core::{BlockId, CapturedOutput, CommandRecord};
+    use claritty_core::{
+        BlockId, CapturedOutput, CommandRecord, ScopeKind, ScopeLevel, ScopeTarget,
+    };
     use claritty_store::{GitContext, NewCommand};
 
     use super::*;
@@ -685,6 +690,8 @@ mod tests {
     fn fixture(dir: &Path) -> PathBuf {
         let path = dir.join("history.db");
         let mut store = Store::open(&path).unwrap();
+        let me = ScopeTarget { user: Some("me".into()), ..Default::default() };
+        let sudo: Arc<[_]> = Arc::new([ScopeLevel::new(ScopeKind::Sudo, &me)]);
         let rows = [
             ("cargo build", "/home/u/proj", Some(0), 1000, "laptop", Some("main"), "Compiling\n"),
             ("cargo test", "/home/u/proj", Some(101), 2000, "laptop", Some("main"), "FAILED\n"),
@@ -696,7 +703,7 @@ mod tests {
                 command: command.into(),
                 cwd: Some(cwd.into()),
                 host: Some(host.into()),
-                scopes: Default::default(),
+                scopes: if host == "box" { sudo.clone() } else { Default::default() },
                 exit_code: exit,
                 started_at: at(started),
                 duration: Duration::from_millis(started * 2),
@@ -743,6 +750,7 @@ mod tests {
                 "duration_ms": 4000,
                 "output_truncated_bytes": 0,
                 "total_lines": 1,
+                "scopes": [],
             })
         );
         assert_eq!(lines[1]["command"], "cargo build");
@@ -755,6 +763,7 @@ mod tests {
         let value: Value = serde_json::from_str(out.trim_end()).unwrap();
         assert_eq!(value["command"], "echo \"quoted\"\nmore");
         assert_eq!(value["exit_code"], Value::Null);
+        assert_eq!(value["scopes"], json!([{ "kind": "sudo", "label": "me", "user": "me" }]));
 
         // `--output --json` adds the output.
         let mut options = parse(&["--json", "--output", "2"]).unwrap();

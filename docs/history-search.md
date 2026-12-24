@@ -19,6 +19,9 @@ and everything has to hold.
 | `dir:.`, `dir:~/Computer`, `dir:/srv`, `dir:foo*/`, `dir:*` | by directory, see below |
 | `host:angar`, `host:.`, `host:controller-*` | by host; `.` is this machine, and the domain may be left out |
 | `branch:main`, `branch:.`, `branch:feat/*` | by git branch; `.` is the current one |
+| `in:ssh`, `in:nix,kube`, `-in:sudo` | that ran in a shell of this kind, or in one within it: `ssh`, `nix`, `kube`, `docker`, `sudo`, `su` or `shell`, see [scopes](scopes.md) |
+| `via:jump-1`, `via:10.0.*` | on a host that was reached through this one |
+| `as:root`, `as:deploy,post*` | as this user |
 | `since:2d`, `since:yesterday`, `since:2026-12-01`, `before:2026-12-01T09:30` | by start time; units are `m h d w`, dates are local time |
 | `took:>30s`, `took:<1s`, `took:>=2m` | by duration; units are `ms s m h` |
 | `out:panicked`, `out:"no such file"`, `out:err*42` | by recorded output; wildcards stay within a line |
@@ -33,6 +36,22 @@ and everything has to hold.
   Text with a colon that is not a known key, like `http://localhost:8000`, is an ordinary word.
 - In a word, a quote is only special at its start, because commands are full of quotes. In the value
   of a filter it works anywhere. Within quotes, `\"` and `\\` are a quote and a backslash.
+
+### Scopes
+
+Commands know the [scopes](scopes.md) they ran in: the shells started from other shells, like
+`nix-shell`, `ssh` or `sudo -i`.
+
+- `in:` looks at all of them. After `nix-shell`, `ssh jump-1` and `ssh worker-1`, commands are found
+  with `in:nix` as well as with `in:ssh`.
+- `host:` is the host the command ran on, here `worker-1`. `via:` are the hosts in front of it: the
+  ones ssh was used on, here `jump-1`, and jump hosts from the configuration of ssh. Their address
+  works as well as their name, with or without the domain.
+- `as:` is the user of the innermost shell that has one of its own, as far as that is known. It is
+  not known for commands of the first shell, so nothing finds those.
+
+Commands recorded before there were scopes count as those of the first shell. The list shows the
+scopes next to the branch, and the preview shows all of them.
 
 ### Directories
 
@@ -77,7 +96,9 @@ preview starts at the first match.
 
 The query needs quotes for the shell, and `--` in front if it starts with `-`. Without a `dir:`
 filter or `--here` all directories are searched. Options are combined with the query; one about the
-same property as a filter in the query is ignored, with a note. `--explain` prints how the query is
+same property as a filter in the query is ignored, with a note. With `--json`, `scopes` is a list
+with the `kind` and `label` of every scope, and what is known of `user`, `host`, `address`, `via`,
+`context` and `namespace`. `--explain` prints how the query is
 understood. Problems and notes go to standard error.
 
 ## The index over the output
@@ -91,7 +112,8 @@ removed from it as well.
   small steps, newest commands first. That took 43 seconds for the history above. It continues where
   it stopped if the terminal is closed. Until it is done `out:` finds what is indexed so far, and the
   palette shows the progress.
-- **Older versions** of Claritty cannot open the database after the update.
+- **Older versions** of Claritty cannot open the database after the update. The same goes for the one
+  that added scopes, which takes no time.
 - **Short text.** The index needs three characters in a row that are not wildcards. Otherwise, as
   well as without the index, `out:` only searches the newest 2000 commands that match the rest of the
   query, and says so.

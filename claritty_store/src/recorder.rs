@@ -11,6 +11,7 @@ use crate::error::{Result, StoreError};
 use crate::git::git_context;
 use crate::output_index::OutputIndex;
 use crate::redact::Redactor;
+use crate::scopes;
 use crate::store::{NewCommand, Store};
 
 /// Commands waiting for the writer may use at most this much memory; beyond it new commands are
@@ -314,12 +315,8 @@ impl Worker {
 
         if new.git.is_none() {
             // Only a directory on this machine can be inspected.
-            let local = match (&record.host, &self.local_host) {
-                (None, _) => true,
-                (Some(host), Some(local)) => same_host(host, local),
-                (Some(_), None) => false,
-            };
-            if local {
+            let host = record.host.as_deref();
+            if scopes::is_local(&record.scopes, host, self.local_host.as_deref()) {
                 new.git = record.cwd.as_deref().and_then(git_context);
             }
         }

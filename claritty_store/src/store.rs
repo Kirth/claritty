@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -14,6 +15,7 @@ use crate::git::GitContext;
 use crate::output_index;
 use crate::query::{CommandSummary, StoredCommand, from_millis, to_millis};
 use crate::recorder::same_host;
+use crate::scopes;
 use claritty_core::CommandRecord;
 
 /// A command ready to be stored.
@@ -29,7 +31,7 @@ pub struct NewCommand {
 }
 
 /// Schema migrations. Entry `n` upgrades `user_version` from `n` to `n + 1`.
-const MIGRATIONS: &[&str] = &[COMMANDS, output_index::MIGRATION];
+const MIGRATIONS: &[&str] = &[COMMANDS, output_index::MIGRATION, scopes::MIGRATION];
 
 /// First version of the schema.
 pub(crate) const COMMANDS: &str = r#"
@@ -73,8 +75,8 @@ END;
 /// Schema version this build writes.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
-/// Oldest schema version that can be read without migrating it: only the index over the output is
-/// missing.
+/// Oldest schema version that can be read without migrating it: only the index over the output and
+/// the scopes are missing.
 const MIN_READABLE_VERSION: i64 = 1;
 
 /// Commands deleted in one transaction, so others do not wait for the database for long.
@@ -97,7 +99,7 @@ pub(crate) const RECENT_RUNS: &str = "SELECT exit_code, host, duration_ms FROM c
                                       command = ?1 AND cwd = ?2 ORDER BY started_at DESC, id DESC \
                                       LIMIT ?3";
 
-pub(crate) const SUMMARY_COLUMNS: &str = "id, session_id, block_id, command, cwd, host, git_branch, \
+const SUMMARY_COLUMNS: &str = "id, session_id, block_id, command, cwd, host, git_branch, \
                                git_commit, exit_code, started_at, duration_ms, \
                                output_truncated_bytes, total_lines";
 
@@ -110,6 +112,8 @@ pub struct Store {
     pub(crate) conn: Connection,
     path: PathBuf,
     read_only: bool,
+    /// The database is known to have scopes, see [`Self::has_scopes`].
+    has_scopes: Cell<bool>,
     /// Bytes of output to index in the next batch.
     pub(crate) index_bytes: usize,
 }
@@ -136,6 +140,7 @@ impl Store {
             conn,
             path: path.to_owned(),
             read_only: false,
+            has_scopes: Cell::new(true),
             index_bytes: output_index::FIRST_BATCH_BYTES,
         };
         store.migrate()?;
@@ -156,7 +161,13 @@ impl Store {
             return Err(StoreError::SchemaNotCurrent { found: version, expected: SCHEMA_VERSION });
         }
         array::load_module(&conn)?;
-        Ok(Self { conn, path: path.to_owned(), read_only: true, index_bytes: 0 })
+        Ok(Self {
+            conn,
+            path: path.to_owned(),
+            read_only: true,
+            has_scopes: Cell::new(false),
+            index_bytes: 0,
+        })
     }
 
     /// Location of the database file.
@@ -356,6 +367,23 @@ impl Store {
 
     // ---------------------------------------------------------------------------------- reading
 
+    /// Whether scopes are stored. They are not in a database that nobody migrated yet, which another
+    /// process may do at any time.
+    pub(crate) fn has_scopes(&self) -> bool {
+        if !self.has_scopes.get() {
+            let version = user_version(&self.conn).unwrap_or(0);
+            self.has_scopes.set(version >= scopes::VERSION);
+        }
+        self.has_scopes.get()
+    }
+
+    /// Columns for [`summary_from_row`], of a table that is called `table`.
+    pub(crate) fn summary_columns(&self, table: &str) -> String {
+        let columns = SUMMARY_COLUMNS.split(", ").map(|column| format!("{table}.{column}, "));
+        let scopes = if self.has_scopes() { format!("{table}.scopes") } else { "NULL".into() };
+        columns.chain([scopes]).collect()
+    }
+
     /// Recorded output of a command, `None` when there is no such command.
     pub fn output(&self, id: i64) -> Result<Option<String>> {
         Ok(self
@@ -366,29 +394,30 @@ impl Store {
 
     /// A command with its output.
     pub fn get(&self, id: i64) -> Result<Option<StoredCommand>> {
-        let sql = format!("SELECT {SUMMARY_COLUMNS}, output FROM commands WHERE id = ?1");
+        let columns = self.summary_columns("commands");
+        let sql = format!("SELECT {columns}, output FROM commands WHERE id = ?1");
         Ok(self
             .conn
             .query_row(&sql, [id], |row| {
-                Ok(StoredCommand { summary: summary_from_row(row)?, output: row.get(13)? })
+                Ok(StoredCommand { summary: summary_from_row(row)?, output: row.get(14)? })
             })
             .optional()?)
     }
 
     /// Summary of one command.
     pub fn summary(&self, id: i64) -> Result<Option<CommandSummary>> {
-        let sql = format!("SELECT {SUMMARY_COLUMNS} FROM commands WHERE id = ?1");
+        let columns = self.summary_columns("commands");
+        let sql = format!("SELECT {columns} FROM commands WHERE id = ?1");
         Ok(self.conn.query_row(&sql, [id], summary_from_row).optional()?)
     }
 
     /// The most recent earlier run of the same command line in the same directory, for diffing.
     pub fn previous_run(&self, id: i64) -> Result<Option<CommandSummary>> {
-        let columns = SUMMARY_COLUMNS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>();
         let sql = format!(
             "SELECT {} FROM commands cur JOIN commands p ON p.command = cur.command AND p.cwd IS \
              cur.cwd AND (p.started_at < cur.started_at OR (p.started_at = cur.started_at AND \
              p.id < cur.id)) WHERE cur.id = ?1 ORDER BY p.started_at DESC, p.id DESC LIMIT 1",
-            columns.join(", ")
+            self.summary_columns("p")
         );
         Ok(self.conn.query_row(&sql, [id], summary_from_row).optional()?)
     }
@@ -446,8 +475,8 @@ fn insert_row(conn: &Connection, new: &NewCommand) -> Result<i64> {
     let git = new.git.as_ref();
     let mut statement = conn.prepare_cached(
         "INSERT INTO commands (session_id, block_id, command, cwd, host, git_branch, git_commit, \
-         exit_code, started_at, duration_ms, output, output_truncated_bytes, total_lines) VALUES \
-         (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         exit_code, started_at, duration_ms, output, output_truncated_bytes, total_lines, \
+         scopes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?;
     statement.execute(params![
         new.session_id,
@@ -463,6 +492,7 @@ fn insert_row(conn: &Connection, new: &NewCommand) -> Result<i64> {
         record.output.text,
         i64::try_from(record.output.truncated_bytes).unwrap_or(i64::MAX),
         i64::try_from(record.output.total_lines).unwrap_or(i64::MAX),
+        scopes::encode(&record.scopes),
     ])?;
     Ok(conn.last_insert_rowid())
 }
@@ -482,6 +512,7 @@ pub(crate) fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<CommandSummary
         duration: Duration::from_millis(row.get::<_, i64>(10)?.max(0) as u64),
         output_truncated_bytes: row.get::<_, i64>(11)?.max(0) as u64,
         total_lines: row.get::<_, i64>(12)?.max(0) as u64,
+        scopes: row.get::<_, Option<String>>(13)?.map(|it| scopes::decode(&it)).unwrap_or_default(),
     })
 }
 

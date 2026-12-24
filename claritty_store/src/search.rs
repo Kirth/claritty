@@ -20,6 +20,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use claritty_core::ScopeKind;
+
 use crate::pattern::Pattern;
 use crate::query::{
     BranchFilter, Comparison, CwdFilter, DurationFilter, ExitFilter, HostFilter, Query, Values,
@@ -73,6 +75,9 @@ pub enum Key {
     Dir,
     Host,
     Branch,
+    In,
+    Via,
+    As,
     Since,
     Before,
     Took,
@@ -80,11 +85,14 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::Exit,
         Self::Dir,
         Self::Host,
         Self::Branch,
+        Self::In,
+        Self::Via,
+        Self::As,
         Self::Since,
         Self::Before,
         Self::Took,
@@ -98,6 +106,9 @@ impl Key {
             Self::Dir => "dir",
             Self::Host => "host",
             Self::Branch => "branch",
+            Self::In => "in",
+            Self::Via => "via",
+            Self::As => "as",
             Self::Since => "since",
             Self::Before => "before",
             Self::Took => "took",
@@ -112,6 +123,9 @@ impl Key {
             Self::Dir => "., ~/src, /srv, name* or name*/",
             Self::Host => ". or a name like web-*",
             Self::Branch => ". or a name like feat/*",
+            Self::In => "ssh, nix, kube, docker, sudo, su or shell",
+            Self::Via => "a host like jump-*",
+            Self::As => "a user like root",
             Self::Since | Self::Before => "2d, 3h, today, yesterday or 2026-12-01",
             Self::Took => ">30s, <1s or >=2m",
             Self::Out => "text in the output",
@@ -292,6 +306,9 @@ enum Filter {
     Host(HostFilter),
     Branch(BranchFilter),
     Exit(ExitFilter),
+    Scope(ScopeKind),
+    Via(Pattern),
+    User(Pattern),
     Since(SystemTime),
     Before(SystemTime),
     Took(DurationFilter),
@@ -356,6 +373,9 @@ impl Parser<'_> {
                 Key::Dir => query.cwd.include.clear(),
                 Key::Host => query.host.include.clear(),
                 Key::Branch => query.branch.include.clear(),
+                Key::In => query.scope.include.clear(),
+                Key::Via => query.via.include.clear(),
+                Key::As => query.user.include.clear(),
                 Key::Out => query.output.include.clear(),
                 Key::Exit | Key::Since | Key::Before | Key::Took => (),
             }
@@ -456,6 +476,13 @@ impl Parser<'_> {
                 Some(Filter::Branch(BranchFilter::Is(branch)))
             },
             Key::Branch => pattern(text).map(|pattern| Filter::Branch(BranchFilter::Like(pattern))),
+            Key::In if pattern(text).is_none() => None,
+            Key::In => {
+                let kind = ScopeKind::from_name(&text.plain().to_lowercase());
+                Some(Filter::Scope(kind.ok_or(Problem::Unknown)?))
+            },
+            Key::Via => pattern(text).map(Filter::Via),
+            Key::As => pattern(text).map(Filter::User),
             Key::Since => Some(Filter::Since(time::point(&text.plain(), context)?)),
             Key::Before => Some(Filter::Before(time::point(&text.plain(), context)?)),
             Key::Took => Some(Filter::Took(duration_filter(&text.plain())?)),
@@ -530,6 +557,9 @@ impl Parser<'_> {
             Filter::Host(filter) => push(&mut query.host, filter, negated),
             Filter::Branch(filter) => push(&mut query.branch, filter, negated),
             Filter::Exit(filter) => push(&mut query.exit, filter, negated),
+            Filter::Scope(kind) => push(&mut query.scope, kind, negated),
+            Filter::Via(pattern) => push(&mut query.via, pattern, negated),
+            Filter::User(pattern) => push(&mut query.user, pattern, negated),
             Filter::Since(time) => push(&mut query.since, time, negated),
             Filter::Before(time) => push(&mut query.before, time, negated),
             Filter::Took(filter) => push(&mut query.took, filter, negated),
