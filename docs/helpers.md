@@ -42,8 +42,9 @@ For a directory that is `cd`, which runs right away at an empty prompt (`links.e
 for files are only put at the prompt.
 
 If what is first in the menu needs a prompt and there is none, the menu opens instead. On text that
-is no link the terminal handles every click. That includes text which is not known to be a link
-*yet*, because the file system did not answer before the click: nothing waits for it. While text is
+is no link the terminal handles every click. If a double or right click comes before the file system
+answered whether something is a link, the click is held back for up to 150 ms, then the terminal gets
+it. This only happens right after the pointer moved there, and never blocks anything else. While text is
 being selected there are no links, until the pointer moves after the button was released. An
 application that captures the mouse gets all of these clicks unless *Shift* is held.
 

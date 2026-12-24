@@ -340,6 +340,47 @@ fn double_clicks() {
 }
 
 #[test]
+fn clicks_before_the_answer_are_undecided() {
+    let mut fixture = Fixture::new();
+    let top = fixture.dir.path().to_owned();
+    fixture.run("box", &top, "sub other\r\n");
+    fixture.print(PROMPT);
+    let right = fixture.press_at(1, 1, MouseButton::Right);
+    let left = |clicks| GridPress { clicks, ..fixture.press_at(1, 1, MouseButton::Left) };
+    let (single, double, triple) = (left(1), left(2), left(3));
+
+    // The pointer just moved there, no frame was drawn yet.
+    assert!(fixture.layer.is_undecided(&right));
+    assert!(fixture.layer.is_undecided(&double));
+    // These are for the terminal in any case.
+    assert!(!fixture.layer.is_undecided(&single) && !fixture.layer.is_undecided(&triple));
+    let control = GridPress { modifiers: ModifiersState::CONTROL, ..double.clone() };
+    assert!(!fixture.layer.is_undecided(&control));
+    let reported = GridPress { mouse_mode: true, ..double.clone() };
+    assert!(!fixture.layer.is_undecided(&reported));
+    let covered = GridPress { covered: true, ..double.clone() };
+    assert!(!fixture.layer.is_undecided(&covered));
+
+    // The first frame asks, a later one knows.
+    let frame = fixture.frame(Some((1, 1)));
+    fixture.layer.update(&fixture.terminal, &frame);
+    assert!(fixture.layer.hover.is_none() && fixture.layer.is_undecided(&double));
+    assert!(fixture.hover(1, 1).is_some());
+    assert!(!fixture.layer.is_undecided(&double));
+    // The same place after scrolling is another one.
+    let scrolled = GridPress { point: Point::new(Line(0), Column(1)), ..double };
+    assert!(fixture.layer.is_undecided(&scrolled));
+
+    // Nothing with that name.
+    assert!(fixture.hover(1, 5).is_none());
+    let other = GridPress { clicks: 2, ..fixture.press_at(1, 5, MouseButton::Left) };
+    assert!(!fixture.layer.is_undecided(&other));
+
+    fixture.layer.config.menu_button = MenuButton::Left;
+    assert!(!fixture.layer.is_undecided(&right));
+}
+
+#[test]
 fn menu_with_the_left_button() {
     let mut fixture = Fixture::new();
     fixture.layer.config.menu_button = MenuButton::Left;

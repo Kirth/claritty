@@ -127,6 +127,9 @@
 //!   released without the pointer having moved. The conditions are those of Alacritty's own hints.
 //!   [`GridPress::clicks`] tells the second press of a double click from others. A layer that
 //!   consumes it keeps the terminal from selecting a word; the third one still selects the line.
+//!   A layer that waits for something to know whether it wants a press says so in
+//!   [`OverlayLayer::is_undecided`]. The press is offered again after the next frame, and goes to
+//!   the terminal if that takes too long or the user does something else.
 //! - **Links**: text a layer returns from [`OverlayLayer::link`] is underlined by the terminal,
 //!   exactly like Alacritty's hints, and gets their mouse cursor. No layer has to be visible for
 //!   that.
@@ -226,6 +229,7 @@ pub use theme::Theme;
 
 use damage::{PxRect, ShapeDamage};
 use gl_state::SavedGlState;
+use input::DeferredPress;
 use links::LinksLayer;
 
 /// Repaint delays above this are treated as "no repaint needed".
@@ -322,6 +326,15 @@ pub trait OverlayLayer: Any {
     /// press: neither the terminal nor egui sees it or its release, and widgets lose keyboard
     /// focus.
     fn on_grid_press(&mut self, _press: &GridPress, _actions: &mut Vec<OverlayAction>) -> bool {
+        false
+    }
+
+    /// Whether it is not known yet if the layer wants a press it did not consume, and will be in a
+    /// moment.
+    ///
+    /// Then the press is offered again with [`Self::on_grid_press`] after the next frames, for a
+    /// short time. The terminal gets it if no layer consumes it.
+    fn is_undecided(&self, _press: &GridPress) -> bool {
         false
     }
 
@@ -500,6 +513,9 @@ pub struct Overlay {
     /// Mouse buttons whose press on the grid was consumed by a layer.
     grid_grab: u8,
 
+    /// Press on the grid that waits for a layer to decide.
+    deferred: Option<DeferredPress>,
+
     /// Pointer at the last pointer event.
     pointer_state: PointerState,
 
@@ -564,6 +580,7 @@ impl Overlay {
             pointer_grab: 0,
             touch_grab: Vec::new(),
             grid_grab: 0,
+            deferred: None,
             pointer_state: PointerState::default(),
             terminal_hint: false,
             link: None,
@@ -689,7 +706,10 @@ impl Overlay {
 
     /// Whether the event loop has work for [`process_pending`].
     pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty() || self.reset_mouse_cursor || self.link_changed
+        !self.pending.is_empty()
+            || self.reset_mouse_cursor
+            || self.link_changed
+            || self.deferred.is_some()
     }
 
     /// Apply a new configuration.
@@ -935,9 +955,10 @@ impl Overlay {
         }
     }
 
-    /// When the first of the layers wants another frame.
+    /// When the first of the layers wants another frame, or a deferred press has to be settled.
     fn wake_after(&self) -> Option<Duration> {
-        self.layers.iter().filter_map(|layer| layer.wake_after()).min()
+        let deferred = self.deferred.as_ref().map(DeferredPress::remaining);
+        self.layers.iter().filter_map(|layer| layer.wake_after()).chain(deferred).min()
     }
 
     /// Draw the next frame after some time, replacing what was scheduled before.
@@ -1075,6 +1096,8 @@ impl GlPainter {
 ///
 /// Called from the event loop with the terminal locked, after window events were processed.
 pub fn process_pending<T: EventListener, A: ActionContext<T>>(processor: &mut Processor<T, A>) {
+    input::settle_press(processor, false);
+
     let overlay = &mut processor.ctx.display().overlay;
     let actions = mem::take(&mut overlay.pending);
     let reset_mouse_cursor = mem::take(&mut overlay.reset_mouse_cursor);

@@ -9,8 +9,11 @@
 //! What the menu does with a shell is put at the prompt. Only `cd` to a directory and `ls -l` of it
 //! also run, and only if nothing else is at the prompt.
 //!
-//! Only a link that is already shown reacts. If the file system did not answer before the click,
-//! the terminal does with it what it does with any other text. The event loop never waits.
+//! Only text that is known to be a link reacts. The lookup starts when the pointer gets there. If a
+//! double or right click comes before the answer it is held back for a moment, see
+//! [`OverlayLayer::is_undecided`]: usually the answer takes less than a millisecond, and the frame
+//! that picks it up a few more. If it takes longer, the terminal does with the click what it does
+//! with any other text. The event loop never waits.
 //!
 //! There are three parts to it:
 //!
@@ -99,6 +102,8 @@ pub struct LinksLayer {
 
     /// Link under the pointer.
     hover: Option<Link>,
+    /// As of the last frame it was not known yet whether there is one.
+    unresolved: bool,
     menu: Option<Menu>,
 
     /// When the pointer moved to where it is now, link or not. `None` once the user did
@@ -149,6 +154,7 @@ impl LinksLayer {
             at_prompt: false,
             prompt_empty: false,
             hover: None,
+            unresolved: false,
             menu: None,
             arrived: None,
             looked_at: None,
@@ -225,7 +231,9 @@ impl LinksLayer {
             (path.clone(), *expect, anchor.clone())
         });
         let query = Query { base, paths: paths.collect() };
-        let (found, target) = self.resolver.find(&query)??;
+        let answer = self.resolver.find(&query);
+        self.unresolved = answer.is_none();
+        let (found, target) = answer??;
         let Item { range, entity: Entity::Path { position, .. }, status } =
             readings.into_iter().nth(found)?;
         // A directory has no lines.
@@ -269,6 +277,7 @@ impl LinksLayer {
             self.menu = None;
         }
 
+        self.unresolved = false;
         let link = self.find_link(terminal, frame);
         let looked_at = frame.pointer.map(|pointer| (pointer, frame.display_offset));
         let previous = std::mem::replace(&mut self.looked_at, looked_at);
@@ -339,6 +348,7 @@ impl LinksLayer {
 
     fn hide(&mut self) {
         self.hover = None;
+        self.unresolved = false;
         self.menu = None;
         self.dismiss_card();
     }
@@ -486,6 +496,30 @@ impl OverlayLayer for LinksLayer {
             _ => return false,
         }
         true
+    }
+
+    fn is_undecided(&self, press: &GridPress) -> bool {
+        let wanted = match (press.button, press.clicks) {
+            (MouseButton::Right, _) => true,
+            (MouseButton::Left, 2) => !self.is_direct(press),
+            _ => false,
+        };
+        let reported = press.mouse_mode && !press.modifiers.shift_key();
+        if !wanted
+            || reported
+            || press.covered
+            || self.config.menu_button != MenuButton::Right
+            || !self.is_tracking()
+        {
+            return false;
+        }
+
+        // Without a frame since the pointer moved or something scrolled nothing was looked up.
+        let offset = usize::try_from(press.cell.line as i32 - press.point.line.0).ok();
+        let looked_at = self.looked_at.is_some_and(|(cell, looked_at_offset)| {
+            cell == press.cell && Some(looked_at_offset) == offset
+        });
+        !looked_at || self.unresolved
     }
 
     fn on_terminal_input(&mut self) -> bool {

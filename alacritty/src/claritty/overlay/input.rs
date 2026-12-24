@@ -9,7 +9,9 @@ use winit::event::{
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use alacritty_terminal::event::EventListener;
+use alacritty_terminal::grid::{Dimensions, Row};
 use alacritty_terminal::index::Point;
+use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{ClipboardType, viewport_to_point};
 
 use crate::claritty::overlay::frame::cell_at_physical;
@@ -17,6 +19,28 @@ use crate::claritty::overlay::{GridPress, Overlay, PointerState, Runtime};
 use crate::display::SizeInfo;
 use crate::event::{ClickState, Mouse};
 use crate::input::{ActionContext, CLICK_THRESHOLD, Processor};
+
+/// How long a press waits for a layer to decide whether it wants it.
+const MAX_PRESS_DELAY: Duration = Duration::from_millis(150);
+
+/// A press on the grid that neither a layer nor the terminal has got yet.
+///
+/// See [`OverlayLayer::is_undecided`](super::OverlayLayer::is_undecided).
+pub(super) struct DeferredPress {
+    press: GridPress,
+    at: Instant,
+    /// The button was released in the meantime.
+    released: bool,
+    /// What was pressed on. The same place can show something else by the time of the decision.
+    row: Row<Cell>,
+}
+
+impl DeferredPress {
+    /// Time left to decide.
+    pub(super) fn remaining(&self) -> Duration {
+        MAX_PRESS_DELAY.saturating_sub(self.at.elapsed())
+    }
+}
 
 /// Offer a window event to the overlay.
 ///
@@ -27,12 +51,17 @@ pub fn handle_window_event<T: EventListener, A: ActionContext<T>>(
     processor: &mut Processor<T, A>,
     event: &WindowEvent,
 ) -> bool {
-    let overlay = &mut processor.ctx.display().overlay;
+    let overlay = &processor.ctx.display().overlay;
     if overlay.failed || overlay.layers.is_empty() {
         return false;
     }
 
+    if ends_deferral(processor, event) {
+        settle_press(processor, true);
+    }
+
     // Track pointer and modifiers even while hidden, for layers that open later.
+    let overlay = &mut processor.ctx.display().overlay;
     match event {
         WindowEvent::CursorMoved { position, .. } => overlay.pointer = Some(*position),
         WindowEvent::CursorLeft { .. } => overlay.pointer = None,
@@ -397,9 +426,12 @@ fn grid_input<T: EventListener, A: ActionContext<T>>(
     let bit = button_bit(button);
 
     if state == ElementState::Released {
-        let grid_grab = &mut processor.ctx.display().overlay.grid_grab;
-        let grabbed = *grid_grab & bit != 0;
-        *grid_grab &= !bit;
+        let overlay = &mut processor.ctx.display().overlay;
+        let grabbed = overlay.grid_grab & bit != 0;
+        overlay.grid_grab &= !bit;
+        if let Some(deferred) = &mut overlay.deferred {
+            deferred.released |= deferred.press.button == button;
+        }
         if !grabbed && button == MouseButton::Left {
             grid_click(processor);
         }
@@ -422,20 +454,103 @@ fn grid_input<T: EventListener, A: ActionContext<T>>(
     let overlay = &mut processor.ctx.display().overlay;
     let was_visible = overlay.is_visible();
     let consumed = overlay.grid_press(&press);
-    if consumed {
+    let undecided = !consumed && overlay.layers.iter().any(|layer| layer.is_undecided(&press));
+    if consumed || undecided {
         overlay.grid_grab |= bit;
     }
     if was_visible != overlay.is_visible() {
         processor.ctx.mark_dirty();
     }
-    if consumed && press.clicks > 1 {
-        // Keep the terminal counting, so that one more click is a triple click.
+    if consumed {
+        count_consumed(processor, &press);
+    } else if undecided {
+        let row = processor.ctx.terminal().grid()[press.point.line].clone();
+        let deferred = DeferredPress { press, at: Instant::now(), released: false, row };
+        processor.ctx.display().overlay.deferred = Some(deferred);
+    }
+    consumed || undecided
+}
+
+/// Keep the terminal counting clicks it does not get, so that one more after a double click is a
+/// triple click.
+fn count_consumed<T: EventListener, A: ActionContext<T>>(
+    processor: &mut Processor<T, A>,
+    press: &GridPress,
+) {
+    if press.clicks > 1 {
         let mouse = processor.ctx.mouse_mut();
-        mouse.click_state = next_click(mouse, button, Duration::ZERO);
+        mouse.click_state = next_click(mouse, press.button, Duration::ZERO);
         mouse.last_click_timestamp = Instant::now();
         mouse.block_hint_launcher = true;
     }
-    consumed
+}
+
+/// Whether a deferred press must not wait any longer, since it has to come before this event.
+fn ends_deferral<T: EventListener, A: ActionContext<T>>(
+    processor: &mut Processor<T, A>,
+    event: &WindowEvent,
+) -> bool {
+    let size = processor.ctx.size_info();
+    let Some(deferred) = &processor.ctx.display().overlay.deferred else { return false };
+    match event {
+        // The release may come before the decision.
+        WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+        WindowEvent::CursorMoved { position, .. } => {
+            let cell = cell_at_physical(&size, position.x as f32, position.y as f32);
+            cell != Some(deferred.press.cell)
+        },
+        WindowEvent::KeyboardInput { .. }
+        | WindowEvent::Ime(_)
+        | WindowEvent::MouseWheel { .. }
+        | WindowEvent::Touch(_)
+        | WindowEvent::CursorLeft { .. }
+        | WindowEvent::Focused(_)
+        | WindowEvent::ModifiersChanged(_)
+        | WindowEvent::Resized(_)
+        | WindowEvent::ScaleFactorChanged { .. } => true,
+        _ => false,
+    }
+}
+
+/// Offer a deferred press again, and hand it to the terminal if nobody is going to want it.
+///
+/// With `now` there is no more time to decide.
+pub(super) fn settle_press<T: EventListener, A: ActionContext<T>>(
+    processor: &mut Processor<T, A>,
+    now: bool,
+) {
+    let Some(deferred) = processor.ctx.display().overlay.deferred.take() else { return };
+    let press = &deferred.press;
+
+    let grid = processor.ctx.terminal().grid();
+    let unchanged = press.point.line >= grid.topmost_line()
+        && press.point.line <= grid.bottommost_line()
+        && viewport_to_point(grid.display_offset(), press.cell) == press.point
+        && grid[press.point.line] == deferred.row;
+    if unchanged {
+        let overlay = &mut processor.ctx.display().overlay;
+        if overlay.grid_press(press) {
+            count_consumed(processor, press);
+            processor.ctx.mark_dirty();
+            return;
+        }
+        let undecided = overlay.layers.iter().any(|layer| layer.is_undecided(press));
+        if undecided && !now && !deferred.remaining().is_zero() {
+            overlay.deferred = Some(deferred);
+            return;
+        }
+    }
+
+    // Replay it, as if no time had passed.
+    let overlay = &mut processor.ctx.display().overlay;
+    overlay.grid_grab &= !button_bit(press.button);
+    overlay.clear_focus();
+    processor.ctx.mouse_mut().last_click_timestamp += deferred.at.elapsed();
+    processor.mouse_input(ElementState::Pressed, press.button);
+    if deferred.released {
+        processor.mouse_input(ElementState::Released, press.button);
+    }
+    processor.ctx.mark_dirty();
 }
 
 /// What the terminal takes the next press of a button for, some time after the last one.
