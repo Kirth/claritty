@@ -911,7 +911,7 @@ impl Overlay {
                 egui::OutputCommand::CopyText(text) => {
                     actions.push(OverlayAction::CopyToClipboard(text));
                 },
-                command => log::debug!("Overlay ignores {command:?}"),
+                command => log::debug!("Overlay ignores {}", command_name(&command)),
             }
         }
         let scale_factor = window.scale_factor;
@@ -1365,6 +1365,12 @@ fn cursor_icon(icon: egui::CursorIcon) -> CursorIcon {
         Egui::ResizeNwSe => CursorIcon::NwseResize,
         _ => CursorIcon::Default,
     }
+}
+
+/// What a command is, without the text it can have.
+fn command_name(command: &egui::OutputCommand) -> String {
+    let debug = format!("{command:?}");
+    debug.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().into()
 }
 
 #[cfg(test)]
