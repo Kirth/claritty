@@ -25,6 +25,9 @@ pub struct StoreConfig {
     /// Extra regular expressions. Every match in a command line or in output is replaced with
     /// `[REDACTED]`, on top of the default rules.
     pub redact: Vec<String>,
+
+    /// Keep an index over the output, which makes searching it fast and the database larger.
+    pub index_output: bool,
 }
 
 impl Default for StoreConfig {
@@ -36,6 +39,7 @@ impl Default for StoreConfig {
             max_rows: Some(200_000),
             ignore_space_prefix: true,
             redact: Vec::new(),
+            index_output: true,
         }
     }
 }

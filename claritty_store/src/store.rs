@@ -1,16 +1,18 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::rc::Rc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use claritty_core::BlockId;
 use rusqlite::types::Value;
+use rusqlite::vtab::array;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::error::{Result, StoreError};
 use crate::git::GitContext;
-use crate::query::{
-    CommandSummary, CwdFilter, ExitFilter, Query, StoredCommand, from_millis, to_millis,
-};
+use crate::output_index;
+use crate::query::{CommandSummary, StoredCommand, from_millis, to_millis};
 use claritty_core::CommandRecord;
 
 /// A command ready to be stored.
@@ -26,7 +28,10 @@ pub struct NewCommand {
 }
 
 /// Schema migrations. Entry `n` upgrades `user_version` from `n` to `n + 1`.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[COMMANDS, output_index::MIGRATION];
+
+/// First version of the schema.
+pub(crate) const COMMANDS: &str = r#"
 CREATE TABLE commands (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL,
@@ -62,12 +67,28 @@ END;
 CREATE TRIGGER commands_fts_delete AFTER DELETE ON commands BEGIN
     INSERT INTO commands_fts (commands_fts, rowid, command) VALUES ('delete', old.id, old.command);
 END;
-"#];
+"#;
 
 /// Schema version this build writes.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
-const SUMMARY_COLUMNS: &str = "id, session_id, block_id, command, cwd, host, git_branch, \
+/// Oldest schema version that can be read without migrating it: only the index over the output is
+/// missing.
+const MIN_READABLE_VERSION: i64 = 1;
+
+/// Commands deleted in one transaction, so others do not wait for the database for long.
+const DELETE_BATCH: usize = 500;
+
+/// The same if their output has to be removed from the index, which takes about 20 ms each.
+const INDEXED_DELETE_BATCH: usize = 20;
+
+/// Indexing the output of a command is this many times faster than removing it from the index.
+const REINDEX_FACTOR: usize = 64;
+
+/// Pages returned to the file system in one transaction.
+const VACUUM_BATCH: u32 = 1000;
+
+pub(crate) const SUMMARY_COLUMNS: &str = "id, session_id, block_id, command, cwd, host, git_branch, \
                                git_commit, exit_code, started_at, duration_ms, \
                                output_truncated_bytes, total_lines";
 
@@ -77,7 +98,7 @@ const SUMMARY_COLUMNS: &str = "id, session_id, block_id, command, cwd, host, git
 /// database open their own (WAL mode lets readers run while the recorder writes), and so can
 /// other processes.
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
     path: PathBuf,
     read_only: bool,
 }
@@ -98,13 +119,15 @@ impl Store {
         // Deleted text (possibly a secret that slipped through) must not linger in free pages.
         conn.pragma_update(None, "secure_delete", "ON")?;
 
+        array::load_module(&conn)?;
+
         let mut store = Self { conn, path: path.to_owned(), read_only: false };
         store.migrate()?;
         restrict_sidecars(path);
         Ok(store)
     }
 
-    /// Open an existing, current database for reading only. Never creates or migrates.
+    /// Open an existing database for reading only. Never creates or migrates.
     pub fn open_read_only(path: &Path) -> Result<Self> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags)?;
@@ -113,9 +136,10 @@ impl Store {
         if version > SCHEMA_VERSION {
             return Err(StoreError::SchemaTooNew { found: version, supported: SCHEMA_VERSION });
         }
-        if version < SCHEMA_VERSION {
+        if version < MIN_READABLE_VERSION {
             return Err(StoreError::SchemaNotCurrent { found: version, expected: SCHEMA_VERSION });
         }
+        array::load_module(&conn)?;
         Ok(Self { conn, path: path.to_owned(), read_only: true })
     }
 
@@ -145,7 +169,7 @@ impl Store {
         }
     }
 
-    fn require_writable(&self) -> Result<()> {
+    pub(crate) fn require_writable(&self) -> Result<()> {
         if self.read_only { Err(StoreError::ReadOnly) } else { Ok(()) }
     }
 
@@ -186,14 +210,18 @@ impl Store {
         self.require_writable()?;
         match before {
             Some(before) => {
-                let deleted = self
-                    .conn
-                    .execute("DELETE FROM commands WHERE started_at < ?1", [to_millis(before)])?;
-                self.shrink()?;
-                Ok(deleted)
+                let expired =
+                    self.ids("SELECT id FROM commands WHERE started_at < ?1", to_millis(before))?;
+                self.delete_all(expired)
             },
             None => {
-                let deleted = self.conn.execute("DELETE FROM commands", [])?;
+                let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let todo = output_index::todo_when_empty(&tx)?;
+                // Nothing is in the index from here on, so the trigger has nothing to do.
+                output_index::clear(&tx, i64::MAX)?;
+                let deleted = tx.execute("DELETE FROM commands", [])?;
+                output_index::clear(&tx, todo)?;
+                tx.commit()?;
                 self.conn.execute_batch("VACUUM")?;
                 self.checkpoint();
                 Ok(deleted)
@@ -209,29 +237,97 @@ impl Store {
         now: SystemTime,
     ) -> Result<usize> {
         self.require_writable()?;
-        let mut deleted = 0;
+        let expired = self.expired(max_age, max_rows, now)?;
+        self.delete_all(expired)
+    }
+
+    /// Commands beyond the retention limits.
+    pub(crate) fn expired(
+        &self,
+        max_age: Option<Duration>,
+        max_rows: Option<usize>,
+        now: SystemTime,
+    ) -> Result<Vec<i64>> {
+        let mut expired = Vec::new();
         if let Some(max_age) = max_age {
             let cutoff = now.checked_sub(max_age).unwrap_or(SystemTime::UNIX_EPOCH);
-            deleted += self
-                .conn
-                .execute("DELETE FROM commands WHERE started_at < ?1", [to_millis(cutoff)])?;
+            expired =
+                self.ids("SELECT id FROM commands WHERE started_at < ?1", to_millis(cutoff))?;
         }
         if let Some(max_rows) = max_rows {
-            deleted += self.conn.execute(
-                "DELETE FROM commands WHERE id IN (SELECT id FROM commands ORDER BY started_at \
-                 DESC, id DESC LIMIT -1 OFFSET ?1)",
-                [i64::try_from(max_rows).unwrap_or(i64::MAX)],
-            )?;
+            expired.extend(self.ids(
+                "SELECT id FROM commands ORDER BY started_at DESC, id DESC LIMIT -1 OFFSET ?1",
+                i64::try_from(max_rows).unwrap_or(i64::MAX),
+            )?);
+            expired.sort_unstable();
+            expired.dedup();
         }
-        if deleted > 0 {
+        Ok(expired)
+    }
+
+    fn ids(&self, sql: &str, argument: i64) -> Result<Vec<i64>> {
+        let mut statement = self.conn.prepare(sql)?;
+        let ids = statement.query_map([argument], |row| row.get(0))?;
+        Ok(ids.collect::<std::result::Result<_, _>>()?)
+    }
+
+    fn delete_all(&mut self, mut ids: Vec<i64>) -> Result<usize> {
+        self.before_deleting(ids.len())?;
+        let mut deleted = 0;
+        while !ids.is_empty() {
+            let start = Instant::now();
+            deleted += self.delete_some(&mut ids)?;
+            // Let others write to the database.
+            thread::sleep(start.elapsed() / 4);
+        }
+        Ok(deleted)
+    }
+
+    /// Prepare for deleting `count` commands.
+    ///
+    /// If that is a large part of them the index over the output is emptied, and what is left is
+    /// indexed again by [`Self::index_outputs`]. Removing them one by one would take longer.
+    pub(crate) fn before_deleting(&mut self, count: usize) -> Result<()> {
+        let left = (self.count()? as usize).saturating_sub(count);
+        let indexed = output_index::indexed_above(&self.conn)?.is_some();
+        if indexed && count > INDEXED_DELETE_BATCH && count.saturating_mul(REINDEX_FACTOR) > left {
+            self.restart_output_index()?;
+        }
+        Ok(())
+    }
+
+    /// Delete a bounded number of commands and take them from the list. Returns how many of them
+    /// there were. The last call returns the space to the file system.
+    pub(crate) fn delete_some(&mut self, ids: &mut Vec<i64>) -> Result<usize> {
+        let indexed = output_index::indexed_above(&self.conn)?;
+        let is_indexed = |id: &i64| indexed.is_some_and(|above| *id > above);
+        let batch = if ids.iter().any(is_indexed) { INDEXED_DELETE_BATCH } else { DELETE_BATCH };
+        let batch = ids.split_off(ids.len().saturating_sub(batch));
+        let batch = Rc::new(batch.into_iter().map(Value::from).collect::<Vec<_>>());
+        let deleted = self.conn.execute("DELETE FROM commands WHERE id IN rarray(?1)", [batch])?;
+        if ids.is_empty() {
             self.shrink()?;
         }
         Ok(deleted)
     }
 
     /// Give free pages back to the file system and fold the write-ahead log into the database.
-    fn shrink(&self) -> Result<()> {
-        self.conn.execute_batch("PRAGMA incremental_vacuum")?;
+    pub(crate) fn shrink(&self) -> Result<()> {
+        let free = || self.conn.query_row("PRAGMA freelist_count", [], |row| row.get::<_, i64>(0));
+        let mut left = free()?;
+        while left > 0 {
+            // Every step returns one page.
+            let mut statement =
+                self.conn.prepare(&format!("PRAGMA incremental_vacuum({VACUUM_BATCH})"))?;
+            let mut rows = statement.query([])?;
+            while rows.next()?.is_some() {}
+            drop(rows);
+            // Nothing happens in a database without `auto_vacuum`.
+            let before = std::mem::replace(&mut left, free()?);
+            if left >= before {
+                break;
+            }
+        }
         self.checkpoint();
         Ok(())
     }
@@ -243,96 +339,6 @@ impl Store {
     }
 
     // ---------------------------------------------------------------------------------- reading
-
-    /// Commands matching `query`, newest first.
-    pub fn query(&self, query: &Query) -> Result<Vec<CommandSummary>> {
-        // Find the ids of the page first, mostly from indexes alone, and read only those rows:
-        // sorting whole rows would drag the recorded output of every match through the cache.
-        let mut sql = String::from("SELECT id FROM commands");
-        let mut clauses: Vec<String> = Vec::new();
-        let mut args: Vec<Value> = Vec::new();
-
-        if let Some(text) = &query.text {
-            // One full text search for all long terms, which intersects them inside the index.
-            let long: Vec<_> = text
-                .split_whitespace()
-                .filter(|term| term.chars().count() >= 3)
-                .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
-                .collect();
-            if !long.is_empty() {
-                clauses.push(
-                    "id IN (SELECT rowid FROM commands_fts WHERE commands_fts MATCH ?)".into(),
-                );
-                args.push(Value::Text(long.join(" AND ")));
-            }
-            for term in text.split_whitespace() {
-                if term.chars().count() < 3 {
-                    clauses.push("command LIKE ? ESCAPE '\\'".into());
-                    args.push(Value::Text(format!("%{}%", escape_like(term))));
-                }
-            }
-        }
-
-        match &query.cwd {
-            Some(CwdFilter::Exact(path)) => {
-                clauses.push("cwd = ?".into());
-                args.push(Value::Text(path.to_string_lossy().into_owned()));
-            },
-            Some(CwdFilter::Prefix(path)) => {
-                // Everything below `path/` sorts between `path/` and `path0` ('0' follows '/').
-                let path = path.to_string_lossy();
-                let path = path.trim_end_matches('/');
-                clauses.push("(cwd = ? OR (cwd >= ? AND cwd < ?))".into());
-                args.push(Value::Text(if path.is_empty() { "/".into() } else { path.into() }));
-                args.push(Value::Text(format!("{path}/")));
-                args.push(Value::Text(format!("{path}0")));
-            },
-            None => (),
-        }
-
-        if let Some(host) = &query.host {
-            clauses.push("host = ?".into());
-            args.push(Value::Text(host.clone()));
-        }
-
-        match query.exit {
-            ExitFilter::Any => (),
-            ExitFilter::Failed => clauses.push("exit_code IS NOT NULL AND exit_code != 0".into()),
-            ExitFilter::Succeeded => clauses.push("exit_code = 0".into()),
-        }
-
-        if let Some(branch) = &query.branch {
-            clauses.push("git_branch = ?".into());
-            args.push(Value::Text(branch.clone()));
-        }
-        if let Some(since) = query.since {
-            clauses.push("started_at >= ?".into());
-            args.push(Value::Integer(to_millis(since)));
-        }
-        if let Some(until) = query.until {
-            clauses.push("started_at < ?".into());
-            args.push(Value::Integer(to_millis(until)));
-        }
-
-        if !clauses.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&clauses.join(" AND "));
-        }
-        sql.push_str(" ORDER BY started_at DESC, id DESC");
-
-        let limit = query.limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
-        sql.push_str(" LIMIT ? OFFSET ?");
-        args.push(Value::Integer(limit));
-        args.push(Value::Integer(i64::try_from(query.offset).unwrap_or(i64::MAX)));
-
-        let sql = format!(
-            "SELECT {SUMMARY_COLUMNS} FROM commands WHERE id IN ({sql}) ORDER BY started_at DESC, \
-             id DESC"
-        );
-        let mut statement = self.conn.prepare(&sql)?;
-        let rows = statement.query_map(rusqlite::params_from_iter(args), summary_from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
-    }
 
     /// Recorded output of a command, `None` when there is no such command.
     pub fn output(&self, id: i64) -> Result<Option<String>> {
@@ -414,7 +420,7 @@ fn insert_row(conn: &Connection, new: &NewCommand) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
-fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
+pub(crate) fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
     Ok(CommandSummary {
         id: row.get(0)?,
         session_id: row.get(1)?,
@@ -430,17 +436,6 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<CommandSummary> {
         output_truncated_bytes: row.get::<_, i64>(11)?.max(0) as u64,
         total_lines: row.get::<_, i64>(12)?.max(0) as u64,
     })
-}
-
-fn escape_like(term: &str) -> String {
-    let mut escaped = String::with_capacity(term.len());
-    for ch in term.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
 }
 
 fn user_version(conn: &Connection) -> Result<i64> {

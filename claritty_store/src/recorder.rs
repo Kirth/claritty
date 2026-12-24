@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::config::StoreConfig;
 use crate::error::{Result, StoreError};
 use crate::git::git_context;
+use crate::output_index::OutputIndex;
 use crate::redact::Redactor;
 use crate::store::{NewCommand, Store};
 
@@ -21,6 +22,13 @@ const MAX_BATCH: usize = 128;
 
 /// How long the writer waits for more commands before committing a batch.
 const BATCH_WINDOW: Duration = Duration::from_millis(50);
+
+/// Pause between parts of long work, during which others can write to the database. At least this
+/// long, and half as long as the last part took.
+const MIN_PAUSE: Duration = Duration::from_millis(10);
+
+/// Pause after a part that failed.
+const RETRY_PAUSE: Duration = Duration::from_secs(60);
 
 /// How often retention is applied.
 const RETENTION_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -66,6 +74,7 @@ impl Recorder {
             receiver,
             pending: pending.clone(),
             local_host: local_hostname(),
+            expired: Vec::new(),
         };
         let thread = thread::Builder::new()
             .name("claritty history".into())
@@ -136,16 +145,38 @@ struct Worker {
     receiver: Receiver<Message>,
     pending: Arc<AtomicUsize>,
     local_host: Option<String>,
+    /// Commands still to be deleted.
+    expired: Vec<i64>,
 }
 
 impl Worker {
     fn run(mut self) {
+        if let Err(err) = self.store.set_output_index(self.config.index_output) {
+            log::error!("Failed to change the index over command output: {err}");
+        }
         self.retention();
         let mut last_retention = Instant::now();
+        // When to do some more work which can wait, if there is any left.
+        let mut next_chore = self.chores();
 
         let mut running = true;
         while running {
-            let Ok(first) = self.receiver.recv() else { break };
+            let first = match next_chore {
+                Some(at) => {
+                    match self.receiver.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                        Ok(message) => message,
+                        Err(RecvTimeoutError::Timeout) => {
+                            next_chore = self.chores();
+                            continue;
+                        },
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                },
+                None => match self.receiver.recv() {
+                    Ok(message) => message,
+                    Err(_) => break,
+                },
+            };
 
             let mut batch = Vec::new();
             let mut flushes = Vec::new();
@@ -186,6 +217,9 @@ impl Worker {
                 self.retention();
                 last_retention = Instant::now();
             }
+            if next_chore.is_none() && self.has_chores() {
+                next_chore = Some(Instant::now());
+            }
         }
 
         // Commands that arrived behind the shutdown message.
@@ -196,6 +230,38 @@ impl Worker {
             }
         }
         self.write(&rest);
+    }
+
+    /// Whether there are commands to delete or to add to the index. Other processes leave the
+    /// index incomplete as well.
+    fn has_chores(&self) -> bool {
+        !self.expired.is_empty()
+            || matches!(self.store.output_index(), Ok(OutputIndex::Building { .. }))
+    }
+
+    /// Do a small part of the work that can wait. Returns when to go on.
+    fn chores(&mut self) -> Option<Instant> {
+        if !self.has_chores() {
+            return None;
+        }
+        let start = Instant::now();
+        let result = if self.expired.is_empty() {
+            self.store.index_outputs().map(|_| ())
+        } else {
+            self.store.delete_some(&mut self.expired).map(|_| ())
+        };
+        let pause = match result {
+            Ok(()) if self.has_chores() => (start.elapsed() / 2).max(MIN_PAUSE),
+            Ok(()) => {
+                log::info!("History is cleaned up and indexed");
+                return None;
+            },
+            Err(err) => {
+                log::error!("Failed to maintain the history: {err}");
+                RETRY_PAUSE
+            },
+        };
+        Some(Instant::now() + pause)
     }
 
     fn write(&mut self, batch: &[NewCommand]) {
@@ -213,15 +279,22 @@ impl Worker {
         }
     }
 
+    /// Look for commands beyond the retention limits. They are deleted by [`Self::chores`].
     fn retention(&mut self) {
-        let result = self.store.apply_retention(
-            self.config.max_age,
-            self.config.max_rows,
-            SystemTime::now(),
-        );
-        match result {
-            Ok(0) => (),
-            Ok(deleted) => log::info!("History retention removed {deleted} commands"),
+        let expired = self
+            .store
+            .expired(self.config.max_age, self.config.max_rows, SystemTime::now())
+            .and_then(|expired| {
+                self.store.before_deleting(expired.len())?;
+                Ok(expired)
+            });
+        match expired {
+            Ok(expired) => {
+                if !expired.is_empty() {
+                    log::info!("History retention removes {} commands", expired.len());
+                }
+                self.expired = expired;
+            },
             Err(err) => log::error!("History retention failed: {err}"),
         }
     }

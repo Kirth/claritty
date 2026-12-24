@@ -44,6 +44,9 @@ pub struct HistoryConfig {
 
     /// Output kept per command in bytes, 0 to record no output.
     pub max_output_bytes: usize,
+
+    /// Keep an index over the output, for searches with `out:`.
+    pub index_output: bool,
 }
 
 impl Default for HistoryConfig {
@@ -56,6 +59,7 @@ impl Default for HistoryConfig {
             ignore_space_prefix: true,
             redact: Vec::new(),
             max_output_bytes: DEFAULT_CAPTURE_LIMIT,
+            index_output: true,
         }
     }
 }
@@ -82,6 +86,7 @@ impl HistoryConfig {
             max_rows: (self.max_rows != 0).then_some(self.max_rows),
             ignore_space_prefix: self.ignore_space_prefix,
             redact: self.redact.clone(),
+            index_output: self.index_output,
         }
     }
 }
@@ -385,6 +390,7 @@ mod tests {
             ignore_space_prefix = false
             redact = ["secret-[0-9]+"]
             max_output_bytes = 100
+            index_output = false
             "#,
         );
         let expected = StoreConfig {
@@ -394,6 +400,7 @@ mod tests {
             max_rows: Some(7),
             ignore_space_prefix: false,
             redact: vec!["secret-[0-9]+".into()],
+            index_output: false,
         };
         assert_eq!(config.store_config(), expected);
         assert_eq!(config.capture_limit(), 100);
