@@ -73,7 +73,7 @@ run_one() (
   OUT_DIR=$out/$label
   STATE=$out/.state/$label
   rm -rf "$OUT_DIR" "$STATE"
-  mkdir -p "$OUT_DIR" "$STATE/home" "$STATE/cache"
+  mkdir -p "$OUT_DIR" "$STATE/home" "$STATE/cache" "$STATE/bin"
   # Socket paths must stay short (sun_path), so the runtime dir lives in /tmp.
   RUNTIME_DIR=$(mktemp -d /tmp/claritty-shots.XXXXXX)
   START_NS=$(date +%s%N) SHOT_NO=0 PROMPTS_SEEN=0
@@ -146,6 +146,10 @@ EOF
     [ "$BACKEND" = x11 ] || { log "skipped, #@scale needs x11"; exit 0; }
     PAD_X=$((PAD_X * SCALE)) PAD_Y=$((PAD_Y * SCALE))
   fi
+  # Rows of the window that are not part of the grid, and whether they are above it.
+  BAR_LINES=0 BAR_TOP=0
+  ! grep -q '^#@option *status_bar.enabled=true' "$HERE/scenarios/$SCENARIO.sh" || BAR_LINES=1
+  ! grep -q '^#@option *status_bar.position="Top"' "$HERE/scenarios/$SCENARIO.sh" || BAR_TOP=1
   # `#@shell zsh` for zsh with the shell integration as Claritty loads it, `#@shell zsh rprompt`
   # with a right prompt as well.
   read -r shell shell_variant < <(sed -n 's/^#@shell *//p' "$HERE/scenarios/$SCENARIO.sh" | head -n1)
@@ -169,11 +173,12 @@ EOF
   # A clean environment: only what Alacritty needs to reach the display and
   # Mesa, plus a fixed locale and the private home. --ref-test makes Alacritty
   # record all PTY output to ./alacritty.recording (cwd), which wait_for_text
-  # reads; it has no other effect until exit.
+  # reads; it has no other effect until exit. Programs in $STATE/bin go before all others, for
+  # scenarios to replace what Alacritty starts.
   (
     cd "$STATE" || exit 1
     exec env -i \
-      PATH="$PATH" HOME="$HOME_DIR" USER=demo LOGNAME=demo SHELL="$shell" \
+      PATH="$STATE/bin:$PATH" HOME="$HOME_DIR" USER=demo LOGNAME=demo SHELL="$shell" \
       LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC \
       XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" \
       XDG_CACHE_HOME="$STATE/cache" \

@@ -73,6 +73,13 @@ Optional header lines, read before Alacritty starts:
     #@scale 2                           whole-number scale factor (X11 only, skipped on Wayland;
                                         the window must still fit into 1600x1000 pixels)
 
+The status bar is off (`alacritty.toml`), so that its row and the times in it do not change every
+shot. `#@option status_bar.enabled=true` turns it on, with `#@option status_bar.position="Top"` above
+the terminal. The harness reads these two for its geometry; a scenario that changes them later
+sets `BAR_LINES` (0 or 1), `BAR_TOP` and `GRID_LINES` itself. `status-bar-lib.sh` has helpers for it.
+
+A scenario can replace programs that Alacritty starts by putting others in `$STATE/bin`.
+
 ### Helpers
 
 Cells are 0-based `COL LINE`; line 0 is the top line of the window.

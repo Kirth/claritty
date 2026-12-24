@@ -45,6 +45,10 @@ hide_when_typing = false
 [bell]
 duration = 0
 
+# It takes a row and tells the time a command took. The status-bar scenarios turn it on.
+[status_bar]
+enabled = false
+
 # Alacritty's default palette, spelled out so a change of defaults in the fork
 # does not silently change every screenshot.
 [colors.primary]

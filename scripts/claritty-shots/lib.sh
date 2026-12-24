@@ -35,11 +35,11 @@ alacritty_alive() { [ -z "${ALACRITTY_PID:-}" ] || kill -0 "$ALACRITTY_PID" 2>/d
 
 # Refresh WIN_X WIN_Y WIN_W WIN_H and the cell size from the live window.
 # The window is exactly GRID_COLS*cell + 2*padding wide (dynamic_padding is off),
-# so the cell size follows from the window size.
+# so the cell size follows from the window size. The status bar has BAR_LINES rows.
 update_geometry() {
   read -r WIN_X WIN_Y WIN_W WIN_H < <(be_window_geometry) || fail "cannot read window geometry"
   CELL_W=$(( (WIN_W - 2 * PAD_X) / GRID_COLS ))
-  CELL_H=$(( (WIN_H - 2 * PAD_Y) / GRID_LINES ))
+  CELL_H=$(( (WIN_H - 2 * PAD_Y) / (GRID_LINES + BAR_LINES) ))
   [ "$CELL_W" -gt 0 ] && [ "$CELL_H" -gt 0 ] || fail "bad geometry ${WIN_W}x${WIN_H}"
 }
 
@@ -48,7 +48,7 @@ cell_px() {
   local col=$1 line=$2
   [ "$col" -ge 0 ] && [ "$col" -lt "$GRID_COLS" ] && [ "$line" -ge 0 ] && [ "$line" -lt "$GRID_LINES" ] \
     || fail "cell $col,$line is outside the ${GRID_COLS}x${GRID_LINES} grid"
-  echo "$(( WIN_X + PAD_X + col * CELL_W + CELL_W / 2 )) $(( WIN_Y + PAD_Y + line * CELL_H + CELL_H / 2 ))"
+  echo "$(( WIN_X + PAD_X + col * CELL_W + CELL_W / 2 )) $(( WIN_Y + PAD_Y + (line + BAR_LINES * BAR_TOP) * CELL_H + CELL_H / 2 ))"
 }
 
 # --------------------------------------------------------------- the shell
@@ -152,10 +152,11 @@ scroll() { log "scroll $1"; be_scroll "$1"; }
 # resize COLS LINES: resize the window to a grid size and wait for it.
 resize() {
   local cols=$1 lines=$2
+  local width=$(( cols * CELL_W + 2 * PAD_X )) height=$(( (lines + BAR_LINES) * CELL_H + 2 * PAD_Y ))
   log "resize $cols $lines"
-  be_resize $(( cols * CELL_W + 2 * PAD_X )) $(( lines * CELL_H + 2 * PAD_Y ))
+  be_resize "$width" "$height"
   GRID_COLS=$cols GRID_LINES=$lines
-  wait_until "window size ${cols}x${lines}" _window_is $(( cols * CELL_W + 2 * PAD_X )) $(( lines * CELL_H + 2 * PAD_Y ))
+  wait_until "window size ${cols}x${lines}" _window_is "$width" "$height"
   update_geometry
 }
 _window_is() { local x y w h; read -r x y w h < <(be_window_geometry); [ "$w" = "$1" ] && [ "$h" = "$2" ]; }
