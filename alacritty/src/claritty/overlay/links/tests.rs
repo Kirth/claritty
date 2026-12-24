@@ -11,6 +11,7 @@ use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::index::{Line, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::Config as TermConfig;
+use alacritty_terminal::term::guard::GuardKey;
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use claritty_core::scope::is_remote_command;
 
@@ -1055,4 +1056,47 @@ fn no_links_in_uncertain_scopes() {
     assert!(fixture.hover_there(2, 0).is_some());
     assert_eq!(fixture.hover_there(6, 0), None);
     assert!(!fixture.items_there(2, 0).contains(&MenuItem::ChangeDirectory));
+}
+
+/// Commands that links run in production are held back until they are confirmed.
+#[test]
+fn commands_in_production() {
+    use claritty_core::production::Rules;
+
+    use crate::claritty::overlay::{is_held_back, paste_bytes};
+
+    let mut fixture = Fixture::new();
+    let rules = |host: &str| Rules {
+        hosts: vec![host.into()],
+        confirm: vec!["cd *".into(), "ls *".into(), "${EDITOR*".into()],
+        ..Default::default()
+    };
+    fixture.connect();
+    let output = "drwxr-xr-x 2 me me 40 Jan 2 03:04 d\r\n-rw-r--r-- 1 me me 9 Jan 2 03:04 f\r\n";
+    fixture.run_there("ls -l /etc", output);
+    fixture.print(PROMPT);
+    for (host, is_production) in [("jump-*", true), ("prod-*", false)] {
+        let production = Arc::new(rules(host));
+        fixture.terminal.set_options(TermConfig { production, ..Default::default() });
+        let items = [
+            (2, 34, MenuItem::ChangeDirectory),
+            (2, 34, MenuItem::ListContents),
+            (3, 33, MenuItem::EditThere),
+        ];
+        for (line, column, item) in items {
+            let link = fixture.hover_there(line, column).unwrap();
+            let mut actions = Vec::new();
+            fixture.layer.carry_out(item, &link, &mut actions);
+            let [OverlayAction::Paste(text), OverlayAction::WriteToPty(enter)] = &actions[..]
+            else {
+                panic!("{item:?}: {actions:?}");
+            };
+            let text = paste_bytes(text, true);
+            assert!(!is_held_back(&mut fixture.terminal, &text), "{item:?}");
+            assert_eq!(is_held_back(&mut fixture.terminal, enter), is_production, "{item:?}");
+            assert_eq!(fixture.terminal.guard_banner().is_some(), is_production, "{item:?}");
+            // As if the line was deleted.
+            fixture.terminal.guard_key(GuardKey::Clear);
+        }
+    }
 }

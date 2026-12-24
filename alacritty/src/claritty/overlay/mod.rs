@@ -1212,15 +1212,20 @@ pub fn process_pending<T: EventListener, A: ActionContext<T>>(processor: &mut Pr
 fn write_to_shell<T: EventListener, A: ActionContext<T>>(ctx: &mut A, bytes: Vec<u8>) {
     if !bytes.is_empty() {
         ctx.on_terminal_input_start();
-        // Commands from here are asked about like those that are typed.
-        let text = String::from_utf8_lossy(&bytes);
-        let text = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
-        if ctx.terminal_mut().guard_paste(&text) {
+        if is_held_back(ctx.terminal_mut(), &bytes) {
             ctx.mark_dirty();
             return;
         }
         ctx.write_to_pty(bytes);
     }
+}
+
+/// Whether something must not get to the shell yet. Commands from here are asked about like those
+/// that are typed.
+fn is_held_back<T: EventListener>(terminal: &mut Term<T>, bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
+    terminal.guard_paste(&text)
 }
 
 /// What to write to the PTY for [`OverlayAction::Paste`].
