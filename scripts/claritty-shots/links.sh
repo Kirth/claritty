@@ -1,11 +1,16 @@
 # Helpers for the links-* scenarios, sourced by them.
 
-# Start on an empty screen with shell integration, in ~/demo with some extra files.
-links_setup() {
+# Extra files in ~/demo.
+links_files() {
   mkdir -p "$demo/my files" "$demo/docs/img"
   printf 'x\n' > "$demo/my files/it's here.txt"
   printf 'x\n' > "$demo/Meeting Notes.txt"
   find "$demo" -exec touch -h -d '2026-01-02 03:04:05' {} +
+}
+
+# Start on an empty screen with shell integration, in ~/demo with these files.
+links_setup() {
+  links_files
   # Harmless if the harness loaded it already.
   run_in_term "source '$HERE/../../extra/shell-integration/claritty.bash'"
   # Long enough prompts and paths make lines hard to predict.

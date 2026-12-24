@@ -146,9 +146,20 @@ EOF
     [ "$BACKEND" = x11 ] || { log "skipped, #@scale needs x11"; exit 0; }
     PAD_X=$((PAD_X * SCALE)) PAD_Y=$((PAD_Y * SCALE))
   fi
+  # `#@shell zsh` for zsh with the shell integration as Claritty loads it, `#@shell zsh rprompt`
+  # with a right prompt as well.
+  read -r shell shell_variant < <(sed -n 's/^#@shell *//p' "$HERE/scenarios/$SCENARIO.sh" | head -n1)
+  case ${shell:=bash} in
+    bash) shell_config="{ program = \"bash\", args = [\"--noprofile\", \"--rcfile\", \"$HERE/shell/bashrc\", \"-i\"] }" ;;
+    zsh)
+      shell_config='{ program = "zsh", args = [] }'
+      cp "$HERE/shell/zshrc" "$HOME_DIR/.zshrc"
+      [ "$shell_variant" != rprompt ] || echo "RPROMPT='%F{yellow}right %?%f'" >> "$HOME_DIR/.zshrc" ;;
+    *) fail "unknown shell $shell" ;;
+  esac
   opts=(
     -o "window.dimensions.columns=$GRID_COLS" -o "window.dimensions.lines=$GRID_LINES"
-    -o "terminal.shell={ program = \"bash\", args = [\"--noprofile\", \"--rcfile\", \"$HERE/shell/bashrc\", \"-i\"] }"
+    -o "terminal.shell=$shell_config"
   )
   [ -z "$renderer" ] || opts+=(-o "debug.renderer=\"$renderer\"")
   # Extra config per scenario: `#@option key=value` lines.
@@ -162,7 +173,7 @@ EOF
   (
     cd "$STATE" || exit 1
     exec env -i \
-      PATH="$PATH" HOME="$HOME_DIR" USER=demo LOGNAME=demo SHELL=bash \
+      PATH="$PATH" HOME="$HOME_DIR" USER=demo LOGNAME=demo SHELL="$shell" \
       LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC \
       XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" \
       XDG_CACHE_HOME="$STATE/cache" \

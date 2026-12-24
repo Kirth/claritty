@@ -1,0 +1,20 @@
+# zsh inside the screenshot terminal, for scenarios with `#@shell zsh`: a fixed prompt and
+# nothing personal. `run` copies this to ~/.zshrc of the private home. The shell integration is not
+# loaded here, Claritty does that.
+
+HISTFILE= HISTSIZE=1000
+setopt hist_ignore_space
+unsetopt beep
+bindkey -e
+# Pastes would be highlighted differently from typed text.
+zle_highlight=(paste:none)
+
+# Every prompt bumps a counter the harness waits on (see `run_in_term`).
+__claritty_shots_prompt() {
+  echo prompt >> "$CLARITTY_SHOTS_STATE/prompts"
+}
+precmd_functions+=(__claritty_shots_prompt)
+PROMPT='%F{green}demo@claritty%f:%F{blue}%~%f%# '
+
+alias ls='ls --color=auto'
+alias ll='ls -l --color=auto'

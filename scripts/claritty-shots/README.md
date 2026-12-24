@@ -68,6 +68,8 @@ Optional header lines, read before Alacritty starts:
 
     #@size 120x40                       grid size (default 100x30)
     #@option window.opacity=0.9         any `alacritty -o` option, repeatable
+    #@shell zsh                         zsh instead of bash, with the shell integration that Claritty
+                                        loads by itself; `#@shell zsh rprompt` has a right prompt too
     #@scale 2                           whole-number scale factor (X11 only, skipped on Wayland;
                                         the window must still fit into 1600x1000 pixels)
 
@@ -128,7 +130,8 @@ words.
   fixed `~/demo` directory (fixed names, sizes and mtimes), and
   `bash --noprofile --rcfile shell/bashrc`: prompt `demo@claritty:~/demo$`,
   and a `PROMPT_COMMAND` that appends to `$STATE/prompts`, which is what
-  `run_in_term` waits on.
+  `run_in_term` waits on. Scenarios with `#@shell zsh` run zsh with `shell/zshrc`
+  as `~/.zshrc`, the same prompt and aliases.
 - **PTY output.** Alacritty is started with `--ref-test`, which makes its PTY
   reader thread also write every byte it reads to `./alacritty.recording` (the
   harness runs it in `$STATE`). On exit it also writes `grid.json` and friends
