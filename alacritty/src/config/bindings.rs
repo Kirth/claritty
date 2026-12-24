@@ -253,6 +253,12 @@ pub enum Action {
     /// Scroll to the next shell prompt.
     NextPrompt,
 
+    /// Scroll to the previous command that failed.
+    PreviousFailedCommand,
+
+    /// Scroll to the next command that failed.
+    NextFailedCommand,
+
     /// Copy the output of the last finished command to the clipboard.
     CopyLastCommandOutput,
 
@@ -582,6 +588,8 @@ fn common_keybindings() -> Vec<KeyBinding> {
         "-" => KeyLocation::Numpad, ModifiersState::CONTROL;                                             Action::DecreaseFontSize;
         ArrowUp,   ModifiersState::CONTROL | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::PreviousPrompt;
         ArrowDown, ModifiersState::CONTROL | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::NextPrompt;
+        ArrowUp,   ModifiersState::CONTROL | ModifiersState::SHIFT | ModifiersState::ALT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::PreviousFailedCommand;
+        ArrowDown, ModifiersState::CONTROL | ModifiersState::SHIFT | ModifiersState::ALT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::NextFailedCommand;
         "y",       ModifiersState::CONTROL | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::CopyLastCommandOutput;
     )
 }
@@ -645,6 +653,8 @@ pub fn platform_key_bindings() -> Vec<KeyBinding> {
         "-" => KeyLocation::Numpad, ModifiersState::SUPER;                     Action::DecreaseFontSize;
         ArrowUp,   ModifiersState::SUPER | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::PreviousPrompt;
         ArrowDown, ModifiersState::SUPER | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::NextPrompt;
+        ArrowUp,   ModifiersState::SUPER | ModifiersState::SHIFT | ModifiersState::ALT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::PreviousFailedCommand;
+        ArrowDown, ModifiersState::SUPER | ModifiersState::SHIFT | ModifiersState::ALT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::NextFailedCommand;
         "y",       ModifiersState::SUPER | ModifiersState::SHIFT, ~BindingMode::ALT_SCREEN, ~BindingMode::SEARCH; Action::CopyLastCommandOutput;
     )
 }

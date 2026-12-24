@@ -411,6 +411,8 @@ impl<T: EventListener> Execute<T> for Action {
             },
             Action::PreviousPrompt => overlay::jump_to_prompt(ctx, Direction::Left),
             Action::NextPrompt => overlay::jump_to_prompt(ctx, Direction::Right),
+            Action::PreviousFailedCommand => overlay::jump_to_failed(ctx, Direction::Left),
+            Action::NextFailedCommand => overlay::jump_to_failed(ctx, Direction::Right),
             Action::CopyLastCommandOutput => overlay::copy_last_output(ctx),
             Action::ToggleHistorySearch => {
                 if let Some(history) = ctx.display().overlay.layer_mut::<HistoryLayer>() {

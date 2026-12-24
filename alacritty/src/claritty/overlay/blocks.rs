@@ -37,7 +37,7 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use claritty_core::{BlockId, BlockState, RowKind};
 
 use crate::claritty::overlay::{
-    FrameInfo, GridPress, OverlayAction, OverlayLayer, PointerState, Theme,
+    FrameInfo, GridPress, MapMode, OverlayAction, OverlayLayer, PointerState, Theme,
 };
 use crate::config::UiConfig;
 use crate::event::EventProxy;
@@ -82,6 +82,12 @@ pub struct BlocksConfig {
 
     /// Have the shell leave a row for the directory, branch and environment when they change.
     pub context_rows: bool,
+
+    /// When to show the map of all commands in the scrollback at the right edge.
+    pub map: MapMode,
+
+    /// Columns the map covers, one or two.
+    pub map_width: usize,
 }
 
 impl Default for BlocksConfig {
@@ -92,6 +98,8 @@ impl Default for BlocksConfig {
             pinned_header: true,
             hover_actions: true,
             context_rows: true,
+            map: MapMode::default(),
+            map_width: 1,
         }
     }
 }
@@ -460,24 +468,33 @@ impl BlocksLayer {
             self.scroll_rest = 0.;
             return;
         }
-
-        self.scroll_rest += ctx.input(|input| {
-            let lines = input.events.iter().map(|event| match event {
-                egui::Event::MouseWheel { unit, delta, .. } => match unit {
-                    egui::MouseWheelUnit::Line => delta.y * self.scroll_multiplier,
-                    egui::MouseWheelUnit::Point => delta.y / frame.cell_size().y,
-                    egui::MouseWheelUnit::Page => delta.y * frame.screen_lines as f32,
-                },
-                _ => 0.,
-            });
-            lines.sum::<f32>()
-        });
-        let lines = self.scroll_rest.trunc();
-        self.scroll_rest -= lines;
-        if lines != 0. {
-            actions.push(OverlayAction::Scroll(Scroll::Delta(lines as i32)));
-        }
+        actions.extend(wheel_scroll(ctx, frame, self.scroll_multiplier, &mut self.scroll_rest));
     }
+}
+
+/// Scroll the terminal for the wheel events of this frame, which it did not get.
+///
+/// `rest` keeps what does not add up to a whole line yet.
+pub(super) fn wheel_scroll(
+    ctx: &egui::Context,
+    frame: &FrameInfo,
+    multiplier: f32,
+    rest: &mut f32,
+) -> Option<OverlayAction> {
+    *rest += ctx.input(|input| {
+        let lines = input.events.iter().map(|event| match event {
+            egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                egui::MouseWheelUnit::Line => delta.y * multiplier,
+                egui::MouseWheelUnit::Point => delta.y / frame.cell_size().y,
+                egui::MouseWheelUnit::Page => delta.y * frame.screen_lines as f32,
+            },
+            _ => 0.,
+        });
+        lines.sum::<f32>()
+    });
+    let lines = rest.trunc();
+    *rest -= lines;
+    (lines != 0.).then_some(OverlayAction::Scroll(Scroll::Delta(lines as i32)))
 }
 
 impl OverlayLayer for BlocksLayer {
@@ -706,7 +723,7 @@ fn shows_header<T>(term: &Term<T>, visible: &VisibleBlock, status: Status) -> bo
 }
 
 /// The part of a command to show in the header, at most `columns` characters.
-fn header_text(command: &str, columns: usize) -> String {
+pub(super) fn header_text(command: &str, columns: usize) -> String {
     let mut lines = command.lines();
     let mut text: String = lines
         .next()
@@ -847,23 +864,19 @@ impl Look {
         let mut font = theme.monospace.clone();
         font.size *= 0.85;
 
-        let readable = |index: usize| {
-            let contrast =
-                |color: Color32| (color.intensity() - theme.background.intensity()).abs();
-            let (normal, bright) = (theme.ansi[index], theme.ansi[index + 8]);
-            if contrast(bright) > contrast(normal) { bright } else { normal }
-        };
-
         Self {
             stripe: Rect::from_min_max(pos2(x, 0.), pos2(x + width, screen.max.y)),
-            right: grid.max.x.min(screen.max.x - CHIP_MARGIN),
+            right: match frame.reserved_columns {
+                0 => grid.max.x.min(screen.max.x - CHIP_MARGIN),
+                columns => grid.max.x - columns as f32 * cell.x - CHIP_MARGIN,
+            },
             chip_height: (cell.y - 2.).max(1.),
             chip_padding: font.size * 0.45,
             font,
             text: theme.shade(0.85),
             dim: theme.dim(),
-            good: readable(2),
-            bad: readable(1),
+            good: theme.readable_ansi(2),
+            bad: theme.readable_ansi(1),
             running: theme.accent,
             raised: theme.shade(0.07),
             border: theme.shade(0.2),
@@ -999,8 +1012,18 @@ pub fn jump_to_prompt<T: EventListener, A: ActionContext<T>>(ctx: &mut A, direct
         return;
     }
 
-    let vi_mode = term.mode().contains(TermMode::VI);
     let Some((target, delta)) = prompt_jump(term, direction) else { return };
+    scroll_to_prompt(ctx, target, delta);
+}
+
+/// Scroll up by `delta` to have the prompt on line `target` at the top, taking the cursor of vi
+/// mode there.
+pub(super) fn scroll_to_prompt<T: EventListener, A: ActionContext<T>>(
+    ctx: &mut A,
+    target: Line,
+    delta: i32,
+) {
+    let vi_mode = ctx.terminal().mode().contains(TermMode::VI);
     ctx.scroll(Scroll::Delta(delta));
     if vi_mode {
         ctx.terminal_mut().vi_goto_point(Point::new(target, Column(0)));
@@ -1018,9 +1041,12 @@ fn prompt_jump<T>(term: &Term<T>, direction: Direction) -> Option<(Line, i32)> {
         Direction::Right => term.next_prompt(top).unwrap_or(term.bottommost_line()),
     };
 
-    // Prompts on the last screen cannot get to the top.
-    let new_offset = (-target.0).clamp(0, term.history_size() as i32);
-    Some((target, new_offset - offset))
+    Some((target, scroll_delta(target, term.history_size(), offset)))
+}
+
+/// How far to scroll up to have a line at the top. Those on the last screen cannot get there.
+pub(super) fn scroll_delta(target: Line, history: usize, offset: i32) -> i32 {
+    (-target.0).clamp(0, history as i32) - offset
 }
 
 /// Copy the output of the last finished command to the clipboard.

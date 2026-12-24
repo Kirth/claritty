@@ -191,7 +191,7 @@ fn format_modified(modified: SystemTime, now: SystemTime) -> String {
     }
 }
 
-fn format_age(age: Duration) -> String {
+pub fn format_age(age: Duration) -> String {
     const MINUTE: u64 = 60;
     const HOUR: u64 = 60 * MINUTE;
     const DAY: u64 = 24 * HOUR;

@@ -120,6 +120,8 @@
 //! - **Covering the terminal**: what a layer paints in egui's `Background` order does not take
 //!   pointer input. [`OverlayLayer::covers`] tells the layers registered after it which cells are
 //!   hidden that way; they find the answer in [`FrameInfo::pointer_covered`].
+//!   Whole columns at the right edge are announced with [`OverlayLayer::reserved_columns`], for
+//!   others to not draw there.
 //! - **Clicking the terminal**: every layer, visible or not, is offered presses on grid cells
 //!   through [`OverlayLayer::on_grid_press`] before the terminal handles them. A layer that wants
 //!   clicks without taking anything away from text selection uses [`OverlayLayer::on_grid_click`]
@@ -218,6 +220,7 @@ mod gl_state;
 mod history;
 mod input;
 mod links;
+mod map;
 mod status_bar;
 mod theme;
 
@@ -227,6 +230,7 @@ pub use frame::FrameInfo;
 pub use history::HistoryLayer;
 pub use input::handle_window_event;
 pub use links::Links;
+pub use map::{MapMode, jump_to_failed};
 pub use status_bar::{BarPosition, StatusBarConfig, StatusBarLayer};
 pub use theme::{OverlayConfig, Theme};
 
@@ -235,6 +239,7 @@ use damage::{PxRect, ShapeDamage};
 use gl_state::SavedGlState;
 use input::DeferredPress;
 use links::LinksLayer;
+use map::MapLayer;
 
 /// Repaint delays above this are treated as "no repaint needed".
 const MAX_REPAINT_DELAY: Duration = Duration::from_secs(60 * 60);
@@ -248,6 +253,8 @@ pub type CellRange = RangeInclusive<Point<usize>>;
 /// earlier ones [cover](OverlayLayer::covers).
 fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
     let mut layers: Vec<Box<dyn OverlayLayer>> = vec![
+        // First, as the others have to keep clear of it.
+        Box::new(MapLayer::new(config)),
         Box::new(BlocksLayer::new(config)),
         Box::new(ContextLayer::new(config)),
         Box::new(LinksLayer::new(config)),
@@ -332,6 +339,13 @@ pub trait OverlayLayer: Any {
     /// The links make it one of theirs, see [`FrameInfo::chip_directory`].
     fn directory_at(&self, _cell: Point<usize>, _frame: &FrameInfo) -> Option<ChipDirectory> {
         None
+    }
+
+    /// Columns at the right edge this layer covers in this frame. Asked after [`Self::prepare`].
+    ///
+    /// Layers registered later find the most of them in [`FrameInfo::reserved_columns`].
+    fn reserved_columns(&self) -> usize {
+        0
     }
 
     /// A mouse button was pressed on a terminal cell, before the terminal handles it.
@@ -828,6 +842,7 @@ impl Overlay {
                 frame.pointer_covered = true;
                 frame.chip_directory = layer.directory_at(cell, &frame);
             }
+            frame.reserved_columns = frame.reserved_columns.max(layer.reserved_columns());
         }
         let link = self.layers.iter().find_map(|layer| layer.link());
         if link != self.link.as_ref() {

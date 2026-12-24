@@ -803,8 +803,8 @@ This section documents the *[blocks]* table of the configuration file.
 
 With shell integration the terminal knows where the output of a command starts
 and ends. These options control how such command blocks are shown. The
-_PreviousPrompt_, _NextPrompt_ and _CopyLastCommandOutput_ actions work
-independently of them.
+_PreviousPrompt_, _NextPrompt_, _PreviousFailedCommand_, _NextFailedCommand_ and
+_CopyLastCommandOutput_ actions work independently of them.
 
 *enabled* = _true_ | _false_
 
@@ -846,6 +846,33 @@ independently of them.
 	applies to shells started afterwards.
 
 	Default: _true_
+
+*map* = _"Auto"_ | _"Always"_ | _"Never"_
+
+	Show a map of the scrollback on top of the last column, with a mark for
+	every command: red if it failed, green if it succeeded, in the accent color
+	while it runs. Where there is no room for a mark each, failed commands win.
+	A frame shows which part is on the screen.
+
+	Click a mark to scroll to its command, rest the mouse on it to see which one
+	it is, and drag to scroll. While the map is visible, clicks on it do not reach
+	the terminal.
+
+	*Auto*
+		Visible while scrolled up, and for a moment after scrolling back down
+		or after a command failed whose row is out of view.
+	*Always*
+		Visible whenever there is something to scroll to.
+	*Never*
+		Not shown.
+
+	Default: _"Auto"_
+
+*map_width* = _<integer>_
+
+	Number of columns the map covers, _1_ or _2_.
+
+	Default: _1_
 
 # LINKS
 
@@ -1289,9 +1316,14 @@ _https://docs.rs/winit/latest/winit/keyboard/enum.Key.html#variant.Dead_
 			Start a backward buffer search.
 		*PreviousPrompt*
 			Scroll the previous shell prompt to the top of the window. Needs
-			the shell integration, like the next two.
+			the shell integration, like the next four.
 		*NextPrompt*
 			Scroll the next shell prompt to the top of the window.
+		*PreviousFailedCommand*
+			Scroll the previous command that failed to the top of the window.
+			Shows the map of commands for a moment, see *BLOCKS*.
+		*NextFailedCommand*
+			Scroll the next command that failed to the top of the window.
 		*CopyLastCommandOutput*
 			Copy the output of the last finished command to the clipboard.
 		*ToggleHistorySearch*

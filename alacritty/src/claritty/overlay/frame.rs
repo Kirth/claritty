@@ -58,6 +58,9 @@ pub struct FrameInfo {
     /// The [status bar](super::StatusBarLayer), in points. It is outside of the grid, at the top
     /// or bottom edge of the window.
     pub status_bar: Option<Rect>,
+    /// Columns at the right edge covered by layers registered before this one, to keep clear of.
+    /// See [`OverlayLayer::reserved_columns`](super::OverlayLayer::reserved_columns).
+    pub reserved_columns: usize,
     /// Colors and fonts derived from the terminal configuration.
     pub theme: Theme,
 }
@@ -100,6 +103,7 @@ impl FrameInfo {
             search_active: false,
             terminal_hint: false,
             status_bar,
+            reserved_columns: 0,
             theme,
         }
     }

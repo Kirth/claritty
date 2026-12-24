@@ -68,8 +68,10 @@ pub(super) mod resolve;
 mod root;
 mod row;
 
+pub(super) use card::format_age;
 pub use config::{Links, MenuButton};
 pub(super) use menu::abbreviate_home;
+pub(super) use menu::{MARGIN, SMALL, paint_frame};
 
 use card::Card;
 use command::Editor;

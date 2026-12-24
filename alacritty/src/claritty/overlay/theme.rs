@@ -114,6 +114,14 @@ impl Theme {
         self.ansi[3]
     }
 
+    /// The normal or bright variant of an ANSI color, `0..8`, whichever has more contrast to the
+    /// background.
+    pub fn readable_ansi(&self, index: usize) -> Color32 {
+        let contrast = |color: Color32| (color.intensity() - self.background.intensity()).abs();
+        let (normal, bright) = (self.ansi[index], self.ansi[index + 8]);
+        if contrast(bright) > contrast(normal) { bright } else { normal }
+    }
+
     /// Muted text color, for secondary information.
     pub fn dim(&self) -> Color32 {
         mix(self.background, self.foreground, 0.6)
