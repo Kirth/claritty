@@ -1574,7 +1574,7 @@ impl<T: EventListener> Term<T> {
             ScopeMark::Up { id } => {
                 let index = self.blocks.scopes.position(&id);
                 if let Some(scope) = index.and_then(|index| self.blocks.scopes.get_mut(index)) {
-                    scope.is_connected = Some(true);
+                    scope.connect();
                 }
             },
             ScopeMark::Exit { id, status, reason } => {
@@ -1584,6 +1584,18 @@ impl<T: EventListener> Term<T> {
                 }
             },
             ScopeMark::Here { id, shell } => self.shell_reported(id, shell),
+            ScopeMark::Ready { id, will_report, shell } => {
+                let index = self.blocks.scopes.position(&id).filter(|index| *index > 0);
+                if let Some(scope) = index.and_then(|index| self.blocks.scopes.get_mut(index)) {
+                    scope.ready(will_report, shell);
+                }
+            },
+            ScopeMark::Ask { .. } if alt_screen => debug!("Ignoring question about a scope"),
+            ScopeMark::Ask { id } => {
+                if let Some(answer) = self.blocks.scopes.answer(&id) {
+                    self.event_proxy.send_event(Event::PtyWrite(answer));
+                }
+            },
         }
     }
 
@@ -1897,9 +1909,9 @@ mod tests {
     /// Start of a context row.
     const K: &str = "\x1b]133;P;k=c\x07";
 
-    /// Event listener keeping finished command records.
+    /// Event listener keeping finished command records, and what was sent to the shell.
     #[derive(Clone, Default)]
-    struct Recorder(Arc<Mutex<Vec<Arc<CommandRecord>>>>);
+    struct Recorder(Arc<Mutex<Vec<Arc<CommandRecord>>>>, Arc<Mutex<Vec<String>>>);
 
     impl Recorder {
         fn records(&self) -> Vec<Arc<CommandRecord>> {
@@ -1909,8 +1921,10 @@ mod tests {
 
     impl EventListener for Recorder {
         fn send_event(&self, event: Event) {
-            if let Event::CommandFinished(record) = event {
-                self.0.lock().unwrap().push(record);
+            match event {
+                Event::CommandFinished(record) => self.0.lock().unwrap().push(record),
+                Event::PtyWrite(text) => self.1.lock().unwrap().push(text),
+                _ => (),
             }
         }
     }
@@ -1973,6 +1987,11 @@ mod tests {
 
         fn records(&self) -> Vec<Arc<CommandRecord>> {
             self.recorder.records()
+        }
+
+        /// What the terminal sent to the shell.
+        fn answers(&self) -> Vec<String> {
+            std::mem::take(&mut *self.recorder.1.lock().unwrap())
         }
 
         fn last_record(&self) -> Arc<CommandRecord> {
@@ -3947,6 +3966,12 @@ mod tests {
             "\x1b]133;P;k=scope;enter=id=c&kind=nix\x07",
             "\x1b]133;P;k=scope;enter=id=d&kind=sudo&si=0\x07",
             "\x1b]133;P;k=scope;up=id=b\x07",
+            "\x1b]133;P;k=scope;ready=id=a&si=1&shell=bash\x07",
+            "\x1b]133;P;k=scope;ready=id=b&si=0\x07",
+            "\x1b]133;P;k=scope;ask=id=a\x07",
+            "\x1b]133;P;k=scope;ask=id=b\x07",
+            "\x1b]133;P;k=scope;ask=id=r\x07",
+            "\x1b]133;P;k=scope;ask=id=unknown\x07",
             "\x1b]133;P;k=scope;exit=id=a&reason=lost&status=255\x07",
             "\x1b]133;P;k=scope;exit=id=b&reason=exit&status=1\x07",
             "\x1b]133;P;k=scope;exit=id=d\x07",
@@ -4050,6 +4075,16 @@ mod tests {
             if step % check_every == 0 {
                 h.check_invariants();
             }
+        }
+
+        // Nothing but answers, and those are about scopes the terminal knows.
+        for answer in h.answers() {
+            let rest = answer.strip_prefix("\x1b]133;P;k=scope;id=").expect(&answer);
+            let (id, rest) = rest.split_once(";state=").expect(&answer);
+            let (state, rest) = rest.split_once(";age=").expect(&answer);
+            assert!(["a", "b"].contains(&id), "{answer:?}");
+            assert!(["none", "auth", "ready"].contains(&state), "{answer:?}");
+            assert!(rest.strip_suffix('\x07').unwrap().parse::<u64>().is_ok(), "{answer:?}");
         }
 
         let rows = h.term.primary_grid().total_lines();
@@ -4207,6 +4242,60 @@ mod tests {
         h.feed(&scope("enter=id=a&kind=ssh&host=nowhere&up=0"));
         h.feed(&scope("exit=id=a&status=255&reason=lost"));
         assert_eq!(h.term.scope(ScopeId(1)).unwrap().end.unwrap().reason, ScopeReason::Failed);
+    }
+
+    #[test]
+    fn questions_about_scopes() {
+        let mut h = Harness::new(40, 20);
+        let answer = |state| vec![format!("\x1b]133;P;k=scope;id=a;state={state};age=0\x07")];
+        let ask = scope("ask=id=a");
+        h.start("r", "ssh box");
+        h.feed(&ask);
+        assert!(h.answers().is_empty());
+        h.feed(&scope("enter=id=a&kind=ssh&host=box&up=0"));
+        h.feed(&ask);
+        assert_eq!(h.answers(), answer("none"));
+        h.feed(&scope("up=id=a"));
+        h.feed(&ask);
+        assert_eq!(h.answers(), answer("auth"));
+        h.feed(&scope("ready=id=a&si=0&shell=sh"));
+        assert_eq!(h.term.current_scope().integration, Integration::Absent);
+        h.feed(&format!("\x1b[?1049h{ask}\x1b[?1049l"));
+        assert!(h.answers().is_empty());
+        h.feed(&ask);
+        assert_eq!(h.answers(), answer("ready"));
+
+        // Not for the first shell, the name a shell gave itself, or what is closed.
+        h.feed(&scope("here=id=other"));
+        h.feed(&format!("{}{}", scope("ask=id=r"), scope("ask=id=other")));
+        h.feed(&scope("exit=id=a&status=0&reason=exit"));
+        h.feed(&ask);
+        assert!(h.answers().is_empty());
+
+        // There is an end to it.
+        h.feed(&scope("enter=id=a&kind=ssh"));
+        h.feed(&ask.repeat(100));
+        assert_eq!(h.answers().len(), 4);
+        for i in 0..100 {
+            h.feed(&scope(&format!("enter=id=e{i}&kind=ssh")));
+            h.feed(&scope(&format!("ask=id=e{i}")));
+            h.feed(&scope(&format!("exit=id=e{i}")));
+        }
+        assert!(h.answers().len() <= 32);
+        h.check_invariants();
+    }
+
+    #[test]
+    fn integration_that_is_on_its_way() {
+        let mut h = Harness::new(40, 20);
+        h.start("r", "ssh box");
+        h.feed(&scope("enter=id=a&kind=ssh&host=box&up=0"));
+        h.feed(&scope("ready=id=a&si=1&shell=bash"));
+        let state = h.term.current_scope();
+        assert_eq!((state.integration, state.is_connected), (Integration::Present, Some(true)));
+        h.prompt();
+        assert_eq!(h.active_command(), Some(("", BlockState::Prompt)));
+        h.check_invariants();
     }
 
     #[test]

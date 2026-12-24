@@ -24,6 +24,7 @@ version = "0.2.4-dev"
 
 [dependencies]
 ahash = { version = "0.8.6", features = ["no-rng"] }
+base64 = "0.22.0"
 bitflags = "2.2.1"
 clap = { version = "4.2.7", features = ["derive", "env"] }
 claritty_core = { path = "../claritty_core" }
@@ -33,6 +34,7 @@ crossfont = "0.8.1"
 egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
 egui-winit = { version = "0.37.0", default-features = false }
 egui_glow = { version = "0.37.0", default-features = false }
+flate2 = "1"
 glow = "0.17.0"
 glutin = { version = "0.32.2", default-features = false, features = ["egl", "wgl"] }
 home = "0.5.5"

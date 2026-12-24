@@ -16,6 +16,11 @@
 //! - `exit`: the shell of the scope `id` is gone, with `status` and a `reason` (a [`ScopeReason`]).
 //! - `here`: the shell of the scope `id` is about to show a prompt. Scopes started from it are left
 //!   at that point, no matter what. `shell` is its name.
+//! - `ready`: the integration that was sent along with a connection arrived on the other side, for the
+//!   scope `id`. `si` is `0` if the shell there does not load it, `shell` is its name.
+//! - `ask`: how far did the scope `id` get? The only mark with an answer, which goes to the program
+//!   that asked: `OSC 133 ; P ; k=scope ; id=ID ; state=STATE ; age=SECONDS BEL`. `STATE` is a
+//!   [`ScopeProgress`], and `SECONDS` is the time since `up`. There is none if the scope is not open.
 //!
 //! An `id` is anything of up to [`MAX_SCOPE_ID_BYTES`] letters, digits, `-` and `_`. It should be
 //! random.
@@ -119,6 +124,28 @@ impl ScopeReason {
     }
 }
 
+/// How far the shell of a scope got, the answer to [`ScopeMark::Ask`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScopeProgress {
+    /// Nothing was heard of it.
+    None,
+    /// The connection was made.
+    Connected,
+    /// The shell, or what starts it, reported.
+    Ready,
+}
+
+impl ScopeProgress {
+    /// Name in the wire format.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Connected => "auth",
+            Self::Ready => "ready",
+        }
+    }
+}
+
 /// Where the shell of a scope is. Any program can send this, so it is nothing but text to show.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScopeTarget {
@@ -217,6 +244,8 @@ pub enum ScopeMark {
     Up { id: String },
     Exit { id: String, status: Option<i32>, reason: ScopeReason },
     Here { id: String, shell: Option<String> },
+    Ready { id: String, will_report: bool, shell: Option<String> },
+    Ask { id: String },
 }
 
 impl ScopeMark {
@@ -225,7 +254,7 @@ impl ScopeMark {
         let (what, encoded) = options.iter().find_map(|option| {
             let separator = option.iter().position(|byte| *byte == b'=')?;
             let what = &option[..separator];
-            let is_known = matches!(what, b"enter" | b"up" | b"exit" | b"here");
+            let is_known = matches!(what, b"enter" | b"up" | b"exit" | b"here" | b"ready" | b"ask");
             is_known.then_some((what, &option[separator + 1..]))
         })?;
 
@@ -276,6 +305,8 @@ impl ScopeMark {
             },
             b"up" => Self::Up { id },
             b"exit" => Self::Exit { id, status, reason },
+            b"ready" => Self::Ready { id, will_report: may_report, shell },
+            b"ask" => Self::Ask { id },
             _ => Self::Here { id, shell },
         })
     }
@@ -470,6 +501,11 @@ mod tests {
         assert_eq!(parse("up=id=a"), Some(ScopeMark::Up { id: id() }));
         let here = ScopeMark::Here { id: id(), shell: Some("zsh".into()) };
         assert_eq!(parse("here=id=a&shell=zsh"), Some(here));
+        for (si, will_report) in [("0", false), ("1", true)] {
+            let ready = ScopeMark::Ready { id: id(), will_report, shell: Some("bash".into()) };
+            assert_eq!(parse(&format!("ready=id=a&si={si}&shell=bash")), Some(ready));
+        }
+        assert_eq!(parse("ask=id=a"), Some(ScopeMark::Ask { id: id() }));
         for reason in ScopeReason::ALL {
             let mark = parse(&format!("exit=id=a&status=255&reason={}", reason.name()));
             assert_eq!(mark, Some(ScopeMark::Exit { id: id(), status: Some(255), reason }));
@@ -492,6 +528,8 @@ mod tests {
             "here=id=%C3%A4",
             "leave=id=a",
             "exit=status=1",
+            "ready=si=1",
+            "ask=id=a%07b",
         ] {
             assert_eq!(parse(mark), None, "{mark}");
         }

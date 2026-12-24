@@ -14,8 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use claritty_core::scope::ScopeEnter;
 use claritty_core::{
-    BlockId, ScopeId, ScopeKind, ScopeLevel, ScopeReason, ScopeTarget, ShellEnvironment,
-    WorkingDirectory,
+    BlockId, ScopeId, ScopeKind, ScopeLevel, ScopeProgress, ScopeReason, ScopeTarget,
+    ShellEnvironment, WorkingDirectory,
 };
 
 use crate::term::blocks::Active;
@@ -26,6 +26,14 @@ pub const MAX_OPEN_SCOPES: usize = 16;
 
 /// Most closed scopes to remember.
 pub const MAX_CLOSED_SCOPES: usize = 256;
+
+/// Most questions about a single scope that are answered. Its wrapper has one.
+const MAX_ANSWERS: u8 = 4;
+
+/// Most questions answered within [`ANSWER_PERIOD`]. Output can ask as well, by opening scopes just
+/// for that.
+const MAX_ANSWERS_PER_PERIOD: u32 = 16;
+const ANSWER_PERIOD: Duration = Duration::from_secs(1);
 
 /// Whether the shell of a scope reports its commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +88,15 @@ pub struct Scope {
 
     started: Instant,
 
+    /// When the connection was made, as far as somebody said so.
+    connected: Option<Instant>,
+
+    /// What starts the shell on the other side of a connection was there.
+    is_ready: bool,
+
+    /// Questions about it that were answered.
+    answers: u8,
+
     /// Identifiers in the wire format: as announced, and what the shell calls itself.
     announced: Option<String>,
     reported: Option<String>,
@@ -94,6 +111,38 @@ impl Scope {
     /// Whether the shell said who it is, which it does at every prompt.
     pub(super) fn is_reporting(&self) -> bool {
         self.reported.is_some()
+    }
+
+    /// The connection was made.
+    pub(super) fn connect(&mut self) {
+        self.is_connected = Some(true);
+        self.connected.get_or_insert_with(Instant::now);
+    }
+
+    /// The integration arrived where the shell is, which loads it if `will_report`.
+    pub(super) fn ready(&mut self, will_report: bool, shell: Option<String>) {
+        self.connect();
+        self.is_ready = true;
+        if will_report {
+            self.integration = Integration::Present;
+        } else if self.reported.is_none() {
+            self.integration = Integration::Absent;
+        }
+        if self.kind == ScopeKind::Shell && self.target.name.is_none() {
+            self.target.name = shell;
+        }
+    }
+
+    /// How far it got, and the time since it was connected.
+    fn progress(&self) -> (ScopeProgress, Duration) {
+        let progress = if self.is_ready || self.reported.is_some() {
+            ScopeProgress::Ready
+        } else if self.connected.is_some() {
+            ScopeProgress::Connected
+        } else {
+            ScopeProgress::None
+        };
+        (progress, self.connected.map(|connected| connected.elapsed()).unwrap_or_default())
     }
 
     /// The shell of the scope is there, and calls itself `id`.
@@ -136,6 +185,9 @@ pub(super) struct Scopes {
     open: Vec<Frame>,
     closed: VecDeque<Scope>,
     next_id: u64,
+
+    /// Start of the current [`ANSWER_PERIOD`], and the answers given in it.
+    answers: Option<(Instant, u32)>,
 }
 
 impl Scopes {
@@ -155,12 +207,15 @@ impl Scopes {
             failures: 0,
             end: None,
             started: Instant::now(),
+            connected: None,
+            is_ready: false,
+            answers: 0,
             announced: None,
             reported: None,
         };
         let outside = Surroundings::default();
         let root = Frame { scope: root, outside, suspended: None, has_directory: false };
-        Self { open: vec![root], closed: VecDeque::new(), next_id: 1 }
+        Self { open: vec![root], closed: VecDeque::new(), next_id: 1, answers: None }
     }
 
     /// Open scopes, outermost first.
@@ -200,6 +255,26 @@ impl Scopes {
     pub fn position(&self, name: &str) -> Option<usize> {
         let is_name = |known: &Option<String>| known.as_deref() == Some(name);
         self.open().rposition(|scope| is_name(&scope.announced) || is_name(&scope.reported))
+    }
+
+    /// Answer to a question about an open scope by the identifier it was announced with, if there is
+    /// one. That is all in it that is not from here, and consists of letters, digits, `-` and `_`.
+    pub fn answer(&mut self, name: &str) -> Option<String> {
+        let now = Instant::now();
+        let (start, answers) = self
+            .answers
+            .filter(|(start, _)| now.duration_since(*start) < ANSWER_PERIOD)
+            .unwrap_or((now, 0));
+        let mut frames = self.open.iter_mut().rev();
+        let scope = &mut frames.find(|frame| frame.scope.announced.as_deref() == Some(name))?.scope;
+        if answers >= MAX_ANSWERS_PER_PERIOD || scope.answers >= MAX_ANSWERS {
+            return None;
+        }
+        scope.answers += 1;
+        self.answers = Some((start, answers + 1));
+        let (progress, age) = scope.progress();
+        let (progress, age) = (progress.name(), age.as_secs());
+        Some(format!("\x1b]133;P;k=scope;id={name};state={progress};age={age}\x07"))
     }
 
     /// Whether a block is that of a command whose scope is still open.
@@ -257,6 +332,9 @@ impl Scopes {
             failures: 0,
             end: None,
             started: Instant::now(),
+            connected: None,
+            is_ready: false,
+            answers: 0,
             announced: None,
             reported: None,
         };

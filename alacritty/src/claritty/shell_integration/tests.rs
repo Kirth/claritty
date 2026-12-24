@@ -25,6 +25,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use super::*;
 
 mod prompt;
+mod remote;
 mod scopes;
 
 /// Only bounds how long a failing test hangs, nothing waits for it to pass.

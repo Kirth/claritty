@@ -52,11 +52,13 @@ fn home(rc: &str, startup: &str) -> Home {
     home
 }
 
-/// Start a shell that finds the programs in `~/bin` first, and wait for its first prompt.
-fn start(name: &str, home: &Home, env: &[(&str, &str)]) -> Option<Session> {
+/// Start a shell that finds the programs in `~/bin` first, and wait for its first prompt. Nothing is
+/// loaded on other hosts unless `env` says so.
+pub(super) fn start(name: &str, home: &Home, env: &[(&str, &str)]) -> Option<Session> {
     let shell = find_shell(name)?;
     let path = format!("{}/bin:{}", home.path().display(), std::env::var("PATH").unwrap());
     let mut all = home.env(&[("PATH", &path), ("SHELL", "/bin/sh"), ("USER", "me")]);
+    all.insert(ENV_SCOPES_REMOTE.into(), "0".into());
     all.extend(env.iter().map(|(key, value)| (key.to_string(), value.to_string())));
     let mut session = Session::start(&shell, &[], home, all, true);
     prompt(&mut session, name);
@@ -68,7 +70,7 @@ fn prompt(session: &mut Session, what: &str) {
 }
 
 /// Run a command to its end and return its block.
-fn run(session: &mut Session, command: &str) -> Block {
+pub(super) fn run(session: &mut Session, command: &str) -> Block {
     let last = |session: &Session| session.term.blocks().last_finished().map(|block| block.id);
     let before = last(session);
     session.send(&format!("{command}\r"));
@@ -79,7 +81,7 @@ fn run(session: &mut Session, command: &str) -> Block {
 }
 
 /// Run something that opens a scope, and wait for its first prompt.
-fn enter(session: &mut Session, command: &str) -> Scope {
+pub(super) fn enter(session: &mut Session, command: &str) -> Scope {
     let before = session.term.current_scope().id;
     session.send(&format!("{command}\r"));
     let start = Instant::now();
@@ -94,15 +96,15 @@ fn enter(session: &mut Session, command: &str) -> Scope {
 }
 
 /// The scope a block opened.
-fn launched(session: &Session, block: &Block) -> Option<Scope> {
+pub(super) fn launched(session: &Session, block: &Block) -> Option<Scope> {
     session.term.scope(block.launched?).cloned()
 }
 
-fn output(session: &Session, block: &Block) -> String {
+pub(super) fn output(session: &Session, block: &Block) -> String {
     session.term.block_output_text(block.id).unwrap_or_default()
 }
 
-fn for_all_shells(test: impl Fn(&str, &str) + Sync) {
+pub(super) fn for_all_shells(test: impl Fn(&str, &str) + Sync) {
     std::thread::scope(|scope| {
         for (shell, rc) in SHELLS {
             let test = &test;
@@ -387,7 +389,8 @@ fn scopes_environment() {
 
     let config: UiConfig = toml::from_str(
         "[scopes]\nwrap_ssh = false\nkeepalive = false\nssh_exclude = ['a*', 'b c', '']\n\
-         remote_exclude = ['x', 'y?']\nremote_integration = false",
+         remote_exclude = ['x', 'y?']\nremote_integration = false\n\
+         remote_remember_failures = false\nremote_motd = false",
     )
     .unwrap();
     let env = scopes_env(&config.scopes);
@@ -396,4 +399,7 @@ fn scopes_environment() {
     assert_eq!(env[ENV_SCOPES_SSH_EXCLUDE], "a*");
     assert_eq!(env[ENV_SCOPES_REMOTE], "0");
     assert_eq!(env[ENV_SCOPES_REMOTE_EXCLUDE], "x y?");
+    for name in [ENV_SCOPES_REMOTE_REMEMBER, ENV_SCOPES_REMOTE_MOTD] {
+        assert_eq!((&*defaults[name], &*env[name]), ("1", "0"));
+    }
 }

@@ -470,12 +470,137 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         end </dev/null 2>/dev/null
     end
 
-    # Hook for loading the integration into the shell on the other side. It is called with the id of
-    # the scope, the host as typed, its address, the user and the port, and can set two global lists:
-    # options for ssh in __claritty_bootstrap_options, and a command to run over there in
-    # __claritty_bootstrap_command. The shell started by that has to have CLARITTY_SI_SCOPE set to the
-    # id. For now this does nothing.
+    # --- Loading the integration on other hosts (docs/remote-integration.md) ---
+    #
+    # ssh gets a command that starts the shell there with the integration loaded. All of it is in that
+    # command: the file `carry` in the integration directory has two lines. The first is a small script
+    # in plain text, which unpacks the second. That is a compressed script which holds claritty.bash and
+    # claritty.zsh. There is none for a fish on the other side.
+
+    # Hook of the wrapper for ssh. It is called with the id of the scope, the host as typed, its address,
+    # the user and the port, and can set two global lists: options for ssh in
+    # __claritty_bootstrap_options, and a command to run over there in __claritty_bootstrap_command. If
+    # it does not, __claritty_remote_reason says why the connection is a plain one.
     function __claritty_ssh_bootstrap_args
+        set -l key "$argv[4]@$argv[3]:$argv[5]"
+        # The first is what forges use. There is no shell, and they complain about commands.
+        set -l patterns "git@* $CLARITTY_SCOPES_REMOTE_EXCLUDE"
+        set -l file "$CLARITTY_SHELL_INTEGRATION_DIR/carry"
+        set -l carry
+        set -g __claritty_remote_key $key
+        set -g __claritty_remote_reason
+        if test -z "$argv[3]"
+            # ssh could not make sense of the arguments or took too long.
+            set __claritty_remote_reason config
+        else if __claritty_matches "$argv[4]@$argv[3]" "$patterns"
+            or __claritty_matches "$argv[4]@$argv[2]" "$patterns"
+            set __claritty_remote_reason excluded
+        else if __claritty_remote_has_failed $key
+            set __claritty_remote_reason failed-before
+        else
+            test -r "$file"; and set carry (command cat -- $file)
+            test (count $carry) -eq 2; or set __claritty_remote_reason nothing-to-send
+        end
+        test -z "$__claritty_remote_reason"; or return 0
+
+        set -l vars SCOPE=$argv[1]
+        for name in CONTEXT_ROWS PROMPT PROMPT_SYMBOL PROMPT_SYMBOL_ROOT PROMPT_ACCENT PROMPT_ERROR \
+            SCOPES SCOPES_WRAP SCOPES_KEEPALIVE SCOPES_SSH_EXCLUDE SCOPES_REMOTE SCOPES_REMOTE_EXCLUDE \
+            SCOPES_REMOTE_REMEMBER SCOPES_REMOTE_MOTD
+            set -l variable CLARITTY_$name
+            test -n "$$variable"
+            and set vars "$vars&$name="(string escape --style=url -- "$$variable")
+        end
+        # The shell of the user over there may be any, so there is nothing in this that one of them would
+        # expand between single quotes.
+        set -l command "exec sh -c '$carry[1]' sh '$carry[2]' '$vars'"
+        if test (string length -- $command) -gt 32000
+            set __claritty_remote_reason too-long
+            return 0
+        end
+        set -g __claritty_bootstrap_command $command
+        set -g __claritty_bootstrap_options -t
+    end
+
+    # Whether the command from above did not get to run although there was a connection, and it makes
+    # sense to connect again without it. $argv[1] is the scope, $argv[2] the status of ssh, $argv[3] how
+    # many seconds it took, and the rest are its arguments.
+    function __claritty_remote_was_refused
+        # Killed, or it took longer than servers wait for a login, so somebody made use of it.
+        test $argv[2] -ge 128; and test $argv[2] -ne 255; and return 1
+        test $argv[3] -lt 130; or return 1
+        # Its state, and the seconds since the login.
+        set -l progress (__claritty_remote_ask $argv[1])
+        if test "$progress[1]" = none
+            and command ssh -O check $argv[4..-1] </dev/null >/dev/null 2>&1
+            # ssh does not tell about the login if it used the connection of another one.
+            set progress auth $argv[3]
+        end
+        test "$progress[1]" = auth; or return 1
+        __claritty_remote_remember $__claritty_remote_key
+        # It may have been a menu, for example, which should not start all over.
+        test "$progress[2]" -lt 5
+    end
+
+    # Ask the terminal how far scope $argv[1] got. Prints `none`, `auth` or `ready`, and the seconds since
+    # the login, or nothing without an answer. The `read` of fish is a line editor, so this takes a sh.
+    function __claritty_remote_ask
+        set -l reply (command sh -c '
+            modes=$(stty -g) || exit
+            stty -echo -icanon min 0 time 20
+            printf "\033]133;P;k=scope;ask=id=%s\007" "$1" >/dev/tty
+            end=$(printf "\007") reply=
+            while part=$(dd bs=256 count=1 2>/dev/null) && [ -n "$part" ]; do
+                reply=$reply$part
+                case $reply in *"$end"*) break ;; esac
+            done
+            stty "$modes"
+            printf %s "$reply"
+        ' sh $argv[1] 2>/dev/null | string collect)
+        string match -r -- ";id=$argv[1];state=([a-z]+);age=([0-9]+)" "$reply" | string match -v '*;*'
+    end
+
+    # Print the file with hosts that refused, if they are to be remembered there.
+    function __claritty_remote_file
+        test "$CLARITTY_SCOPES_REMOTE_REMEMBER" != 0; or return 1
+        set -l base "$XDG_STATE_HOME"
+        test -n "$base"; or set base "$HOME/.local/state"
+        string match -q '/*' -- $base; and printf '%s\n' $base/claritty/remote-refused
+    end
+
+    # Whether host $argv[1], as `user@address:port`, refused before.
+    function __claritty_remote_has_failed
+        contains -- $argv[1] $__claritty_remote_failed; and return 0
+        set -l file (__claritty_remote_file); and test -r $file; or return 1
+        set -l now (command date +%s)
+        while read -l time name
+            # For 30 days.
+            test "$name" = $argv[1]; and string match -rq '^[0-9]+$' -- "$time"
+            and test (math $now - $time) -lt 2592000; and return 0
+        end <$file
+        return 1
+    end
+
+    # Remember that host $argv[1] refused.
+    function __claritty_remote_remember
+        string match -rq '\s' -- $argv[1]; and return 0
+        set -ga __claritty_remote_failed $argv[1]
+        set -l file (__claritty_remote_file); or return 0
+        set -l now (command date +%s)
+        set -l lines
+        if test -r $file
+            while read -l time name
+                test "$name" != $argv[1]; and string match -rq '^[0-9]+$' -- "$time"
+                and test (math $now - $time) -lt 2592000; and set -a lines "$time $name"
+            end <$file
+        end
+        set -a lines "$now $argv[1]"
+        # Private, and replaced in one go.
+        printf '%s\n' $lines[-200..-1] | command sh -c '
+            umask 077
+            mkdir -p -- "${1%/*}" && cat >"$1.$$" && mv -f -- "$1.$$" "$1"
+        ' sh $file 2>/dev/null
+        return 0
     end
 
     # Print the value for $argv[1] in the configuration that follows, unless that is `none`.
@@ -536,6 +661,15 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
             and not __claritty_matches "$address" "$CLARITTY_SCOPES_REMOTE_EXCLUDE"
             __claritty_ssh_bootstrap_args $id "$host" "$address" "$user" "$port"
         end
+        # Left out above if there may be a connection already. Here it does no harm: without it, the shell
+        # on the other side still says that it is there.
+        if set -q __claritty_bootstrap_command[1]; and test -z "$pending"
+            and contains -- 'permitlocalcommand no' $config
+            and test -z (__claritty_ssh_value localcommand $config)""
+            and string match -rq '(?:^|/)(?:sh|bash|zsh|fish|dash|ksh)$' -- "$SHELL"
+            set -a __claritty_bootstrap_options -o PermitLocalCommand=yes \
+                -o "LocalCommand=printf '\\033]133;P;k=scope;up=id=$id\\007'"
+        end
 
         # The user is only of interest if it is not the same.
         set -l label $host
@@ -544,8 +678,15 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         __claritty_scope_enter $id ssh label "$label" host "$host" user "$user" addr "$address" \
             port "$port" via (__claritty_ssh_value proxyjump $config | string collect --allow-empty) \
             up "$pending"
+        set -l started (command date +%s)
         command ssh $added $__claritty_bootstrap_options $argv $__claritty_bootstrap_command
         set -l ret $status
+        if set -q __claritty_bootstrap_command[1]
+            and __claritty_remote_was_refused $id $ret (math (command date +%s) - $started) $argv
+            printf 'claritty: %s did not accept the shell integration, connecting plainly (add it to scopes.remote_exclude to skip this)\n' $host
+            command ssh $added $argv
+            set ret $status
+        end
         __claritty_scope_exit $id $ret connection
         return $ret
     end
@@ -646,7 +787,8 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
             for key in CLARITTY_SHELL_INTEGRATION_DIR CLARITTY_CONTEXT_ROWS CLARITTY_PROMPT \
                 CLARITTY_PROMPT_SYMBOL CLARITTY_PROMPT_SYMBOL_ROOT CLARITTY_PROMPT_ACCENT \
                 CLARITTY_PROMPT_ERROR CLARITTY_SCOPES CLARITTY_SCOPES_WRAP CLARITTY_SCOPES_KEEPALIVE \
-                CLARITTY_SCOPES_SSH_EXCLUDE CLARITTY_SCOPES_REMOTE CLARITTY_SCOPES_REMOTE_EXCLUDE
+                CLARITTY_SCOPES_SSH_EXCLUDE CLARITTY_SCOPES_REMOTE CLARITTY_SCOPES_REMOTE_EXCLUDE \
+                CLARITTY_SCOPES_REMOTE_REMEMBER CLARITTY_SCOPES_REMOTE_MOTD
                 test -n "$$key"; and set line "$line"export" $key="(__claritty_quote "$$key")'; '
             end
             set line "$line"CLARITTY_SI_SCOPE="$id; . "(__claritty_quote $dir/claritty.bash)'; return'

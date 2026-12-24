@@ -13,6 +13,14 @@
 #
 # Nothing here starts a process at a prompt.
 
+# Sent here by the ssh of another shell with the integration. Keep what is needed to go on to the next
+# host in memory, and leave nothing behind.
+if [[ ${CLARITTY_SI_REMOTE_DIR-} == */claritty-ssh.* ]]; then
+    builtin typeset -g _claritty_carry="$(<$CLARITTY_SI_REMOTE_DIR/carry)"
+    command rm -rf -- $CLARITTY_SI_REMOTE_DIR
+fi
+builtin unset CLARITTY_SI_REMOTE_DIR
+
 [[ -o interactive ]] || return 0
 [[ ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 ]] || return 0
 (( ! ${+_claritty_loaded} )) || return 0
@@ -398,7 +406,7 @@ _claritty_passed_on=(
     CLARITTY_SHELL_INTEGRATION_DIR CLARITTY_CONTEXT_ROWS CLARITTY_PROMPT CLARITTY_PROMPT_SYMBOL
     CLARITTY_PROMPT_SYMBOL_ROOT CLARITTY_PROMPT_ACCENT CLARITTY_PROMPT_ERROR CLARITTY_SCOPES
     CLARITTY_SCOPES_WRAP CLARITTY_SCOPES_KEEPALIVE CLARITTY_SCOPES_SSH_EXCLUDE CLARITTY_SCOPES_REMOTE
-    CLARITTY_SCOPES_REMOTE_EXCLUDE
+    CLARITTY_SCOPES_REMOTE_EXCLUDE CLARITTY_SCOPES_REMOTE_REMEMBER CLARITTY_SCOPES_REMOTE_MOTD
 )
 
 # Tell the terminal which shell is about to show a prompt.
@@ -509,19 +517,168 @@ function _claritty_ssh_config {
     fi </dev/null 2>/dev/null
 }
 
-# Hook for loading the integration into the shell on the other side. It is called with the id of the
-# scope, the host as typed, its address, the user and the port, and can set two arrays: options for
-# ssh in _claritty_bootstrap_options, and a command to run over there in _claritty_bootstrap_command.
-# The shell started by that has to have CLARITTY_SI_SCOPE set to the id. For now this does nothing.
+# --- Loading the integration on other hosts (docs/remote-integration.md) ---
+#
+# ssh gets a command that starts the shell there with the integration loaded. All of it is in that
+# command: `_claritty_carry` on a remote host, or the file `carry` in the integration directory, has two
+# lines. The first is a small script in plain text, which unpacks the second. That is a compressed
+# script which holds claritty.bash and claritty.zsh.
+
+# Hook of the wrapper for ssh. It is called with the id of the scope, the host as typed, its address, the
+# user and the port, and can set two arrays: options for ssh in _claritty_bootstrap_options, and a
+# command to run over there in _claritty_bootstrap_command. If it does not, _claritty_remote_reason says
+# why the connection is a plain one.
 function _claritty_ssh_bootstrap_args {
-    :
+    builtin emulate -L zsh
+    builtin local id=$1 host=$2 address=$3 user=$4 key=${4}@${3}:${5}
+    builtin local carry= name value vars line=$'\n' _claritty_reply REPLY
+    # The first is what forges use. There is no shell, and they complain about commands.
+    builtin local patterns="git@* ${CLARITTY_SCOPES_REMOTE_EXCLUDE-}"
+    _claritty_remote_reason=
+    if [[ -z $address ]]; then
+        # ssh could not make sense of the arguments or took too long.
+        _claritty_remote_reason=config
+    elif _claritty_matches "$user@$address" "$patterns" || _claritty_matches "$user@$host" "$patterns"; then
+        _claritty_remote_reason=excluded
+    elif _claritty_remote_has_failed "$key"; then
+        _claritty_remote_reason=failed-before
+    else
+        carry=${_claritty_carry-}
+        if [[ -z $carry && -r ${CLARITTY_SHELL_INTEGRATION_DIR-}/carry ]]; then
+            carry=$(<"$CLARITTY_SHELL_INTEGRATION_DIR/carry")
+        fi
+        [[ $carry == *"$line"* ]] || _claritty_remote_reason=nothing-to-send
+    fi
+    [[ -z $_claritty_remote_reason ]] || return 0
+
+    vars="SCOPE=$id"
+    for name in "${_claritty_passed_on[@]}"; do
+        [[ $name != CLARITTY_SHELL_INTEGRATION_DIR ]] || continue
+        builtin eval "value=\${$name-}"
+        [[ -n $value ]] || continue
+        # Either shell has a variable of its own for the result.
+        _claritty_reply= REPLY=
+        _claritty_encode "$value"
+        vars+="&${name#CLARITTY_}=$_claritty_reply$REPLY"
+    done
+    # The shell of the user over there may be any, so there is nothing in this that one of them would
+    # expand between single quotes.
+    value="exec sh -c '${carry%%"$line"*}' sh '${carry#*"$line"}' '$vars'"
+    if (( ${#value} > 32000 )); then
+        _claritty_remote_reason=too-long
+        return 0
+    fi
+    _claritty_bootstrap_command=("$value")
+    _claritty_bootstrap_options=(-t)
+    # The wrapper leaves this out if there may be a connection already. Here it does no harm: without
+    # it, the shell on the other side still says that it is there.
+    if [[ -n $control && $permit == no && -z $local_command ]]; then
+        case ${SHELL##*/} in
+            sh|bash|zsh|fish|dash|ksh)
+                _claritty_bootstrap_options+=(
+                    -o PermitLocalCommand=yes
+                    -o "LocalCommand=printf '\\033]133;P;k=scope;up=id=$id\\007'"
+                )
+                ;;
+        esac
+    fi
+    _claritty_remote_key=$key
+}
+
+# Whether the command from above did not get to run although there was a connection, and it makes sense
+# to connect again without it. $1 is the scope, $2 the status of ssh, $3 how many seconds it took, and
+# the rest are its arguments.
+function _claritty_remote_was_refused {
+    builtin emulate -L zsh
+    builtin local id=$1 ret=$2 elapsed=$3 state= age=0
+    builtin shift 3
+    # Killed, or it took longer than servers wait for a login, so somebody made use of it.
+    (( ( ret < 128 || ret == 255 ) && elapsed < 130 )) || return 1
+    _claritty_remote_ask "$id"
+    if [[ $state == none && -n $control ]] && command ssh -O check "$@" </dev/null >/dev/null 2>&1; then
+        # ssh does not tell about the login if it used the connection of another one.
+        state=auth age=$elapsed
+    fi
+    [[ $state == auth ]] || return 1
+    _claritty_remote_remember "$_claritty_remote_key"
+    # It may have been a menu, for example, which should not start all over.
+    (( age < 5 ))
+}
+
+# Ask the terminal how far scope $1 got. Sets `state` to `none`, `auth`, `ready`, or `unknown` without an
+# answer, and `age` to the seconds since the login. This works on any host, the terminal is at the end of
+# every chain.
+function _claritty_remote_ask {
+    builtin emulate -L zsh
+    builtin local reply= modes
+    state=unknown age=0
+    modes=$(command stty -g 2>/dev/null) || return 0
+    command stty -echo -icanon 2>/dev/null
+    builtin printf '\e]133;P;k=scope;ask=id=%s\a' "$1"
+    IFS= builtin read -r -s -t 2 -d $'\a' reply
+    command stty "$modes" 2>/dev/null
+    case $reply in
+        *";id=$1;state="*";age="*)
+            age=${reply##*;age=}
+            state=${reply%;age=*}
+            state=${state##*;state=}
+            [[ -n $age && $age != *[!0-9]* ]] || age=0
+            ;;
+    esac
+}
+
+# Set `file` to where hosts that refused are remembered. Only on the machine Claritty runs on.
+function _claritty_remote_file {
+    builtin emulate -L zsh
+    file=${XDG_STATE_HOME:-${HOME-}/.local/state}/claritty/remote-refused
+    [[ -z ${_claritty_carry-} && ${CLARITTY_SCOPES_REMOTE_REMEMBER-} != 0 && $file == /* ]]
+}
+
+# Whether host $1, as `user@address:port`, refused before.
+function _claritty_remote_has_failed {
+    builtin emulate -L zsh
+    builtin local file now= time name line=$'\n'
+    [[ $line${_claritty_remote_failed-} != *"$line$1$line"* ]] || return 0
+    _claritty_remote_file && [[ -f $file && -r $file ]] || return 1
+    while builtin read -r time name; do
+        [[ $name == "$1" && $time == [1-9]* && $time != *[!0-9]* ]] || continue
+        now=${now:-$(command date +%s)}
+        # For 30 days.
+        (( now - time >= 2592000 )) || return 0
+    done <"$file"
+    return 1
+}
+
+# Remember that host $1 refused.
+function _claritty_remote_remember {
+    builtin emulate -L zsh
+    builtin local file now time name lines= count=0 line=$'\n'
+    [[ $1 != *[[:space:]]* ]] || return 0
+    _claritty_remote_failed+=$1$line
+    _claritty_remote_file || return 0
+    now=$(command date +%s)
+    if [[ -f $file && -r $file ]]; then
+        while builtin read -r time name; do
+            [[ $name != "$1" && $time == [1-9]* && $time != *[!0-9]* ]] || continue
+            (( now - time < 2592000 )) || continue
+            lines+="$time $name$line"
+            (( ++count < 200 )) || lines=${lines#*"$line"}
+        done <"$file"
+    fi
+    (
+        builtin umask 077
+        command mkdir -p -- "${file%/*}" \
+            && builtin printf '%s%s %s\n' "$lines" "$now" "$1" >"$file.$$" \
+            && command mv -f -- "$file.$$" "$file"
+    ) 2>/dev/null
+    return 0
 }
 
 function _claritty_wrap_ssh {
     builtin emulate -L zsh
     builtin local host= config key value ret id argument
     builtin local address= user= port= via= alive= control= permit= local_command= remote_command=
-    builtin local tty= session= fork= pending=
+    builtin local tty= session= fork= pending= started= _claritty_remote_key=
     builtin local -a added _claritty_bootstrap_options _claritty_bootstrap_command
     if [[ ! -t 0 || ! -t 1 ]] || ! _claritty_ssh_parse "$@" \
         || _claritty_matches "$host" "${CLARITTY_SCOPES_SSH_EXCLUDE-}"; then
@@ -589,9 +746,16 @@ function _claritty_wrap_ssh {
     [[ $address != "$host" ]] || address=
     _claritty_scope_enter "$id" ssh label "$argument" host "$host" user "$user" addr "$address" \
         port "$port" via "$via" up "$pending"
+    started=$SECONDS
     command ssh "${added[@]}" "${_claritty_bootstrap_options[@]}" "$@" \
         "${_claritty_bootstrap_command[@]}"
     ret=$?
+    if (( ${#_claritty_bootstrap_command[@]} )) \
+        && _claritty_remote_was_refused "$id" $ret $(( SECONDS - started )) "$@"; then
+        builtin printf 'claritty: %s did not accept the shell integration, connecting plainly (add it to scopes.remote_exclude to skip this)\n' "$host"
+        command ssh "${added[@]}" "$@"
+        ret=$?
+    fi
     _claritty_scope_exit "$id" $ret connection
     return $ret
 }

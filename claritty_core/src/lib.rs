@@ -53,7 +53,7 @@ use std::time::{Duration, SystemTime};
 
 pub mod scope;
 
-pub use scope::{ScopeId, ScopeKind, ScopeLevel, ScopeMark, ScopeReason, ScopeTarget};
+pub use scope::{ScopeId, ScopeKind, ScopeLevel, ScopeMark, ScopeProgress, ScopeReason, ScopeTarget};
 
 /// OSC number announcing the working directory.
 pub const OSC_WORKING_DIRECTORY: &[u8] = b"7";

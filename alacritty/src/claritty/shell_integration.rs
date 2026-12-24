@@ -52,6 +52,8 @@ use alacritty_terminal::tty::{Options as PtyOptions, Shell};
 use crate::claritty::overlay::Theme;
 use crate::config::UiConfig;
 
+#[cfg(unix)]
+mod carry;
 #[cfg(test)]
 mod tests;
 
@@ -87,6 +89,11 @@ const ENV_SCOPES_SSH_EXCLUDE: &str = "CLARITTY_SCOPES_SSH_EXCLUDE";
 const ENV_SCOPES_REMOTE: &str = "CLARITTY_SCOPES_REMOTE";
 const ENV_SCOPES_REMOTE_EXCLUDE: &str = "CLARITTY_SCOPES_REMOTE_EXCLUDE";
 
+/// Whether hosts that do not take it are remembered in a file, and whether the message of the day is
+/// shown, which the server leaves out.
+const ENV_SCOPES_REMOTE_REMEMBER: &str = "CLARITTY_SCOPES_REMOTE_REMEMBER";
+const ENV_SCOPES_REMOTE_MOTD: &str = "CLARITTY_SCOPES_REMOTE_MOTD";
+
 /// Longest symbol of the prompt, in characters.
 const MAX_SYMBOL_CHARS: usize = 16;
 
@@ -101,6 +108,12 @@ const FILES: [(&str, &str); 5] = [
         include_str!("../../extra/shell-integration/fish/vendor_conf.d/claritty.fish"),
     ),
 ];
+
+/// One of [`FILES`].
+#[cfg(unix)]
+fn script(name: &str) -> &'static str {
+    FILES.iter().find(|(path, _)| *path == name).map(|(_, contents)| *contents).unwrap_or_default()
+}
 
 /// What `XDG_DATA_DIRS` stands for when it is unset, by the XDG base directory specification.
 ///
@@ -170,11 +183,17 @@ pub struct ScopesConfig {
     /// Patterns of hosts for which `ssh` is left alone.
     pub ssh_exclude: Vec<String>,
 
-    /// Load the integration into shells on other hosts. Not in use yet.
+    /// Load the integration into shells on other hosts.
     pub remote_integration: bool,
 
-    /// Patterns of hosts for which that is not done.
+    /// Patterns of hosts for which that is not done, optionally with a user.
     pub remote_exclude: Vec<String>,
+
+    /// Do not try again for 30 days if a host did not take it.
+    pub remote_remember_failures: bool,
+
+    /// Print the message of the day of other hosts, which servers do not with the integration.
+    pub remote_motd: bool,
 }
 
 impl Default for ScopesConfig {
@@ -187,6 +206,8 @@ impl Default for ScopesConfig {
             ssh_exclude: Vec::new(),
             remote_integration: true,
             remote_exclude: Vec::new(),
+            remote_remember_failures: true,
+            remote_motd: true,
         }
     }
 }
@@ -313,6 +334,8 @@ fn scopes_env(config: &ScopesConfig) -> HashMap<String, String> {
         (ENV_SCOPES_SSH_EXCLUDE.into(), patterns(&config.ssh_exclude)),
         (ENV_SCOPES_REMOTE.into(), flag(config.remote_integration)),
         (ENV_SCOPES_REMOTE_EXCLUDE.into(), patterns(&config.remote_exclude)),
+        (ENV_SCOPES_REMOTE_REMEMBER.into(), flag(config.remote_remember_failures)),
+        (ENV_SCOPES_REMOTE_MOTD.into(), flag(config.remote_motd)),
     ])
 }
 
@@ -604,6 +627,15 @@ fn install(base: &Path) -> io::Result<PathBuf> {
         write_if_changed(&path, contents.as_bytes())?;
     }
 
+    // Compressing takes a few milliseconds and the name of the directory stands for what goes in, so
+    // this is done once. Without it the integration stays on this side of ssh.
+    let path = dir.join("carry");
+    if !path.is_file()
+        && let Err(err) = carry::build().and_then(|carry| write_if_changed(&path, carry.as_bytes()))
+    {
+        warn!("Shell integration: could not prepare it for other hosts: {err}");
+    }
+
     Ok(dir)
 }
 
@@ -657,10 +689,11 @@ fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<()> {
     result
 }
 
-/// FNV-1a over the scripts' names and contents.
+/// FNV-1a over the names and contents of the scripts, with those for other hosts.
+#[cfg(unix)]
 fn scripts_hash() -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for (name, contents) in FILES {
+    for (name, contents) in FILES.into_iter().chain(carry::SOURCES) {
         for byte in name.bytes().chain([0]).chain(contents.bytes()).chain([0]) {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
