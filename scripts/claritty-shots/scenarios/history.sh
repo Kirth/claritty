@@ -50,3 +50,17 @@ for secret in hunter2 from-screen from-shell; do
 done
 ! grep -qF hunter2 "$STATE/alacritty.log" || fail "the secret is in the log"
 [ "$(stat -c %a "$db")" = 600 ] || fail "database mode is $(stat -c %a "$db")"
+
+# `history` finds the database the way the terminal does: in its configuration file.
+for file in "$db"*; do mv "$file" "$STATE/moved.db${file#"$db"}"; done
+mkdir -p "$HOME_DIR/.config/alacritty"
+printf "[history]\npath = '%s'\n" "$STATE/moved.db" > "$HOME_DIR/.config/alacritty/alacritty.toml"
+history_expect 'length == 6'
+[ ! -e "$db" ] || fail "$db was created"
+printf "[history]\npath = '%s'\n" "$STATE/none.db" > "$STATE/other.toml"
+found() { env -i HOME="$HOME_DIR" "$bin" --config-file "$STATE/other.toml" history --json "$@" | wc -l; }
+[ "$(found)" = 0 ] || fail "--config-file is ignored"
+[ "$(found --db "$STATE/moved.db")" = 6 ] || fail "--db is ignored"
+printf 'broken' > "$STATE/other.toml"
+! env -i HOME="$HOME_DIR" "$bin" --config-file "$STATE/other.toml" history 2>/dev/null \
+  || fail "a broken configuration file is ignored"

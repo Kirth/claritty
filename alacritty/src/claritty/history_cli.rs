@@ -1,17 +1,18 @@
 //! `alacritty history`: search the recorded command history from the command line.
 //!
 //! Opens the database directly (read-only for searching), so it works without a running
-//! terminal.
+//! terminal. The configuration file is only read to find out where the database is.
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand, ValueHint};
-use claritty_store::{
-    CommandSummary, CwdFilter, ExitFilter, Query, Store, StoredCommand, default_db_path,
-};
+use claritty_store::{CommandSummary, CwdFilter, ExitFilter, Query, Store, StoredCommand};
 use serde_json::{Map, Value, json};
+
+use crate::cli::Options;
+use crate::config::{self, UiConfig};
 
 /// Search the command history recorded by Claritty.
 #[derive(Args, Debug, Default, PartialEq, Eq)]
@@ -93,18 +94,54 @@ pub struct PurgeOptions {
     pub db: Option<PathBuf>,
 }
 
+impl HistoryOptions {
+    /// Database given with `--db`.
+    fn db(&self) -> Option<&Path> {
+        match &self.command {
+            Some(HistoryCommand::Purge(purge)) => purge.db.as_deref(),
+            None => self.db.as_deref(),
+        }
+    }
+}
+
+/// The database a terminal started with the same `global` options records to.
+///
+/// Unlike the terminal this does not go on without a broken configuration file: that would search
+/// the wrong database, or even delete from it.
+fn configured_database(global: &mut Options) -> io::Result<PathBuf> {
+    let config = match config::config_path(global) {
+        Some(path) => config::reload(&path, global)
+            .map_err(|err| other(format!("cannot load {}: {err}", path.display())))?,
+        None => {
+            let mut config = UiConfig::default();
+            global.override_config(&mut config);
+            config
+        },
+    };
+    Ok(config.history.database_path())
+}
+
 /// Entry point of the subcommand. Exits the process with status 1 on errors.
-pub fn run(options: HistoryOptions) {
+///
+/// `global` are the options in front of `history`.
+pub fn run(options: HistoryOptions, mut global: Options) {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let stderr = io::stderr();
-    let result = execute(
-        &options,
-        SystemTime::now(),
-        &mut stdin.lock(),
-        &mut stdout.lock(),
-        &mut stderr.lock(),
-    );
+    let database = match options.db() {
+        Some(path) => Ok(path.to_owned()),
+        None => configured_database(&mut global),
+    };
+    let result = database.and_then(|database| {
+        execute(
+            &options,
+            &database,
+            SystemTime::now(),
+            &mut stdin.lock(),
+            &mut stdout.lock(),
+            &mut stderr.lock(),
+        )
+    });
     match result {
         Ok(()) => (),
         // The reader went away (`| head`).
@@ -119,14 +156,15 @@ pub fn run(options: HistoryOptions) {
 /// Run the subcommand against explicit streams.
 fn execute(
     options: &HistoryOptions,
+    path: &Path,
     now: SystemTime,
     input: &mut impl BufRead,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<()> {
     match &options.command {
-        Some(HistoryCommand::Purge(purge)) => self::purge(purge, now, input, out, err),
-        None => search(options, now, out, err),
+        Some(HistoryCommand::Purge(purge)) => self::purge(purge, path, now, input, out, err),
+        None => search(options, path, now, out, err),
     }
 }
 
@@ -136,11 +174,11 @@ fn other(error: impl std::fmt::Display) -> io::Error {
 
 fn search(
     options: &HistoryOptions,
+    path: &Path,
     now: SystemTime,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<()> {
-    let path = options.db.clone().unwrap_or_else(default_db_path);
     if !path.exists() {
         if options.output.is_some() {
             return Err(other(format!("no history database at {}", path.display())));
@@ -148,7 +186,7 @@ fn search(
         writeln!(err, "No history recorded yet ({} does not exist).", path.display())?;
         return Ok(());
     }
-    let store = Store::open_read_only(&path).map_err(other)?;
+    let store = Store::open_read_only(path).map_err(other)?;
 
     if let Some(id) = options.output {
         let stored = store
@@ -223,17 +261,17 @@ fn absolute(path: &Path) -> io::Result<PathBuf> {
 
 fn purge(
     options: &PurgeOptions,
+    path: &Path,
     now: SystemTime,
     input: &mut impl BufRead,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<()> {
-    let path = options.db.clone().unwrap_or_else(default_db_path);
     if !path.exists() {
         writeln!(err, "No history recorded yet ({} does not exist).", path.display())?;
         return Ok(());
     }
-    let mut store = Store::open(&path).map_err(other)?;
+    let mut store = Store::open(path).map_err(other)?;
 
     let before = options.before.map(|age| now.checked_sub(age).unwrap_or(UNIX_EPOCH));
     let count = match before {
@@ -438,6 +476,7 @@ mod tests {
     use claritty_store::{GitContext, NewCommand};
 
     use super::*;
+    use crate::cli::Subcommands;
 
     #[derive(Parser, Debug)]
     struct TestCli {
@@ -586,7 +625,8 @@ mod tests {
 
     fn run_with(options: &HistoryOptions, now: u64, input: &str) -> (String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        execute(options, at(now), &mut input.as_bytes(), &mut out, &mut err).unwrap();
+        let path = options.db().unwrap();
+        execute(options, path, at(now), &mut input.as_bytes(), &mut out, &mut err).unwrap();
         (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
@@ -698,6 +738,63 @@ mod tests {
     }
 
     #[test]
+    fn database_of_the_configuration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path.into_os_string().into_string().unwrap()
+        };
+        let database = |args: &[&str]| {
+            let args = ["alacritty"].iter().chain(args);
+            let mut global = Options::try_parse_from(args).unwrap();
+            // As in `Options::new`, which reads the real command line.
+            global.config_options = global.window_options.config_overrides();
+            assert!(matches!(global.subcommands.take(), Some(Subcommands::History(_))));
+            configured_database(&mut global)
+        };
+
+        let config = file("a.toml", "[history]\npath = '/data/h.db'");
+        assert_eq!(
+            database(&["--config-file", &config, "history"]).unwrap(),
+            Path::new("/data/h.db")
+        );
+        // Also from an import, below the home directory, or on the command line.
+        let config = file("b.toml", "general.import = ['a.toml']");
+        assert_eq!(
+            database(&["--config-file", &config, "history"]).unwrap(),
+            Path::new("/data/h.db")
+        );
+        let home_config = file("c.toml", "[history]\npath = '~/h.db'");
+        assert_eq!(
+            database(&["--config-file", &home_config, "history"]).unwrap(),
+            home::home_dir().unwrap().join("h.db")
+        );
+        let option = "history.path='/other.db'";
+        assert_eq!(
+            database(&["-o", option, "--config-file", &config, "history"]).unwrap(),
+            Path::new("/other.db")
+        );
+        let config = file("empty.toml", "");
+        assert_eq!(
+            database(&["--config-file", &config, "history"]).unwrap(),
+            claritty_store::default_db_path()
+        );
+
+        // Never fall back to another database.
+        let config = file("broken.toml", "[history");
+        assert!(database(&["--config-file", &config, "history", "purge"]).is_err());
+        assert!(database(&["--config-file", "/does/not/exist.toml", "history"]).is_err());
+    }
+
+    #[test]
+    fn db_option_wins() {
+        assert_eq!(parse(&["--db", "/x"]).unwrap().db(), Some(Path::new("/x")));
+        assert_eq!(parse(&["purge", "--db", "/x"]).unwrap().db(), Some(Path::new("/x")));
+        assert_eq!(parse(&["purge"]).unwrap().db(), None);
+    }
+
+    #[test]
     fn output_command() {
         let tmp = tempfile::tempdir().unwrap();
         let db = fixture(tmp.path());
@@ -707,8 +804,8 @@ mod tests {
 
         options.output = Some(99);
         let mut out = Vec::new();
-        let error =
-            execute(&options, at(1), &mut "".as_bytes(), &mut out, &mut Vec::new()).unwrap_err();
+        let error = execute(&options, &db, at(1), &mut "".as_bytes(), &mut out, &mut Vec::new())
+            .unwrap_err();
         assert!(error.to_string().contains("no command with ID 99"));
     }
 

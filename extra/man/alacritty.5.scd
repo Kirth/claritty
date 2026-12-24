@@ -710,8 +710,7 @@ the configuration file is reloaded or they are changed with
 *path* = _"<string>"_
 
 	Location of the database, an absolute path or one starting with _~/_.
-	*alacritty history* does not read the configuration, pass it this path with
-	_--db_.
+	*alacritty history* uses it as well.
 
 	Default: _$XDG_STATE_HOME/claritty/history.db_ or
 	_~/.local/state/claritty/history.db_

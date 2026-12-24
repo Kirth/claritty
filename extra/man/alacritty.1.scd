@@ -104,6 +104,21 @@ set of features with high performance.
 
 # SUBCOMMANDS
 
+*history*
+
+	Search the recorded command history, see *alacritty history --help*. The
+	database is the one set with _path_ in the *[history]* section of the
+	configuration file. This respects _--config-file_ in front of the subcommand.
+	If the configuration file cannot be loaded nothing is searched or deleted.
+
+	*--db* _<PATH>_
+
+		Use this database, without reading the configuration file.
+
+	*purge*
+
+		Delete recorded history.
+
 *msg*
 
 	Send IPC socket messages (see *alacritty-msg*(1)).

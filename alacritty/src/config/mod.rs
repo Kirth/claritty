@@ -120,11 +120,7 @@ impl From<YamlError> for Error {
 
 /// Load the configuration file.
 pub fn load(options: &mut Options) -> UiConfig {
-    let config_path = options
-        .config_file
-        .clone()
-        .or_else(|| installed_config("toml"))
-        .or_else(|| installed_config("yml"));
+    let config_path = config_path(options);
 
     // Load the config using the following fallback behavior:
     //  - Config path + CLI overrides
@@ -157,6 +153,15 @@ pub fn reload(config_path: &Path, options: &mut Options) -> Result<UiConfig> {
     after_loading(&mut config, options);
 
     Ok(config)
+}
+
+/// Location of the configuration file, `None` if there is no such file.
+pub fn config_path(options: &Options) -> Option<PathBuf> {
+    options
+        .config_file
+        .clone()
+        .or_else(|| installed_config("toml"))
+        .or_else(|| installed_config("yml"))
 }
 
 /// Modifications after the `UiConfig` object is created.

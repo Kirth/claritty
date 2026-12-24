@@ -80,13 +80,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     // Load command line options.
-    let options = Options::new();
+    let mut options = Options::new();
 
-    match options.subcommands {
+    match options.subcommands.take() {
         #[cfg(unix)]
         Some(Subcommands::Msg(options)) => msg(options)?,
         Some(Subcommands::Migrate(options)) => migrate::migrate(options),
-        Some(Subcommands::History(options)) => claritty::history_cli::run(options),
+        Some(Subcommands::History(history)) => claritty::history_cli::run(history, options),
         None => alacritty(options)?,
     }
 
