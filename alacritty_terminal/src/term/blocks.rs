@@ -1710,6 +1710,14 @@ impl<T: EventListener> Term<T> {
 
     /// Close the scope at `index` of the stack and those within.
     fn close_scopes(&mut self, index: usize, reason: ScopeReason, status: Option<i32>) {
+        // Whoever would leave the alternate screen may be on the other end, or dead.
+        if self.blocks.scopes.depth() > max(index, 1)
+            && reason != ScopeReason::Exit
+            && self.mode.contains(TermMode::ALT_SCREEN)
+        {
+            self.leave_abandoned_screen();
+        }
+
         while self.blocks.scopes.depth() > max(index, 1) {
             let is_last = self.blocks.scopes.depth() == index + 1;
             let (reason, status) = match reason {
@@ -1720,6 +1728,33 @@ impl<T: EventListener> Term<T> {
             };
             self.close_scope(reason, status);
         }
+    }
+
+    /// Leave the alternate screen of a program that is gone, and undo what such programs change. The
+    /// shell sets what it needs at its next prompt.
+    fn leave_abandoned_screen(&mut self) {
+        self.swap_alt();
+        self.keyboard_mode_stack.clear();
+        self.inactive_keyboard_mode_stack.clear();
+        self.mode.remove(
+            TermMode::MOUSE_MODE
+                | TermMode::SGR_MOUSE
+                | TermMode::UTF8_MOUSE
+                | TermMode::FOCUS_IN_OUT
+                | TermMode::BRACKETED_PASTE
+                | TermMode::APP_CURSOR
+                | TermMode::APP_KEYPAD
+                | TermMode::KITTY_KEYBOARD_PROTOCOL
+                | TermMode::ORIGIN
+                | TermMode::INSERT
+                | TermMode::LINE_FEED_NEW_LINE,
+        );
+        self.mode.insert(TermMode::SHOW_CURSOR | TermMode::LINE_WRAP | TermMode::ALTERNATE_SCROLL);
+        self.active_charset = Default::default();
+        self.cursor_style = None;
+        self.scroll_region = Line(0)..Line(self.screen_lines() as i32);
+        self.event_proxy.send_event(Event::MouseCursorDirty);
+        self.event_proxy.send_event(Event::CursorBlinkingChange);
     }
 
     fn close_scope(&mut self, reason: ScopeReason, status: Option<i32>) {
@@ -4355,13 +4390,57 @@ mod tests {
         assert_eq!(h.chain(), ["nix: ops", "box"]);
         // Also when the other screen is still showing.
         h.feed("\x1b[?1049h");
-        h.feed(&format!("{}\x1b]133;D;7\x07\x1b[?1049l", scope("here=id=r")));
+        h.feed(&format!("{}\x1b]133;D;7\x07", scope("here=id=r")));
+        assert!(!h.term.mode().contains(TermMode::ALT_SCREEN));
         let records = h.records();
         let ended: Vec<_> = records.iter().map(|r| (r.command.as_str(), r.exit_code)).collect();
         assert_eq!(ended, [("vim", None), ("ssh box", None), ("nix-shell", Some(7))]);
         assert_eq!(h.term.scope(ScopeId(1)).unwrap().end.unwrap().reason, ScopeReason::Unknown);
         h.prompt();
         h.check_invariants();
+    }
+
+    #[test]
+    fn abandoned_screens_are_left() {
+        // What vim, htop and tmux do, and more.
+        let program = "\x1b[?1049h\x1b[?1;25;1000;1002;1003;1004;1005;1006;2004h\x1b=\x1b[4h\x1b[20h\
+                       \x1b[?6h\x1b[?7;25;1007l\x1b[>1u\x1b[4 q\x1b[2;5r\x1b(0screen";
+        for (reason, is_left) in
+            [("lost", true), ("failed", true), ("unknown", true), ("signal", true), ("exit", false)]
+        {
+            let mut h = Harness::new(40, 10);
+            h.start("r", "ssh box");
+            h.feed(&scope("enter=id=a&kind=ssh&host=box"));
+            h.start("B", "vim");
+            let before = *h.term.mode();
+            h.feed("\x1b[>5u");
+            h.feed(program);
+            let during = *h.term.mode();
+            h.feed(&scope(&format!("exit=id=a&status=255&reason={reason}")));
+            if !is_left {
+                assert_eq!(*h.term.mode(), during, "{reason}");
+                continue;
+            }
+            assert_eq!(*h.term.mode(), before, "{reason}");
+            assert_eq!(h.term.scroll_region, Line(0)..Line(10), "{reason}");
+            assert_eq!(h.term.cursor_style, None, "{reason}");
+            h.feed("\x1b]133;D;255\x07");
+            h.run_in("r", "qx", 0);
+            assert_eq!(h.last_record().output.text, "out of qx\n", "{reason}");
+            let text = h.term.block_output_text(h.last_record().block);
+            assert_eq!(text.as_deref(), Some("out of qx"), "{reason}");
+            h.check_invariants();
+        }
+
+        // Nothing was left, so this is somebody else's.
+        let mut h = Harness::new(40, 10);
+        h.start("r", "tmux");
+        h.feed("\x1b[?1049h\x1b[?1000h");
+        let before = *h.term.mode();
+        h.feed(&scope("here=id=r"));
+        h.feed(&scope("exit=id=r&status=1&reason=lost"));
+        h.feed(&scope("exit=id=x&status=1&reason=lost"));
+        assert_eq!(*h.term.mode(), before);
     }
 
     #[test]

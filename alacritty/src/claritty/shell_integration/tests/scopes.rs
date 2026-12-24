@@ -3,6 +3,7 @@
 //! `ssh` is a script that says how it was called, and starts a shell without the integration if it
 //! is told to. The Nix shells are real.
 
+use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::blocks::{Block, ContextChange, ScopeChange};
 use alacritty_terminal::term::scopes::{Integration, Scope};
 use claritty_core::{BlockState, RowKind, ScopeId, ScopeKind, ScopeReason};
@@ -279,6 +280,27 @@ fn context_rows_after_scopes() {
             .collect();
         let left = |id| Some(ContextChange::Scope(ScopeChange::Left(ScopeId(id))));
         assert_eq!(changes, [None, left(1), left(2), left(3)], "{shell}\n{}", session.dump());
+    });
+}
+
+/// The shell gets its terminal back from a program that is gone.
+#[test]
+fn abandoned_screens_are_left() {
+    for_all_shells(|shell, rc| {
+        let home = home(rc, "");
+        let Some(mut session) = start(shell, &home, &[]) else { return };
+        let modes = *session.term.mode();
+        assert!(modes.contains(TermMode::BRACKETED_PASTE), "{shell}");
+        // With and without somebody who tells about the end of it.
+        let screen = r"\033[?1049h\033[?1000h\033[?1006h\033[?2004l\033[?25l\033[2;4r";
+        for (n, exit) in ["", r"\033]133;P;k=scope;exit=id=s1&reason=lost\007"].iter().enumerate() {
+            let enter = format!(r"\033]133;P;k=scope;enter=id=s{n}&kind=ssh\007");
+            let block = run(&mut session, &format!("printf '{enter}{screen}{exit}'"));
+            assert!(block.launched.is_some(), "{shell}\n{}", session.dump());
+            assert_eq!(*session.term.mode(), modes, "{shell} {n}\n{}", session.dump());
+            let block = run(&mut session, "echo works");
+            assert_eq!(output(&session, &block), "works", "{shell}");
+        }
     });
 }
 
