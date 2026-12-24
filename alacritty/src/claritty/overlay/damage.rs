@@ -125,20 +125,41 @@ fn bounds(shape: &ClippedShape, frame: &FrameInfo) -> Option<PxRect> {
     frame.rect_to_px(rect.expand(MARGIN * transform.scaling.max(1.) / frame.pixels_per_point))
 }
 
-/// Merge rectangles that overlap, and all of them if there are too many.
+/// Merge rectangles that overlap.
+///
+/// Those with much around them that is in neither stay apart, like a narrow column that crosses
+/// the end of a row: being damaged twice does no harm. If there are too many then these are merged
+/// as well, and all of them if that is not enough.
 fn merge(rects: impl Iterator<Item = PxRect>) -> Vec<PxRect> {
-    let mut merged: Vec<PxRect> = Vec::new();
-    for mut rect in rects {
-        // The union may overlap others that `rect` did not.
-        while let Some(index) = merged.iter().position(|other| overlap(*other, rect)) {
-            rect = union(merged.swap_remove(index), rect);
-        }
-        merged.push(rect);
+    let mut merged = merge_if(rects, |a, b| {
+        overlap(a, b) && area(union(a, b)) <= area(a).saturating_add(area(b))
+    });
+    if merged.len() > MAX_RECTS {
+        merged = merge_if(merged.into_iter(), overlap);
     }
     if merged.len() > MAX_RECTS {
         merged = merged.into_iter().reduce(union).into_iter().collect();
     }
     merged
+}
+
+fn merge_if(
+    rects: impl Iterator<Item = PxRect>,
+    condition: impl Fn(PxRect, PxRect) -> bool,
+) -> Vec<PxRect> {
+    let mut merged: Vec<PxRect> = Vec::new();
+    for mut rect in rects {
+        // The union may be merged with others that `rect` was not.
+        while let Some(index) = merged.iter().position(|other| condition(*other, rect)) {
+            rect = union(merged.swap_remove(index), rect);
+        }
+        merged.push(rect);
+    }
+    merged
+}
+
+fn area(rect: PxRect) -> i64 {
+    i64::from(rect.2) * i64::from(rect.3)
 }
 
 fn overlap(a: PxRect, b: PxRect) -> bool {
@@ -275,12 +296,24 @@ mod tests {
 
     #[test]
     fn rectangles_are_merged() {
-        assert_eq!(merge([(0, 0, 10, 10), (5, 5, 10, 10)].into_iter()), [(0, 0, 15, 15)]);
+        assert_eq!(merge([(0, 0, 10, 10), (5, 2, 10, 10)].into_iter()), [(0, 0, 15, 12)]);
         assert_eq!(merge([(0, 0, 10, 10), (10, 0, 10, 10)].into_iter()).len(), 2);
         // The last one connects the others.
         let connected = [(0, 0, 10, 10), (20, 0, 10, 10), (5, 0, 20, 5)];
         assert_eq!(merge(connected.into_iter()), [(0, 0, 30, 10)]);
         let many = (0..17).map(|i| (i * 20, 0, 10, 10));
         assert_eq!(merge(many), [(0, 0, 330, 10)]);
+    }
+
+    #[test]
+    fn rectangles_with_much_around_them_stay_apart() {
+        let (column, row) = ((90, 0, 10, 100), (50, 0, 45, 10));
+        assert_eq!(merge([column, row].into_iter()), [column, row]);
+        // What is within one of them does not count.
+        assert_eq!(merge([column, row, (60, 2, 5, 5)].into_iter()).len(), 2);
+        // Not if there are too many.
+        let rows = (0..17).map(|i| (50, i * 20, 45, 10));
+        let column = (90, 0, 10, 400);
+        assert_eq!(merge(rows.chain([column])), [(50, 0, 50, 400)]);
     }
 }

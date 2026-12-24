@@ -22,10 +22,11 @@ hiding
 at_most 'hiding' 25
 shot hidden                            # 01
 
-# The chips in the pinned header make room for the map, and return to where it was.
+# The chips in the pinned header make room for the map, and return to where it was. That does not
+# damage the space between the two.
 msg_config 'blocks.pinned_header=true'
 hiding
-at_most 'hiding, with a header' 110
+at_most 'hiding, with a header' 45
 
 # Only the highlighted mark, which is on the map.
 msg_config 'blocks.map="Always"'
