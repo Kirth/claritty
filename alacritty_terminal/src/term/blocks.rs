@@ -12,6 +12,13 @@
 //! finding the block of a row never takes a walk through all of its output. Blocks without any
 //! rows left are pruned.
 //!
+//! # Context rows
+//!
+//! When something about the context of a prompt changed, the shell prints an empty row in front of
+//! it and marks that. The row belongs to the block of the prompt. It is a row like any other, and
+//! what the user interface draws there comes from the [`Block`]. A block has one such row at most:
+//! when the prompt is drawn again with a new one the old one becomes a part of the earlier drawing.
+//!
 //! # Cost of queries
 //!
 //! [`Term::visible_blocks`], [`Term::block_at`] and [`Term::row_marks`] are bounded by the number
@@ -39,8 +46,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use claritty_core::{
-    BlockId, BlockState, CommandRecord, RowKind, ShellMark, WorkingDirectory, parse_shell_mark,
-    parse_working_directory,
+    BlockId, BlockState, CommandRecord, EnvironmentKey, RowKind, ShellEnvironment, ShellMark,
+    WorkingDirectory, parse_shell_mark, parse_working_directory,
 };
 use log::debug;
 
@@ -50,6 +57,7 @@ use crate::index::{Column, Line, Point};
 use crate::term::capture::Capture;
 use crate::term::cell::{Cell, Flags, LineLength};
 use crate::term::{Term, TermMode};
+use crate::vte::ansi::Handler;
 
 /// Longest command line kept, in bytes.
 pub const MAX_COMMAND_BYTES: usize = 32 * 1024;
@@ -57,7 +65,7 @@ pub const MAX_COMMAND_BYTES: usize = 32 * 1024;
 /// Most blocks kept at once.
 const MAX_BLOCKS: usize = 10_000;
 
-/// Most bytes of text (commands, paths, hosts) kept across all blocks.
+/// Most bytes of text (commands, paths, hosts, environments) kept across all blocks.
 const MAX_BLOCK_TEXT_BYTES: usize = 8 * 1024 * 1024;
 
 /// Number of blocks below which no sweep for evicted blocks is done.
@@ -112,6 +120,13 @@ pub struct Block {
     /// Host the shell reported along with the working directory.
     pub host: Option<String>,
 
+    /// What the shell reported about its environment when the prompt or the command started.
+    /// Successive blocks share it while it stays the same.
+    pub environment: Arc<ShellEnvironment>,
+
+    /// Why there is a context row in front of the prompt, as far as the block before tells.
+    pub context_change: Option<ContextChange>,
+
     /// Exit status, once finished and when the shell reported one.
     pub exit_code: Option<i32>,
 
@@ -125,8 +140,22 @@ pub struct Block {
     eol_mark: bool,
 }
 
+/// The most important thing that is not the same as in the previous block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextChange {
+    Host,
+    Directory,
+    Branch,
+    Environment(EnvironmentKey),
+}
+
 impl Block {
-    fn new(id: BlockId, cwd: Option<PathBuf>, host: Option<String>) -> Self {
+    fn new(
+        id: BlockId,
+        cwd: Option<PathBuf>,
+        host: Option<String>,
+        environment: Arc<ShellEnvironment>,
+    ) -> Self {
         Self {
             id,
             state: BlockState::Prompt,
@@ -134,10 +163,30 @@ impl Block {
             alias: None,
             cwd,
             host,
+            environment,
+            context_change: None,
             exit_code: None,
             started_at: None,
             duration: None,
             eol_mark: false,
+        }
+    }
+
+    /// Git branch of the working directory, or the short hash of a detached `HEAD`.
+    pub fn branch(&self) -> Option<&str> {
+        self.environment.branch.as_deref()
+    }
+
+    /// What changed since `previous`. Something that was not reported there did not change.
+    fn context_change(&self, previous: &Self) -> Option<ContextChange> {
+        if previous.host.is_some() && self.host != previous.host {
+            Some(ContextChange::Host)
+        } else if previous.cwd.is_some() && self.cwd != previous.cwd {
+            Some(ContextChange::Directory)
+        } else if self.branch() != previous.branch() {
+            Some(ContextChange::Branch)
+        } else {
+            self.environment.changed(&previous.environment).map(ContextChange::Environment)
         }
     }
 
@@ -147,6 +196,7 @@ impl Block {
             + self.alias.as_ref().map_or(0, String::len)
             + self.cwd.as_ref().map_or(0, |cwd| cwd.as_os_str().len())
             + self.host.as_ref().map_or(0, String::len)
+            + self.environment.text_bytes()
     }
 }
 
@@ -155,6 +205,9 @@ impl Block {
 pub struct BlockLines {
     /// First line of the block that is left in the grid.
     pub start: Line,
+
+    /// The empty line in front of the prompt that shows the context, if there is one.
+    pub context: Option<Line>,
 
     /// First line of the prompt, `None` if the shell did not mark one or it was evicted. If the
     /// shell drew the prompt several times this is the last one, below `start`.
@@ -186,6 +239,9 @@ pub struct VisibleBlock {
     /// same line.
     pub last: Line,
 
+    /// The context row, if within the range. The prompt follows below.
+    pub context: Option<Line>,
+
     /// Line the prompt starts on, if within the range.
     pub prompt: Option<Line>,
 
@@ -196,6 +252,7 @@ pub struct VisibleBlock {
 /// Where a block sits in the grid.
 struct Extent {
     start: Point,
+    context: Option<Line>,
     prompt: Option<Line>,
     output: Option<Point>,
 
@@ -223,6 +280,9 @@ struct Active {
 
     /// Whether the mark of the prompt was cleared off the screen.
     prompt_erased: bool,
+
+    /// Whether the shell marked a context row.
+    has_context: bool,
 
     /// When the command started (`C`).
     started: Option<Instant>,
@@ -276,6 +336,9 @@ pub struct Blocks {
     /// Host as last reported, which is known even if the working directory was not usable.
     host: Option<String>,
 
+    /// Environment as last reported.
+    environment: Arc<ShellEnvironment>,
+
     /// Output capture of the running command.
     pub(super) capture: Option<Capture>,
     capture_limit: usize,
@@ -298,6 +361,7 @@ impl Blocks {
             last_finished: None,
             working_directory: None,
             host: None,
+            environment: Arc::default(),
             capture: None,
             capture_limit,
             prune_threshold: MIN_PRUNE_THRESHOLD,
@@ -347,6 +411,11 @@ impl Blocks {
         self.working_directory.as_ref()
     }
 
+    /// Environment as last reported by the shell. Empty if it does not do that.
+    pub fn environment(&self) -> &ShellEnvironment {
+        &self.environment
+    }
+
     fn cwd(&self) -> Option<PathBuf> {
         self.working_directory.as_ref().map(|working_directory| working_directory.path.clone())
     }
@@ -369,7 +438,7 @@ impl Blocks {
         let id = BlockId(self.next_id);
         self.next_id += 1;
 
-        let block = Block::new(id, self.cwd(), self.host.clone());
+        let block = Block::new(id, self.cwd(), self.host.clone(), self.environment.clone());
         self.text_bytes += block.text_bytes();
         self.blocks.push_back(block);
         self.active = Some(Active {
@@ -379,6 +448,7 @@ impl Blocks {
             right_prompt: None,
             right_prompt_start: None,
             prompt_erased: false,
+            has_context: false,
             started: None,
             read_back: false,
             output_end: None,
@@ -425,15 +495,19 @@ impl<T> Term<T> {
         self.blocks.working_directory()
     }
 
+    /// Environment of the shell as it last reported it: the branch, a Nix shell, cloud profiles.
+    pub fn shell_environment(&self) -> &ShellEnvironment {
+        self.blocks.environment()
+    }
+
     /// The most recently finished block, while it is still known.
     pub fn last_finished_block(&self) -> Option<BlockId> {
         self.blocks.last_finished().map(|block| block.id)
     }
 
-    /// Where prompts and outputs start within `start..=end` of the primary grid, top to bottom.
+    /// Where context rows, prompts and outputs start within `start..=end` of the primary grid, top to bottom.
     ///
-    /// A line has two marks when the output of a block ends on the line the next prompt starts
-    /// on. The rows above the first mark belong to [`Self::block_at`] of `start`. The cost is
+    /// A line has several marks when the output of a block ends on the line the next one starts on. The rows above the first mark belong to [`Self::block_at`] of `start`. The cost is
     /// proportional to the number of lines.
     pub fn row_marks(&self, start: Line, end: Line) -> impl Iterator<Item = (Line, RowMark)> + '_ {
         let grid = self.primary_grid();
@@ -499,8 +573,8 @@ impl<T> Term<T> {
             grid.marks_up(start, 0).last().filter(|(_, mark)| mark.continued)
         });
         let new_block = |id, first| {
-            let (prompt, output) = (None, None);
-            VisibleBlock { id, first, last: end, prompt, output }
+            let (context, prompt, output) = (None, None, None);
+            VisibleBlock { id, first, last: end, context, prompt, output }
         };
 
         let mut last_mark = Point::new(start, Column(0));
@@ -517,6 +591,7 @@ impl<T> Term<T> {
             let Some(block) = visible.last_mut() else { return };
             let last = if end.column > 0 { end.line } else { end.line - 1 };
             block.last = min(block.last, last);
+            block.context = block.context.filter(|context| *context <= block.last);
             block.prompt = block.prompt.filter(|prompt| *prompt <= block.last);
             block.output = output.filter(|output| *output < end).map(|output| output.line);
             if block.last < block.first {
@@ -532,6 +607,10 @@ impl<T> Term<T> {
             }
 
             match (mark.kind, visible.last_mut()) {
+                // Prompts above it are earlier drawings.
+                (RowKind::Context, Some(block)) => {
+                    (block.context, block.prompt) = (Some(line), None);
+                },
                 (RowKind::Prompt, Some(block)) => block.prompt = Some(line),
                 (RowKind::Output, _) => output = Some(last_mark),
                 (_, None) => (),
@@ -566,6 +645,7 @@ impl<T> Term<T> {
 
         Some(BlockLines {
             start: extent.start.line,
+            context: extent.context.filter(|context| *context <= end),
             prompt: extent.prompt.filter(|prompt| *prompt <= end),
             output: extent.output.filter(|output| *output < extent.end).map(|output| output.line),
             end,
@@ -579,6 +659,7 @@ impl<T> Term<T> {
         self.blocks.get(id)?;
         let grid = self.primary_grid();
 
+        let mut context = None;
         let mut prompt = None;
         let mut output = None;
         let mut first: Option<(Point, bool)> = None;
@@ -600,15 +681,18 @@ impl<T> Term<T> {
             first = Some((start, mark.continued));
             match mark.kind {
                 // The prompt may have been drawn several times, the last one counts.
-                RowKind::Prompt if !mark.continued => prompt = prompt.or(Some(line)),
-                RowKind::Prompt => (),
+                RowKind::Context if !mark.continued => context = context.or(Some(line)),
+                RowKind::Prompt if !mark.continued && context.is_none() => {
+                    prompt = prompt.or(Some(line));
+                },
+                RowKind::Context | RowKind::Prompt => (),
                 RowKind::Output => output = Some(point),
             }
         }
 
         let (start, truncated) = first?;
         let end = next.unwrap_or_else(|| self.content_end(id, last.unwrap_or(start)));
-        Some(Extent { start, prompt, output, end, truncated })
+        Some(Extent { start, context, prompt, output, end, truncated })
     }
 
     /// First cell behind the last block in the grid, whose last mark is at `last_mark`.
@@ -631,7 +715,7 @@ impl<T> Term<T> {
     }
 
     /// Start of the block before the one containing `line`, or of the one containing it when
-    /// `line` is below its start.
+    /// `line` is below its start. This is the context row if there is one.
     ///
     /// Prompts that never ran a command are skipped. This may walk the whole history.
     pub fn prev_prompt(&self, line: Line) -> Option<Line> {
@@ -650,9 +734,15 @@ impl<T> Term<T> {
             .skip_while(|(_, mark)| !self.is_jump_target(*mark))
             .peekable();
         let (mut start, first) = *marks.peek()?;
+        let mut in_prompt = false;
         for (line, mark) in marks.take_while(|(_, mark)| mark.block == first.block) {
+            // Above the prompt there is its context row, or else an earlier drawing.
+            if in_prompt && (mark.kind != RowKind::Context || mark.continued) {
+                break;
+            }
             start = line;
-            if mark.kind == RowKind::Prompt && !mark.continued {
+            in_prompt = mark.kind != RowKind::Output && !mark.continued;
+            if in_prompt && mark.kind == RowKind::Context {
                 break;
             }
         }
@@ -672,11 +762,15 @@ impl<T> Term<T> {
             previous.replace(mark.block) != Some(mark.block) && self.is_jump_target(*mark)
         })?;
 
-        // When the prompt was drawn several times, go to the last one.
-        for (line, _) in
-            marks.take_while(|(_, mark)| mark.block == first.block && mark.kind == RowKind::Prompt)
+        // When the prompt was drawn several times, go to the last one, or its context row.
+        let mut above = first.kind;
+        for (line, mark) in
+            marks.take_while(|(_, mark)| mark.block == first.block && mark.kind != RowKind::Output)
         {
-            start = line;
+            if above != RowKind::Context {
+                start = line;
+            }
+            above = mark.kind;
         }
         Some(start)
     }
@@ -935,6 +1029,11 @@ impl<T> Term<T> {
         if state == Some(BlockState::Prompt) && is_active(RowKind::Prompt) {
             active.prompt_erased = true;
             active.input_start = None;
+
+            // Something shorter is drawn in place of the prompt, starting on the context row.
+            if active.has_context {
+                self.primary_grid_mut().update_marks(line, |marks| marks.context_to_prompt(block));
+            }
         } else if state == Some(BlockState::Running) && is_active(RowKind::Output) {
             let grid = self.primary_grid_mut();
             let cursor = grid.cursor.point;
@@ -949,6 +1048,13 @@ impl<T> Term<T> {
             };
             let (kind, column) = (RowKind::Output, start.column);
             grid.set_mark(start.line, RowMark { block, kind, column, continued: false });
+        }
+    }
+
+    /// The screen was cleared from the start of this line on, so it is not a context row anymore.
+    pub(super) fn clear_context_row(&mut self, line: Line) {
+        if let Some(mark) = self.grid.marks(line).get(RowKind::Context) {
+            self.grid.update_marks(line, |marks| marks.context_to_prompt(mark.block));
         }
     }
 
@@ -1044,6 +1150,11 @@ impl<T: EventListener> Term<T> {
         // The shell did change its directory, so without a usable one it is unknown. The host still
         // tells whether files are here.
         let host = working_directory.host.as_deref().map(|host| truncate(host, MAX_HOST_BYTES));
+
+        // That was about a shell somewhere else. This one reports its own, if it can.
+        if self.blocks.host.is_some() && host != self.blocks.host {
+            self.set_environment(ShellEnvironment::default());
+        }
         self.blocks.host = host.clone();
         self.blocks.working_directory = (!too_long).then_some(working_directory);
         let cwd = self.blocks.cwd();
@@ -1076,10 +1187,107 @@ impl<T: EventListener> Term<T> {
             _ if alt_screen => debug!("Ignoring semantic prompt mark on the alternate screen"),
             ShellMark::PromptStart => self.prompt_start(),
             ShellMark::InputStart => self.input_start(),
+            ShellMark::ContextRow => self.context_row(),
+            ShellMark::Environment(environment) => self.set_environment(environment),
             ShellMark::RightPromptStart => self.right_prompt_start(),
             ShellMark::RightPromptEnd => self.right_prompt_end(),
             ShellMark::OutputStart { command, alias } => self.output_start(command, alias),
             ShellMark::Alias { alias } => self.set_alias(&alias),
+        }
+    }
+
+    /// `OSC 133 ; P ; k=e`: what the shell knows about its environment.
+    fn set_environment(&mut self, environment: ShellEnvironment) {
+        if *self.blocks.environment == environment {
+            return;
+        }
+        self.blocks.environment = Arc::new(environment);
+
+        // Like for the working directory, this is about the prompt that is showing, too.
+        let environment = self.blocks.environment.clone();
+        if let Some(id) = self.blocks.active.as_ref().map(|active| active.id)
+            && let Some(block) = self.blocks.get_mut(id)
+            && block.state == BlockState::Prompt
+        {
+            let old_bytes = block.text_bytes();
+            block.environment = environment;
+            let new_bytes = block.text_bytes();
+            self.blocks.text_bytes = self.blocks.text_bytes - old_bytes + new_bytes;
+        }
+    }
+
+    /// `OSC 133 ; P ; k=c`: a prompt starts, with a context row on the line of the cursor.
+    fn context_row(&mut self) {
+        // The command ended without the shell telling us.
+        if self.blocks.active_state() == Some(BlockState::Running) {
+            self.finish_active(None);
+        }
+
+        // Output without a trailing line feed is not empty.
+        let cursor = &self.grid.cursor;
+        if cursor.point.column > 0 || cursor.input_needs_wrap {
+            self.carriage_return();
+            self.linefeed();
+        }
+
+        // The padding of zsh's mark for such output wraps onto this row. It has to stay a row of its
+        // own when that is undone.
+        let line = self.grid.cursor.point.line;
+        if line > self.grid.topmost_line() {
+            let last_column = self.grid.last_column();
+            self.grid[line - 1i32][last_column].flags.remove(Flags::WRAPLINE);
+        }
+
+        let id = if self.blocks.active_state() == Some(BlockState::Prompt) {
+            self.redraw_context_row();
+            self.blocks.active.as_ref().map(|active| active.id)
+        } else {
+            self.blocks.active = None;
+            Some(self.create_block())
+        };
+        let Some(id) = id else { return };
+
+        // The shell may have announced the prompt before it knew where that starts.
+        self.grid.update_marks(line, |marks| {
+            if marks.get(RowKind::Prompt).is_some_and(|mark| mark.block == id) {
+                marks.remove(RowKind::Prompt);
+            }
+        });
+        self.mark_cursor(id, RowKind::Context);
+
+        let previous = self.blocks.index(id).and_then(|index| index.checked_sub(1));
+        let previous = previous.and_then(|index| self.blocks.blocks.get(index));
+        let change = previous
+            .zip(self.blocks.get(id))
+            .and_then(|(previous, block)| block.context_change(previous));
+        if let Some(block) = self.blocks.get_mut(id) {
+            block.context_change = change;
+        }
+        if let Some(active) = &mut self.blocks.active {
+            active.has_context = true;
+        }
+    }
+
+    /// The prompt is drawn again with a context row, so an earlier one is only a part of the
+    /// earlier drawing.
+    fn redraw_context_row(&mut self) {
+        let Some(active) = &mut self.blocks.active else { return };
+        active.input_start = None;
+        active.right_prompt = None;
+        let id = active.id;
+        if !std::mem::take(&mut active.has_context) {
+            return;
+        }
+
+        // Clearing the screen moves it into the history, but not further than this.
+        let limit = 2 * self.screen_lines();
+        let old = self
+            .grid
+            .marks_up(self.grid.cursor.point.line, limit)
+            .take_while(|(_, mark)| mark.block == id)
+            .find(|(_, mark)| mark.kind == RowKind::Context && !mark.continued);
+        if let Some((line, _)) = old {
+            self.grid.update_marks(line, |marks| marks.context_to_prompt(id));
         }
     }
 
@@ -1096,6 +1304,10 @@ impl<T: EventListener> Term<T> {
                 active.right_prompt = None;
                 active.prompt_erased = false;
                 self.mark_cursor(block, RowKind::Prompt);
+
+                // Without the mark for a context row in front of it this is no longer one.
+                let line = self.grid.cursor.point.line;
+                self.grid.update_marks(line, |marks| marks.context_to_prompt(block));
                 return;
             },
             // The command ended without the shell telling us.
@@ -1188,6 +1400,7 @@ impl<T: EventListener> Term<T> {
         self.mark_cursor(id, RowKind::Output);
 
         let (cwd, host) = (self.blocks.cwd(), self.blocks.host.clone());
+        let environment = self.blocks.environment.clone();
         let Some(block) = self.blocks.get_mut(id) else { return };
         let old_bytes = block.text_bytes();
         block.state = BlockState::Running;
@@ -1195,6 +1408,7 @@ impl<T: EventListener> Term<T> {
         block.alias = alias;
         block.cwd = cwd;
         block.host = host;
+        block.environment = environment;
         block.started_at = Some(SystemTime::now());
         let new_bytes = block.text_bytes();
         self.blocks.text_bytes = self.blocks.text_bytes - old_bytes + new_bytes;
@@ -1411,6 +1625,9 @@ mod tests {
     const B: &str = "\x1b]133;B\x1b\\";
     const C: &str = "\x1b]133;C\x07";
 
+    /// Start of a context row.
+    const K: &str = "\x1b]133;P;k=c\x07";
+
     /// Event listener keeping finished command records.
     #[derive(Clone, Default)]
     struct Recorder(Arc<Mutex<Vec<Arc<CommandRecord>>>>);
@@ -1457,6 +1674,23 @@ mod tests {
         /// Draw a prompt, as a shell with integration does.
         fn prompt(&mut self) {
             self.feed(&format!("{A}$ {B}"));
+        }
+
+        /// Draw a prompt with a context row.
+        fn context_prompt(&mut self) {
+            self.feed(&format!("{K}\r\n{A}$ {B}"));
+        }
+
+        /// Report a directory and environment.
+        fn report(&mut self, host: &str, directory: &str, facts: &str) {
+            self.feed(&format!("\x1b]7;file://{host}{directory}\x07"));
+            self.feed(&format!("\x1b]133;P;k=e;env={facts}\x07"));
+        }
+
+        /// Lines of all context rows.
+        fn context_rows(&self) -> Vec<i32> {
+            let marks = self.marks().into_iter();
+            marks.filter(|(_, mark)| mark.kind == RowKind::Context).map(|(line, _)| line).collect()
         }
 
         /// Type and run a command, the shell reporting it with `cmdline_url`.
@@ -1528,6 +1762,8 @@ mod tests {
             }
             for block in &visible {
                 let range = block.first..=block.last;
+                assert!(block.context.is_none_or(|line| range.contains(&line)), "{visible:?}");
+                assert!(block.context.is_none() || block.context <= block.prompt.or(block.context));
                 assert!(block.prompt.is_none_or(|line| range.contains(&line)), "{visible:?}");
                 assert!(block.output.is_none_or(|line| range.contains(&line)), "{visible:?}");
             }
@@ -1619,6 +1855,7 @@ mod tests {
             h.term.block_lines(BlockId(0)),
             Some(BlockLines {
                 start: Line(0),
+                context: None,
                 prompt: Some(Line(0)),
                 output: Some(Line(1)),
                 end: Line(1),
@@ -1635,6 +1872,209 @@ mod tests {
         assert_eq!(h.term.block_at(Line(2)), Some(BlockId(1)));
         assert_eq!(h.term.block_lines(BlockId(0)).unwrap().end, Line(1));
         assert_eq!(h.term.block_lines(BlockId(1)).unwrap().end, Line(2));
+    }
+
+    #[test]
+    fn context_row_belongs_to_the_block_below() {
+        let mut h = Harness::new(20, 10);
+        h.run("true", "out\r\n", 0);
+        h.context_prompt();
+        assert_eq!(h.context_rows(), [2]);
+        assert_eq!(h.term.blocks().len(), 2);
+        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
+        assert_eq!(h.term.block_at(Line(1)), Some(BlockId(0)));
+        assert_eq!(h.term.block_at(Line(2)), Some(BlockId(1)));
+        assert_eq!(h.term.block_at(Line(3)), Some(BlockId(1)));
+
+        let visible = h.term.visible_blocks(Line(0), Line(9));
+        assert_eq!((visible[0].last, visible[0].context), (Line(1), None));
+        assert_eq!((visible[1].first, visible[1].context), (Line(2), Some(Line(2))));
+        assert_eq!(visible[1].prompt, Some(Line(3)));
+        // Only a part of the block is in range.
+        assert_eq!(h.term.visible_blocks(Line(0), Line(2))[1].prompt, None);
+        assert_eq!(h.term.visible_blocks(Line(3), Line(9))[0].context, None);
+
+        let lines = h.term.block_lines(BlockId(1)).unwrap();
+        assert_eq!(
+            (lines.start, lines.context, lines.prompt),
+            (Line(2), Some(Line(2)), Some(Line(3)))
+        );
+        assert_eq!(h.term.block_lines(BlockId(0)).unwrap().end, Line(1));
+        assert_eq!(h.term.block_output_text(BlockId(0)).as_deref(), Some("out"));
+
+        // Jumping goes to the context row.
+        h.feed("ls\r\n\x1b]133;C;cmdline_url=ls\x07x\r\n\x1b]133;D;0\x07");
+        h.prompt();
+        assert_eq!(h.term.prev_prompt(Line(5)), Some(Line(2)));
+        assert_eq!(h.term.prev_prompt(Line(3)), Some(Line(0)));
+        assert_eq!(h.term.prev_prompt(Line(2)), Some(Line(0)));
+        assert_eq!(h.term.next_prompt(Line(0)), Some(Line(2)));
+        assert_eq!(h.term.next_prompt(Line(2)), Some(Line(5)));
+        assert_eq!(h.last_record().command, "ls");
+        h.check_invariants();
+    }
+
+    #[test]
+    fn context_row_drawn_again() {
+        // In place, like zsh does it.
+        let mut h = Harness::new(20, 10);
+        h.context_prompt();
+        h.feed("\r\x1b[A\x1b[J");
+        h.context_prompt();
+        assert_eq!(h.context_rows(), [0]);
+        assert_eq!(h.marks().len(), 2);
+        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
+
+        // Further down the earlier one is not shown anymore, but still part of the block.
+        h.feed("\r\n");
+        h.context_prompt();
+        assert_eq!(h.context_rows(), [2]);
+        assert_eq!(h.term.blocks().len(), 1);
+        assert_eq!(h.term.block_at(Line(0)), Some(BlockId(0)));
+        h.check_invariants();
+
+        // Clearing the screen moves it into the history.
+        h.feed("\x1b[H\x1b[2J");
+        h.context_prompt();
+        assert_eq!(h.context_rows(), [0]);
+        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
+        h.check_invariants();
+
+        // The start of the prompt was announced on the row that became the context row.
+        let mut h = Harness::new(20, 10);
+        h.feed(A);
+        h.context_prompt();
+        assert_eq!(h.marks().len(), 2);
+        assert_eq!(h.context_rows(), [0]);
+        assert_eq!(h.term.visible_blocks(Line(0), Line(9))[0].prompt, Some(Line(1)));
+    }
+
+    /// A transient prompt is drawn on the context row, with marks or without.
+    #[test]
+    fn context_row_replaced_by_prompt() {
+        for prompt in [format!("{A}> {B}"), "> ".into()] {
+            let mut h = Harness::new(20, 10);
+            h.context_prompt();
+            h.feed(&format!("ls\r\x1b[A\x1b[J{prompt}ls\r\n{C}out\r\n\x1b]133;D;0\x07"));
+            assert_eq!(h.context_rows(), [0; 0]);
+            let visible = h.term.visible_blocks(Line(0), Line(9));
+            assert_eq!(visible[0].prompt, Some(Line(0)), "{prompt:?}");
+            assert_eq!(visible[0].output, Some(Line(1)), "{prompt:?}");
+            h.check_invariants();
+        }
+    }
+
+    #[test]
+    fn context_row_is_empty() {
+        // Output without a trailing line feed.
+        let mut h = Harness::new(8, 10);
+        for output in ["abc", "12345678"] {
+            h.run("x", output, 0);
+            h.context_prompt();
+            assert_eq!(h.context_rows(), [2]);
+            assert_eq!(h.row_text(2), "");
+            assert_eq!(h.last_record().output.text.trim_end(), output);
+            h.feed("\x1b]133;D\x07\x1b[H\x1b[2J\x1b[3J");
+        }
+    }
+
+    /// Resizing must not join the context row with what is above, like the padding zsh prints.
+    #[test]
+    fn context_row_survives_reflow() {
+        let mut h = Harness::new(20, 10);
+        h.run("x", &format!("partial\x1b[7m%\x1b[0m{}\r \r", " ".repeat(19)), 0);
+        h.context_prompt();
+        h.feed("echo some text that wraps");
+        for columns in [40, 7, 3, 60, 20] {
+            h.term.resize(TermSize::new(columns, 10));
+            h.check_invariants();
+            let [row] = h.context_rows()[..] else { panic!("{:?}", h.marks()) };
+            assert_eq!(h.row_text(row), "", "{columns}");
+            let lines = h.term.block_lines(BlockId(1)).unwrap();
+            assert_eq!(lines.context, Some(Line(row)));
+            assert_eq!(lines.prompt, Some(Line(row + 1)), "{columns}");
+        }
+    }
+
+    #[test]
+    fn context_row_in_history() {
+        let mut h = Harness::with_config(20, 5, config(20, 0));
+        h.context_prompt();
+        h.feed(&format!("x\r\n{C}{}", numbers(12)));
+        assert_eq!(h.context_rows(), [-10]);
+        assert_eq!(h.term.visible_blocks(Line(-10), Line(-6))[0].context, Some(Line(-10)));
+        h.check_invariants();
+
+        // Trimmed off row by row.
+        h.feed(&numbers(10));
+        assert_eq!(h.context_rows(), [-20]);
+        h.feed("1\r\n");
+        assert_eq!(h.context_rows(), [0; 0]);
+        assert_eq!(h.term.block_lines(BlockId(0)).unwrap().prompt, Some(Line(-20)));
+        h.check_invariants();
+        h.feed("\x1b[3J");
+        assert_eq!(h.marks(), []);
+        h.check_invariants();
+    }
+
+    #[test]
+    fn cleared_context_rows_are_gone() {
+        for clear in ["\x1b[H\x1b[2J\x1b[3J", "\x1bc", "\x1b[H\x1b[J\x1b[3J"] {
+            let mut h = Harness::new(20, 5);
+            h.context_prompt();
+            h.feed(&format!("clear\r\n{C}{clear}\x1b]133;D;0\x07"));
+            assert_eq!(h.context_rows(), [0; 0], "{clear:?}");
+            h.context_prompt();
+            assert_eq!(h.context_rows(), [0], "{clear:?}");
+            // Nothing changed.
+            assert_eq!(h.term.blocks().active().unwrap().context_change, None);
+            h.check_invariants();
+        }
+    }
+
+    #[test]
+    fn environment_and_context_changes() {
+        let mut h = Harness::new(20, 30);
+        let change = |h: &mut Harness| {
+            h.context_prompt();
+            let change = h.term.blocks().active().unwrap().context_change;
+            h.feed(&format!("x\r\n{C}\x1b]133;D;0\x07"));
+            change
+        };
+        assert!(h.term.shell_environment().is_empty());
+        h.report("a", "/x", "branch=main&aws=dev");
+        assert_eq!(change(&mut h), None);
+        assert_eq!(change(&mut h), None);
+        h.report("a", "/x", "branch=main&aws=prod");
+        let aws = ContextChange::Environment(EnvironmentKey::AwsProfile);
+        assert_eq!(change(&mut h), Some(aws));
+        h.report("a", "/x", "branch=fix&aws=dev");
+        assert_eq!(change(&mut h), Some(ContextChange::Branch));
+        h.report("a", "/y", "branch=main");
+        assert_eq!(change(&mut h), Some(ContextChange::Directory));
+        h.report("b", "/x", "branch=main");
+        assert_eq!(change(&mut h), Some(ContextChange::Host));
+
+        let blocks: Vec<_> = h.term.blocks().iter().cloned().collect();
+        assert_eq!(blocks[0].branch(), Some("main"));
+        assert_eq!(blocks[0].environment.get(EnvironmentKey::AwsProfile), Some("dev"));
+        assert_eq!(blocks[3].branch(), Some("fix"));
+        // The same report again does not take more memory.
+        assert!(Arc::ptr_eq(&blocks[0].environment, &blocks[1].environment));
+
+        // A shell on another host that does not report it.
+        assert_eq!(h.term.shell_environment().branch.as_deref(), Some("main"));
+        h.feed("\x1b]7;file://c/x\x07");
+        assert!(h.term.shell_environment().is_empty());
+
+        // It follows the prompt, but not the running command.
+        h.prompt();
+        h.report("c", "/x", "branch=one");
+        assert_eq!(h.term.blocks().active().unwrap().branch(), Some("one"));
+        h.feed(&format!("\r\n{C}"));
+        h.report("c", "/x", "branch=two");
+        assert_eq!(h.term.blocks().active().unwrap().branch(), Some("one"));
+        assert_eq!(h.term.shell_environment().branch.as_deref(), Some("two"));
     }
 
     #[test]
@@ -1923,6 +2363,7 @@ mod tests {
             h.term.block_lines(BlockId(0)),
             Some(BlockLines {
                 start: Line(0),
+                context: None,
                 prompt: None,
                 output: Some(Line(0)),
                 end: Line(0),
@@ -2542,6 +2983,7 @@ mod tests {
             id: BlockId(0),
             first: Line(0),
             last: Line(0),
+            context: None,
             prompt: Some(Line(0)),
             output: None,
         };
@@ -2629,7 +3071,14 @@ mod tests {
         let visible = h.term.visible_blocks(Line(-500), Line(-490));
         assert_eq!(
             visible,
-            [VisibleBlock { id, first: Line(-500), last: Line(-490), prompt: None, output: None }]
+            [VisibleBlock {
+                id,
+                first: Line(-500),
+                last: Line(-490),
+                context: None,
+                prompt: None,
+                output: None
+            }]
         );
         h.term.sweep_blocks();
         assert_eq!(h.term.blocks().iter().map(|block| block.id).collect::<Vec<_>>(), [id]);
@@ -2828,6 +3277,7 @@ mod tests {
                 id: BlockId(0),
                 first: Line(1),
                 last: Line(3),
+                context: None,
                 prompt: Some(Line(1)),
                 output: Some(Line(2)),
             }]
@@ -3157,6 +3607,12 @@ mod tests {
     /// Feed random input and check the invariants after every `check_every`th step.
     fn random_input(seed: u64, history: usize, steps: usize, check_every: usize) {
         let sequences = [
+            K,
+            K,
+            "\x1b]133;P;k=c\x07\r\n\x1b]133;A\x07",
+            "\x1b]133;P;k=e;env=branch=main&aws=x\x07",
+            "\x1b]133;P;k=e\x07",
+            "\x1b]7;file://other/\x07",
             A,
             B,
             C,

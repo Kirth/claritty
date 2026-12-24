@@ -1971,6 +1971,9 @@ impl<T: EventListener> Handler for Term<T> {
                 }
 
                 self.restore_erased_marks(cursor.line);
+                if cursor.column == 0 {
+                    self.clear_context_row(cursor.line);
+                }
                 if cursor.line == 0 {
                     self.forget_output_end();
                 }

@@ -58,6 +58,7 @@ impl PackedMark {
 /// Marks of one row: the output of one block may end on the row the next prompt starts on.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RowMarks {
+    context: Option<PackedMark>,
     prompt: Option<PackedMark>,
     output: Option<PackedMark>,
 }
@@ -65,11 +66,12 @@ pub(crate) struct RowMarks {
 impl RowMarks {
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.prompt.is_none() && self.output.is_none()
+        self.context.is_none() && self.prompt.is_none() && self.output.is_none()
     }
 
     pub fn get(&self, kind: RowKind) -> Option<RowMark> {
         let slot = match kind {
+            RowKind::Context => self.context,
             RowKind::Prompt => self.prompt,
             RowKind::Output => self.output,
         };
@@ -78,6 +80,7 @@ impl RowMarks {
 
     fn slot(&mut self, kind: RowKind) -> &mut Option<PackedMark> {
         match kind {
+            RowKind::Context => &mut self.context,
             RowKind::Prompt => &mut self.prompt,
             RowKind::Output => &mut self.output,
         }
@@ -99,13 +102,19 @@ impl RowMarks {
         *self.slot(kind) = None;
     }
 
-    /// Marks in the order their blocks were created, a block's prompt before its output.
+    /// Have the prompt of a block start where its context row was, which is no longer one.
+    pub fn context_to_prompt(&mut self, block: BlockId) {
+        if let Some(mark) = self.get(RowKind::Context).filter(|mark| mark.block == block) {
+            self.remove(RowKind::Context);
+            self.set(RowMark { kind: RowKind::Prompt, ..mark });
+        }
+    }
+
+    /// Marks in the order their blocks were created, a block's context before its prompt before its
+    /// output.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = RowMark> + use<> {
-        let prompt = self.get(RowKind::Prompt);
-        let output = self.get(RowKind::Output);
-        let output_first =
-            matches!((prompt, output), (Some(prompt), Some(output)) if output.block < prompt.block);
-        let marks = if output_first { [output, prompt] } else { [prompt, output] };
+        let mut marks = [RowKind::Context, RowKind::Prompt, RowKind::Output].map(|k| self.get(k));
+        marks.sort_by_key(|mark| mark.map_or(BlockId(u64::MAX), |mark| mark.block));
         marks.into_iter().flatten()
     }
 
@@ -585,6 +594,25 @@ mod tests {
         ] {
             assert_eq!(PackedMark::new(original).unpack(original.kind), original);
         }
+    }
+
+    #[test]
+    fn marks_of_a_row_are_in_order() {
+        let mut marks = RowMarks::default();
+        let kinds = |marks: &RowMarks| marks.iter().map(|mark| mark.kind).collect::<Vec<_>>();
+        marks.set(mark(2, RowKind::Prompt, 3));
+        marks.set(mark(1, RowKind::Output, 0));
+        assert_eq!(kinds(&marks), [RowKind::Output, RowKind::Prompt]);
+        marks.set(mark(2, RowKind::Context, 3));
+        assert_eq!(kinds(&marks), [RowKind::Output, RowKind::Context, RowKind::Prompt]);
+        marks.set(mark(2, RowKind::Output, 3));
+        assert_eq!(kinds(&marks), [RowKind::Context, RowKind::Prompt, RowKind::Output]);
+
+        marks.context_to_prompt(BlockId(1));
+        assert!(marks.get(RowKind::Context).is_some());
+        marks.context_to_prompt(BlockId(2));
+        assert_eq!(kinds(&marks), [RowKind::Prompt, RowKind::Output]);
+        assert_eq!(marks.get(RowKind::Prompt), Some(mark(2, RowKind::Prompt, 3)));
     }
 
     #[test]

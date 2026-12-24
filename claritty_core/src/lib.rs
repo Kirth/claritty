@@ -21,11 +21,24 @@
 //! | `OSC 133 ; E ; alias_url=EXPANSION ST`     | What the running command's alias stands for.    |
 //! | `OSC 133 ; P ; k=r ST`                     | A right prompt starts.                          |
 //! | `OSC 133 ; P ; k=r ; end ST`               | A right prompt ends.                            |
+//! | `OSC 133 ; P ; k=c ST`                     | The line of the cursor is a context row.        |
+//! | `OSC 133 ; P ; k=e ; env=FACTS ST`         | What the shell knows about its environment.     |
 //!
 //! `C` also has the option `alias_url=EXPANSION`, sent when the first word of the command line is
 //! an alias. `EXPANSION` is what the shell replaces that word with, percent-encoded. If it starts
 //! with an alias itself, that is expanded as well. `E` right after `C` does the same for a shell that
 //! sends `C` by itself, without aliases.
+//!
+//! A context row is an empty line in front of a prompt which the shell prints when the directory,
+//! branch, host or environment is not that of the prompt before, and on which the terminal shows
+//! them. The mark starts a new line if the cursor is not at the start of one. The line feed and `A`
+//! follow.
+//!
+//! `FACTS` replace all that were reported before. They are pairs like `branch=main&nix=impure`: a
+//! key of [`EnvironmentKey`] or `branch`, and a percent-encoded value. Unknown keys are ignored.
+//! Everything behind the first [`MAX_ENVIRONMENT_BYTES`] is dropped, and so are values longer than
+//! [`MAX_ENVIRONMENT_VALUE_BYTES`]. The pairs are a single option, as the OSC parser only splits off
+//! a limited number of those. The shell sends them after `OSC 7` and before the prompt.
 //!
 //! Unknown `key=value` options after the mark letter must be ignored, so the format can grow.
 //!
@@ -41,6 +54,12 @@ pub const OSC_WORKING_DIRECTORY: &[u8] = b"7";
 
 /// OSC number for semantic prompt marks.
 pub const OSC_SEMANTIC_PROMPT: &[u8] = b"133";
+
+/// Longest list of environment facts looked at, as sent.
+pub const MAX_ENVIRONMENT_BYTES: usize = 1024;
+
+/// Longest value of an environment fact, in bytes.
+pub const MAX_ENVIRONMENT_VALUE_BYTES: usize = 256;
 
 /// Identifier of a command block, unique within one terminal for its lifetime.
 ///
@@ -69,6 +88,12 @@ pub enum ShellMark {
     /// `P ; k=r ; end`: the prompt at the right edge ends at the cursor.
     RightPromptEnd,
 
+    /// `P ; k=c`: the line of the cursor is a context row, the prompt follows below.
+    ContextRow,
+
+    /// `P ; k=e`: what the shell knows about its environment.
+    Environment(ShellEnvironment),
+
     /// `C`: the command was accepted, everything printed from here on is its output.
     OutputStart {
         /// Command line as reported by the shell, when it sent one.
@@ -89,6 +114,156 @@ pub enum ShellMark {
     },
 }
 
+/// Something a shell reports about its environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EnvironmentKey {
+    /// Kind of the Nix shell, `pure` or `impure`.
+    NixShell,
+    /// Name of the Nix shell.
+    NixName,
+    /// Directory whose `.envrc` direnv loaded.
+    Direnv,
+    KubeContext,
+    /// Namespace of the Kubernetes context, if it has one.
+    KubeNamespace,
+    /// `KUBECONFIG` is set, so the Kubernetes context was chosen for this shell.
+    Kubeconfig,
+    AwsProfile,
+    /// Profile whose credentials `aws-vault` provides.
+    AwsVault,
+    OpenStackCloud,
+    /// Google Cloud project, or the configuration of `gcloud`.
+    GoogleCloud,
+    AzureSubscription,
+    /// Name of the Python virtual environment.
+    VirtualEnv,
+    CondaEnv,
+}
+
+impl EnvironmentKey {
+    /// All keys, in the order they are kept and shown in.
+    pub const ALL: [Self; 13] = [
+        Self::NixShell,
+        Self::NixName,
+        Self::Direnv,
+        Self::KubeContext,
+        Self::KubeNamespace,
+        Self::Kubeconfig,
+        Self::AwsProfile,
+        Self::AwsVault,
+        Self::OpenStackCloud,
+        Self::GoogleCloud,
+        Self::AzureSubscription,
+        Self::VirtualEnv,
+        Self::CondaEnv,
+    ];
+
+    /// Name in the wire format.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NixShell => "nix",
+            Self::NixName => "nix_name",
+            Self::Direnv => "direnv",
+            Self::KubeContext => "kube",
+            Self::KubeNamespace => "kube_ns",
+            Self::Kubeconfig => "kubeconfig",
+            Self::AwsProfile => "aws",
+            Self::AwsVault => "aws_vault",
+            Self::OpenStackCloud => "os_cloud",
+            Self::GoogleCloud => "gcp",
+            Self::AzureSubscription => "azure",
+            Self::VirtualEnv => "venv",
+            Self::CondaEnv => "conda",
+        }
+    }
+}
+
+/// What a shell reported about its environment, `OSC 133 ; P ; k=e`.
+///
+/// Any program can send this, so it is nothing but text to show. It is limited in size and has no
+/// control characters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShellEnvironment {
+    /// Git branch of the working directory, or the short hash of a detached `HEAD`.
+    pub branch: Option<String>,
+
+    /// Other facts, ordered by key.
+    facts: Vec<(EnvironmentKey, String)>,
+}
+
+impl ShellEnvironment {
+    /// Parse `key=value` pairs separated by `&`.
+    fn parse(encoded: &[u8]) -> Self {
+        let mut environment = Self::default();
+        let mut bytes = 0;
+        for pair in encoded.split(|byte| *byte == b'&') {
+            bytes += pair.len() + 1;
+            if bytes > MAX_ENVIRONMENT_BYTES + 1 {
+                break;
+            }
+            let Some(separator) = pair.iter().position(|byte| *byte == b'=') else { continue };
+            let (key, value) = (&pair[..separator], sanitize(&pair[separator + 1..]));
+            if value.is_empty() || value.len() > MAX_ENVIRONMENT_VALUE_BYTES {
+                continue;
+            }
+            if key == b"branch" {
+                environment.branch = Some(value);
+            } else if let Some(key) =
+                EnvironmentKey::ALL.into_iter().find(|known| known.name().as_bytes() == key)
+            {
+                environment.set(key, value);
+            }
+        }
+        environment
+    }
+
+    fn set(&mut self, key: EnvironmentKey, value: String) {
+        match self.facts.binary_search_by_key(&key, |(key, _)| *key) {
+            Ok(index) => self.facts[index].1 = value,
+            Err(index) => self.facts.insert(index, (key, value)),
+        }
+    }
+
+    pub fn get(&self, key: EnvironmentKey) -> Option<&str> {
+        let index = self.facts.binary_search_by_key(&key, |(key, _)| *key).ok()?;
+        Some(&self.facts[index].1)
+    }
+
+    /// Everything but the branch, ordered by key.
+    pub fn iter(&self) -> impl Iterator<Item = (EnvironmentKey, &str)> {
+        self.facts.iter().map(|(key, value)| (*key, value.as_str()))
+    }
+
+    /// Whether nothing is known, not even a branch.
+    pub fn is_empty(&self) -> bool {
+        self.branch.is_none() && self.facts.is_empty()
+    }
+
+    /// The first fact that is not the same in `other`, apart from the branch.
+    ///
+    /// These are the ones for which shells print a context row.
+    pub fn changed(&self, other: &Self) -> Option<EnvironmentKey> {
+        EnvironmentKey::ALL
+            .into_iter()
+            .filter(|key| *key != EnvironmentKey::Kubeconfig)
+            .find(|key| self.get(*key) != other.get(*key))
+    }
+
+    /// Bytes of text held.
+    pub fn text_bytes(&self) -> usize {
+        self.branch.as_ref().map_or(0, String::len)
+            + self.facts.iter().map(|(_, value)| value.len()).sum::<usize>()
+    }
+}
+
+/// Decode a value, dropping characters that change how the text around them looks.
+fn sanitize(encoded: &[u8]) -> String {
+    let is_format = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let mut text = String::from_utf8_lossy(&percent_decode(encoded)).into_owned();
+    text.retain(|c| !c.is_control() && !is_format(c));
+    text.trim().to_owned()
+}
+
 /// Working directory reported by the shell, `OSC 7`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkingDirectory {
@@ -102,6 +277,9 @@ pub struct WorkingDirectory {
 /// Where a row sits within a command block. Stored per grid row by the terminal core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RowKind {
+    /// Empty row in front of the prompt for what changed since the last one (`P ; k=c`).
+    Context,
+
     /// First row of the prompt (`A`).
     Prompt,
 
@@ -203,7 +381,13 @@ pub fn parse_shell_mark(params: &[&[u8]]) -> Option<ShellMark> {
             Some(ShellMark::OutputStart { command, alias: decode(b"alias_url=") })
         },
         b"E" => decode(b"alias_url=").map(|alias| ShellMark::Alias { alias }),
-        // Only right prompts are of interest, `A` is enough for the others.
+        b"P" if options.contains(&&b"k=c"[..]) => Some(ShellMark::ContextRow),
+        b"P" if options.contains(&&b"k=e"[..]) => {
+            let facts = options.iter().find_map(|option| option.strip_prefix(b"env="));
+            let environment = ShellEnvironment::parse(facts.unwrap_or_default());
+            Some(ShellMark::Environment(environment))
+        },
+        // Of the prompts only right ones are of interest, `A` is enough for the others.
         b"P" if options.contains(&&b"k=r"[..]) => Some(if options.contains(&&b"end"[..]) {
             ShellMark::RightPromptEnd
         } else {
@@ -302,6 +486,74 @@ mod tests {
         assert_eq!(end, Some(ShellMark::RightPromptEnd));
         assert_eq!(parse_shell_mark(&[b"133", b"P", b"k=i"]), None);
         assert_eq!(parse_shell_mark(&[b"133", b"P"]), None);
+    }
+
+    #[test]
+    fn context_row() {
+        assert_eq!(parse_shell_mark(&[b"133", b"P", b"k=c"]), Some(ShellMark::ContextRow));
+        assert_eq!(parse_shell_mark(&[b"133", b"P", b"x=1", b"k=c"]), Some(ShellMark::ContextRow));
+    }
+
+    fn environment(facts: &str) -> ShellEnvironment {
+        let params = [&b"133"[..], b"P", b"k=e", b"x=1", &[b"env=", facts.as_bytes()].concat()];
+        match parse_shell_mark(&params) {
+            Some(ShellMark::Environment(environment)) => environment,
+            mark => panic!("{mark:?}"),
+        }
+    }
+
+    #[test]
+    fn environment_facts() {
+        let env = environment("kube=prod-eu&future=1&branch=fix/a%26b&nix=impure&kube_ns=a%3Db");
+        assert_eq!(env.branch.as_deref(), Some("fix/a&b"));
+        let facts: Vec<_> = env.iter().collect();
+        let expected = [
+            (EnvironmentKey::NixShell, "impure"),
+            (EnvironmentKey::KubeContext, "prod-eu"),
+            (EnvironmentKey::KubeNamespace, "a=b"),
+        ];
+        assert_eq!(facts, expected);
+        assert_eq!(env.get(EnvironmentKey::KubeContext), Some("prod-eu"));
+        assert_eq!(env.get(EnvironmentKey::AwsProfile), None);
+        assert_eq!(env.text_bytes(), 7 + 6 + 7 + 3);
+
+        // Nothing at all is an environment as well, the last value counts, junk does not.
+        assert!(environment("").is_empty());
+        assert_eq!(
+            parse_shell_mark(&[b"133", b"P", b"k=e"]),
+            Some(ShellMark::Environment(ShellEnvironment::default()))
+        );
+        assert!(environment("&&=&aws&=x&aws=&branch=%20&AWS=x").is_empty());
+        assert_eq!(environment("aws=a&aws=b").get(EnvironmentKey::AwsProfile), Some("b"));
+        for (i, key) in EnvironmentKey::ALL.into_iter().enumerate() {
+            let env = environment(&format!("{}=x", key.name()));
+            assert_eq!(env.iter().collect::<Vec<_>>(), [(key, "x")]);
+            assert!(EnvironmentKey::ALL[..i].iter().all(|other| *other < key));
+        }
+    }
+
+    #[test]
+    fn environment_is_bounded_and_clean() {
+        let fits = "x".repeat(MAX_ENVIRONMENT_VALUE_BYTES);
+        assert_eq!(environment(&format!("aws={fits}")).text_bytes(), fits.len());
+        assert!(environment(&format!("aws={fits}x")).is_empty());
+
+        // What does not fit as a whole is dropped along with everything behind it.
+        let long = format!("junk={}", "x".repeat(MAX_ENVIRONMENT_BYTES - "&aws=a".len() - 5));
+        assert_eq!(environment(&format!("{long}&aws=a")).text_bytes(), 1);
+        assert!(environment(&format!("{long}&aws=ab&gcp=c")).is_empty());
+
+        let env = environment("branch=%1b%5D0;x%07a%0Ab%C2%9B%E2%80%AEc%FF&aws=%00%7F");
+        assert_eq!(env.branch.as_deref(), Some("]0;xabc\u{fffd}"));
+        assert_eq!(env.get(EnvironmentKey::AwsProfile), None);
+    }
+
+    #[test]
+    fn environment_changes() {
+        let env = environment("branch=main&aws=dev&kubeconfig=1");
+        assert_eq!(env.changed(&environment("branch=other&aws=dev")), None);
+        assert_eq!(env.changed(&environment("aws=prod")), Some(EnvironmentKey::AwsProfile));
+        assert_eq!(env.changed(&environment("nix=pure")), Some(EnvironmentKey::NixShell));
     }
 
     #[test]
