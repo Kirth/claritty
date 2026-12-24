@@ -39,7 +39,11 @@ scope is closed.
 - Entering a scope must not resize the terminal, so the room is kept free at the right edge all the
   time: `indent` times `indent_levels` columns, rounded up, which are three by default. Windows with a
   size in `window.dimensions` are wider by that much. The map of commands is drawn there. `indent = 0.0` gives the columns back.
-- Full-screen programs are not moved, and do not get the free columns either.
+- Full-screen programs are not moved, and do not get the free columns either. That is about those on
+  the alternate screen. Programs that draw all over the normal one can look jagged: if they go to the
+  top and write over the lines without erasing them, rows of commands from before keep their place.
+- What spans rows of several levels steps sideways between them, like rectangular selections and boxes
+  made of line-drawing characters.
 
 ## Kinds
 

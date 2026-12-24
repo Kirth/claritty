@@ -108,13 +108,16 @@ impl DamageTracker {
     }
 
     /// Damage rows that are indented by more or less than in the last frame.
+    ///
+    /// Like for damaged lines, half a cell above and below is for glyphs that are higher than that.
     pub fn damage_moved_rows(&mut self, size_info: &SizeInfo, row_offsets: &RowOffsets) {
         if !self.frame().full {
             for (first, last) in self.row_offsets.changes(row_offsets) {
-                let y = size_info.padding_y() + first as f32 * size_info.cell_height();
-                let height = (last - first + 1) as f32 * size_info.cell_height();
+                let line_y = |line: f32| size_info.padding_y() + line * size_info.cell_height();
+                let top = line_y(first as f32 - 0.5).max(0.) as i32;
+                let bottom = line_y(last as f32 + 1.5).min(size_info.height()).ceil() as i32;
                 let width = size_info.width() as i32;
-                self.frame().add_viewport_rect(size_info, 0, y as i32, width, height as i32);
+                self.frame().add_viewport_rect(size_info, 0, top, width, bottom - top);
             }
         }
         self.row_offsets.clone_from(row_offsets);
@@ -407,9 +410,9 @@ mod tests {
             rects
         };
 
-        // All of the rows that moved, wherever they were.
+        // All of the rows that moved, wherever they were, with half a row around them.
         let offsets = RowOffsets::with_levels(vec![0, 8], &[0, 0, 1, 1, 0]);
-        assert_eq!(frame(&offsets, None), [Rect::new(0, 20, 200, 40)]);
+        assert_eq!(frame(&offsets, None), [Rect::new(0, 10, 200, 60)]);
         assert_eq!(frame(&offsets, None), []);
 
         // Cells where they are now, with the usual margin.
@@ -417,7 +420,11 @@ mod tests {
         assert_eq!(frame(&offsets, Some(cells)), [Rect::new(48, 30, 40, 40)]);
         let cells = LineDamageBounds::new(4, 5, 6);
         assert_eq!(frame(&offsets, Some(cells)), [Rect::new(40, 0, 40, 40)]);
-        assert_eq!(frame(&RowOffsets::NONE, None), [Rect::new(0, 20, 200, 40)]);
+        assert_eq!(frame(&RowOffsets::NONE, None), [Rect::new(0, 10, 200, 60)]);
+
+        // Not beyond the window.
+        let offsets = RowOffsets::with_levels(vec![0, 8], &[1, 0, 0, 0, 1]);
+        assert_eq!(frame(&offsets, None), [Rect::new(0, 70, 200, 30), Rect::new(0, 0, 200, 30)]);
     }
 
     #[test]
