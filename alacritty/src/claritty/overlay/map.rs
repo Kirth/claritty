@@ -47,7 +47,7 @@ use alacritty_terminal::term::{Term, TermMode};
 use claritty_core::{BlockId, BlockState};
 
 use crate::claritty::overlay::blocks::{
-    format_duration, header_text, scroll_delta, scroll_to_prompt, wheel_scroll,
+    format_duration, header_text, scroll_delta, scroll_to_prompt, wheel_over, wheel_scroll,
 };
 use crate::claritty::overlay::links::{self, format_age};
 use crate::claritty::overlay::{
@@ -515,7 +515,7 @@ impl MapLayer {
         match self.map.hit(y, reach) {
             Some(index) => {
                 let extent = &self.map.extents[index];
-                scroll_delta(extent.prompt.unwrap_or(extent.first), history, offset as i32)
+                scroll_delta(extent.top(), history, offset as i32)
             },
             None => {
                 let size = self.viewport.size(height, min_frame);
@@ -563,7 +563,13 @@ impl MapLayer {
         let theme = &frame.theme;
         let mut font = theme.monospace.clone();
         font.size *= links::SMALL;
-        let screen = frame.screen_rect();
+        let mut screen = frame.screen_rect();
+        // The status bar has its own row, above or below the grid.
+        match frame.status_bar {
+            Some(bar) if bar.min.y <= screen.min.y => screen.min.y = bar.max.y,
+            Some(bar) => screen.max.y = bar.min.y,
+            None => (),
+        }
         let space = at.left() - CARD_DISTANCE - links::MARGIN - 2. * CARD_PADDING.x;
         let max_width = (MAX_CARD_WIDTH * frame.cell_size().x * links::SMALL).min(space);
         if max_width <= frame.cell_size().x {
@@ -803,33 +809,12 @@ fn failed_jump<T>(term: &Term<T>, direction: Direction) -> Option<(Line, i32)> {
     let mut failed = extents
         .iter()
         .filter(|extent| Kind::of(extent) == Some(Kind::Failed))
-        .map(|extent| extent.prompt.unwrap_or(extent.first));
+        .map(BlockExtent::top);
     let target = match direction {
         Direction::Left => failed.rfind(|line| *line < top)?,
         Direction::Right => failed.find(|line| *line > top)?,
     };
     Some((target, scroll_delta(target, term.history_size(), offset)))
-}
-
-/// Wheel events that happened while the pointer was `over` something, starting the frame with it
-/// at `pointer`.
-fn wheel_over(
-    events: &[egui::Event],
-    mut pointer: Option<egui::Pos2>,
-    over: impl Fn(egui::Pos2) -> bool,
-) -> Vec<egui::Event> {
-    let mut turned = Vec::new();
-    for event in events {
-        match event {
-            egui::Event::PointerMoved(pos) => pointer = Some(*pos),
-            egui::Event::PointerGone => pointer = None,
-            egui::Event::MouseWheel { .. } if pointer.is_some_and(&over) => {
-                turned.push(event.clone());
-            },
-            _ => (),
-        }
-    }
-    turned
 }
 
 #[cfg(test)]
@@ -842,6 +827,7 @@ mod tests {
     use alacritty_terminal::term::test::TermSize;
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
+    use crate::claritty::overlay::BarPosition;
     use crate::display::SizeInfo;
 
     const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
@@ -1012,6 +998,20 @@ mod tests {
         // At most a column of padding.
         frame.width = 500.;
         assert_eq!(Gutter::new(&frame, 1, 0).width, 20.);
+    }
+
+    #[test]
+    fn keeps_clear_of_the_status_bar() {
+        for position in [BarPosition::Top, BarPosition::Bottom] {
+            let mut size = SizeInfo::new(416., 212., 10., 20., 8., 6., false);
+            size.reserve_status_bar(position);
+            let frame = FrameInfo::new(&size, 1., 0, Theme::default());
+            let gutter = Gutter::new(&frame, 1, 0);
+            let rect = frame.px_rect(gutter.x, gutter.y, gutter.width, gutter.height);
+            assert_eq!(gutter.height, 180.);
+            assert_eq!(rect.y_range(), frame.grid_rect().y_range());
+            assert!(!frame.status_bar.unwrap().shrink(0.5).intersects(rect));
+        }
     }
 
     #[test]
@@ -1186,27 +1186,6 @@ mod tests {
         let details = Details::new(block.blocks().iter().next().unwrap());
         assert_eq!((details.command(), details.status().as_str()), ("no command", "not run"));
         assert_eq!(details.facts(now, (0, 0)), "");
-    }
-
-    #[test]
-    fn wheel_counts_where_it_was_turned() {
-        let moved = |x: f32| egui::Event::PointerMoved(egui::pos2(x, 0.));
-        let wheel = |y: f32| egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Line,
-            delta: egui::vec2(0., y),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let over = |pos: egui::Pos2| pos.x >= 10.;
-        let at = |x: f32| Some(egui::pos2(x, 0.));
-
-        // Gone again before the frame.
-        let events = [wheel(1.), moved(10.), wheel(2.), wheel(3.), moved(0.), wheel(4.)];
-        assert_eq!(wheel_over(&events, at(0.), over), [wheel(2.), wheel(3.)]);
-        assert_eq!(wheel_over(&events, at(10.), over), [wheel(1.), wheel(2.), wheel(3.)]);
-        assert_eq!(wheel_over(&[wheel(1.)], None, over), []);
-        assert_eq!(wheel_over(&[egui::Event::PointerGone, wheel(1.)], at(10.), over), []);
     }
 
     #[test]

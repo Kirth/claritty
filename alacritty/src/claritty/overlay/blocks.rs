@@ -242,6 +242,9 @@ pub struct BlocksLayer {
     /// Lines scrolled over the buttons that did not add up to a whole one yet.
     scroll_rest: f32,
     scroll_multiplier: f32,
+
+    /// Pointer in the last frame.
+    pointer: Option<egui::Pos2>,
 }
 
 impl BlocksLayer {
@@ -275,19 +278,19 @@ impl BlocksLayer {
         self.ready.extend(action);
     }
 
+    /// Whether a position is on the buttons of the last frame, and not on something above them.
+    fn on_buttons(&self, ctx: &egui::Context, pos: egui::Pos2) -> bool {
+        self.buttons_rect.is_some_and(|rect| rect.contains(pos))
+            && ctx.layer_id_at(pos).is_none_or(|layer| layer.id == buttons_id())
+    }
+
     /// Whether to show the buttons on the hovered command row in this frame.
     fn show_buttons(&self, ctx: &egui::Context, frame: &FrameInfo) -> bool {
         if self.hovered.is_none() || self.view.mouse_mode {
             return false;
         }
 
-        // Another layer may have opened above the buttons.
-        let on_buttons = |pos: Option<egui::Pos2>| {
-            pos.zip(self.buttons_rect).is_some_and(|(pos, rect)| {
-                rect.contains(pos)
-                    && ctx.layer_id_at(pos).is_none_or(|layer| layer.id == buttons_id())
-            })
-        };
+        let on_buttons = |pos: Option<egui::Pos2>| pos.is_some_and(|pos| self.on_buttons(ctx, pos));
         let (hover, down, origin) = ctx.input(|input| {
             let pointer = &input.pointer;
             (pointer.hover_pos(), pointer.any_down(), pointer.press_origin())
@@ -463,14 +466,39 @@ impl BlocksLayer {
         frame: &FrameInfo,
         actions: &mut Vec<OverlayAction>,
     ) {
-        let on_buttons = ctx.input(|input| input.pointer.hover_pos()).zip(self.buttons_rect);
-        if !on_buttons.is_some_and(|(pos, rect)| rect.contains(pos)) {
+        let (events, pointer) =
+            ctx.input(|input| (input.events.clone(), input.pointer.latest_pos()));
+        let before = std::mem::replace(&mut self.pointer, pointer);
+
+        // The pointer may have left again since the wheel was turned.
+        let turned = wheel_over(&events, before, |pos| self.on_buttons(ctx, pos));
+        let rest = &mut self.scroll_rest;
+        actions.extend(wheel_scroll(&turned, frame, self.scroll_multiplier, rest));
+        if !pointer.is_some_and(|pos| self.on_buttons(ctx, pos)) {
             self.scroll_rest = 0.;
-            return;
         }
-        let events = ctx.input(|input| input.events.clone());
-        actions.extend(wheel_scroll(&events, frame, self.scroll_multiplier, &mut self.scroll_rest));
     }
+}
+
+/// Wheel events that happened while the pointer was `over` something, starting the frame with it
+/// at `pointer`.
+pub(super) fn wheel_over(
+    events: &[egui::Event],
+    mut pointer: Option<egui::Pos2>,
+    over: impl Fn(egui::Pos2) -> bool,
+) -> Vec<egui::Event> {
+    let mut turned = Vec::new();
+    for event in events {
+        match event {
+            egui::Event::PointerMoved(pos) => pointer = Some(*pos),
+            egui::Event::PointerGone => pointer = None,
+            egui::Event::MouseWheel { .. } if pointer.is_some_and(&over) => {
+                turned.push(event.clone());
+            },
+            _ => (),
+        }
+    }
+    turned
 }
 
 /// Scroll the terminal for the wheel events among `events`, which it did not get.
@@ -1073,6 +1101,8 @@ mod tests {
     use alacritty_terminal::term::test::TermSize;
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
+    use crate::display::SizeInfo;
+
     const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
 
     fn write(term: &mut Term<VoidListener>, text: &str) {
@@ -1131,6 +1161,63 @@ mod tests {
         let next = elapsed + until_next_second(elapsed);
         assert_eq!(next, Duration::from_secs(13) + TICK_MARGIN);
         assert_eq!(until_next_second(Duration::ZERO), Duration::from_secs(1) + TICK_MARGIN);
+    }
+
+    #[test]
+    fn wheel_counts_where_it_was_turned() {
+        let moved = |x: f32| egui::Event::PointerMoved(egui::pos2(x, 0.));
+        let wheel = |y: f32| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0., y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let over = |pos: egui::Pos2| pos.x >= 10.;
+        let at = |x: f32| Some(egui::pos2(x, 0.));
+
+        // Gone again before the frame.
+        let events = [wheel(1.), moved(10.), wheel(2.), wheel(3.), moved(0.), wheel(4.)];
+        assert_eq!(wheel_over(&events, at(0.), over), [wheel(2.), wheel(3.)]);
+        assert_eq!(wheel_over(&events, at(10.), over), [wheel(1.), wheel(2.), wheel(3.)]);
+        assert_eq!(wheel_over(&[wheel(1.)], None, over), []);
+        assert_eq!(wheel_over(&[egui::Event::PointerGone, wheel(1.)], at(10.), over), []);
+    }
+
+    #[test]
+    fn wheel_on_the_buttons_counts_after_leaving_them() {
+        let size = SizeInfo::new(416., 212., 10., 20., 8., 6., false);
+        let frame = FrameInfo::new(&size, 1., 0, Theme::default());
+        let mut layer = BlocksLayer::new(&UiConfig::default());
+        layer.scroll_multiplier = 3.;
+        layer.buttons_rect = Some(Rect::from_min_max(pos2(100., 0.), pos2(200., 20.)));
+
+        let ctx = egui::Context::default();
+        let mut run = |events: Vec<egui::Event>| {
+            let mut actions = Vec::new();
+            let input = egui::RawInput { events, ..Default::default() };
+            let mut output = ctx.run_pass(input, |ctx| {
+                layer.forward_scrolling(ctx, &frame, &mut actions);
+            });
+            output.textures_delta.clear();
+            actions
+        };
+        let moved = |x: f32| egui::Event::PointerMoved(pos2(x, 10.));
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0., 1.),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        // All within one frame, then with the pointer there from the frame before.
+        let actions = run(vec![moved(150.), wheel.clone(), wheel.clone(), moved(300.)]);
+        assert!(matches!(actions[..], [OverlayAction::Scroll(Scroll::Delta(6))]));
+        assert!(run(vec![wheel.clone()]).is_empty());
+        assert!(run(vec![moved(150.)]).is_empty());
+        let actions = run(vec![wheel, moved(300.)]);
+        assert!(matches!(actions[..], [OverlayAction::Scroll(Scroll::Delta(3))]));
     }
 
     #[test]
