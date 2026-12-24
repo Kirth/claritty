@@ -312,7 +312,7 @@ _alacritty() {
             return 0
             ;;
         alacritty__history)
-            opts="-h --failed --succeeded --cwd --here --exact --host --branch --since --limit --json --output --db --help [TEXT]... purge help"
+            opts="-h --failed --succeeded --cwd --here --exact --host --branch --since --limit --json --explain --output --db --help [TEXT]... purge help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

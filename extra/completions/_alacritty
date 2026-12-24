@@ -160,9 +160,10 @@ _arguments "${_arguments_options[@]}" : \
 '--here[Only commands run in the current directory or below it]' \
 '--exact[With --cwd/--here\: match the directory exactly, not its subdirectories]' \
 '--json[Print one JSON object per line]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'::text -- Words that must all occur in the command line:_default' \
+'--explain[Print what the query means instead of searching]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'::text -- What to search for, in the language of the history palette:_default' \
 ":: :_alacritty__history_commands" \
 "*::: :->history" \
 && ret=0

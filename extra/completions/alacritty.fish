@@ -84,7 +84,8 @@ complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __f
 complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l here -d 'Only commands run in the current directory or below it'
 complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l exact -d 'With --cwd/--here: match the directory exactly, not its subdirectories'
 complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l json -d 'Print one JSON object per line'
-complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -s h -l help -d 'Print help'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -l explain -d 'Print what the query means instead of searching'
+complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -a "purge" -d 'Delete recorded history'
 complete -c alacritty -n "__fish_alacritty_using_subcommand history; and not __fish_seen_subcommand_from purge help" -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c alacritty -n "__fish_alacritty_using_subcommand history; and __fish_seen_subcommand_from purge" -l before -d 'Only delete commands older than DURATION, everything when omitted' -r

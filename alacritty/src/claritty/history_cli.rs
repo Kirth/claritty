@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand, ValueHint};
-use claritty_store::{CommandSummary, CwdFilter, ExitFilter, Query, Store, StoredCommand};
+use claritty_store::{
+    BranchFilter, CommandSummary, Context, CwdFilter, ExitFilter, HostFilter, Key, Parsed, Pattern,
+    Store, StoredCommand, git_context, local_hostname, parse,
+};
 use serde_json::{Map, Value, json};
 
 use crate::cli::Options;
@@ -18,7 +21,11 @@ use crate::config::{self, UiConfig};
 #[derive(Args, Debug, Default, PartialEq, Eq)]
 #[clap(args_conflicts_with_subcommands = true)]
 pub struct HistoryOptions {
-    /// Words that must all occur in the command line.
+    /// What to search for, in the language of the history palette.
+    ///
+    /// Words must all occur in the command line. Quote phrases for the shell as well: '"cargo
+    /// test"'. Exclude words with '!word', or with -word behind `--`. Filters are exit:, dir:,
+    /// host:, branch:, since:, before:, took: and out:, see SEARCH SYNTAX in alacritty(5).
     pub text: Vec<String>,
 
     /// Only commands that failed (non-zero exit status).
@@ -60,6 +67,10 @@ pub struct HistoryOptions {
     /// Print one JSON object per line.
     #[clap(long)]
     pub json: bool,
+
+    /// Print what the query means instead of searching.
+    #[clap(long)]
+    pub explain: bool,
 
     /// Print the recorded output of the command with this ID.
     #[clap(long, value_name = "ID")]
@@ -179,6 +190,18 @@ fn search(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<()> {
+    if options.explain {
+        let query = build_query(options, now, err)?.query;
+        let conditions = query.describe(format_time);
+        if conditions.is_empty() {
+            writeln!(out, "every command")?;
+        }
+        for condition in conditions {
+            writeln!(out, "{condition}")?;
+        }
+        return Ok(());
+    }
+
     if !path.exists() {
         if options.output.is_some() {
             return Err(other(format!("no history database at {}", path.display())));
@@ -201,8 +224,12 @@ fn search(
         return Ok(());
     }
 
-    let query = build_query(options, now)?;
-    let rows = store.query(&query).map_err(other)?;
+    let query = build_query(options, now, err)?.query;
+    let found = store.search(&query).map_err(other)?;
+    if let Some(note) = found.note {
+        writeln!(err, "note: {note}")?;
+    }
+    let rows = found.rows;
     if options.json {
         for row in &rows {
             writeln!(out, "{}", Value::Object(summary_to_json(row)))?;
@@ -216,31 +243,72 @@ fn search(
     Ok(())
 }
 
-fn build_query(options: &HistoryOptions, now: SystemTime) -> io::Result<Query> {
-    let directory = match (&options.cwd, options.here) {
-        (Some(path), _) => Some(absolute(path)?),
-        (None, true) => Some(current_directory()?),
-        (None, false) => None,
-    };
-    let cwd = directory
-        .map(|path| if options.exact { CwdFilter::Exact(path) } else { CwdFilter::Prefix(path) });
-
+/// Read the query and add the filters given as options. Problems are reported on `err`.
+///
+/// An option gives way to a filter by the same property in the query, which was written for this
+/// search.
+fn build_query(
+    options: &HistoryOptions,
+    now: SystemTime,
+    err: &mut impl Write,
+) -> io::Result<Parsed> {
     let text = options.text.join(" ");
-    Ok(Query {
-        text: (!text.trim().is_empty()).then_some(text),
+    let cwd = current_directory().ok();
+    let context = Context {
+        host: local_hostname(),
+        home: home::home_dir(),
+        branch: cwd.as_deref().and_then(git_context).and_then(|git| git.branch),
         cwd,
-        host: options.host.clone(),
-        exit: match (options.failed, options.succeeded) {
-            (true, _) => ExitFilter::Failed,
-            (_, true) => ExitFilter::Succeeded,
-            _ => ExitFilter::Any,
-        },
-        branch: options.branch.clone(),
-        since: options.since.map(|since| now.checked_sub(since).unwrap_or(UNIX_EPOCH)),
-        until: None,
-        limit: (options.limit > 0).then_some(options.limit),
-        offset: 0,
-    })
+        now,
+        utc_offset,
+    };
+    let mut parsed = parse(&text, &context);
+    for diagnostic in &parsed.diagnostics {
+        writeln!(err, "warning: {}", diagnostic.message)?;
+    }
+
+    // Whether to use an option.
+    let mut wins = |option: Option<&str>, key: Key| -> io::Result<bool> {
+        let Some(option) = option else { return Ok(false) };
+        let token = parsed.filters(key).find(|token| token.used && !token.negated);
+        if let Some(token) = token {
+            let token = &text[token.span.clone()];
+            writeln!(err, "note: --{option} is ignored, the query has {token}")?;
+        }
+        Ok(token.is_none())
+    };
+    let directory = options.cwd.as_ref().map(|_| "cwd").or(options.here.then_some("here"));
+    let exit = options.failed.then_some("failed").or(options.succeeded.then_some("succeeded"));
+    let use_directory = wins(directory, Key::Dir)?;
+    let use_exit = wins(exit, Key::Exit)?;
+    let use_host = wins(options.host.as_ref().map(|_| "host"), Key::Host)?;
+    let use_branch = wins(options.branch.as_ref().map(|_| "branch"), Key::Branch)?;
+    let use_since = wins(options.since.as_ref().map(|_| "since"), Key::Since)?;
+
+    let query = &mut parsed.query;
+    if use_directory {
+        let path = match &options.cwd {
+            Some(path) => absolute(path)?,
+            None => current_directory()?,
+        };
+        let filter = if options.exact { CwdFilter::Exact(path) } else { CwdFilter::Prefix(path) };
+        query.cwd.include = vec![filter];
+    }
+    if use_exit {
+        let filter = if options.failed { ExitFilter::Failed } else { ExitFilter::Succeeded };
+        query.exit.include = vec![filter];
+    }
+    if let Some(host) = options.host.as_ref().filter(|_| use_host) {
+        query.host.include = vec![HostFilter::Like(Pattern::literal(host))];
+    }
+    if let Some(branch) = options.branch.as_ref().filter(|_| use_branch) {
+        query.branch.include = vec![BranchFilter::Is(branch.clone())];
+    }
+    if let Some(since) = options.since.filter(|_| use_since) {
+        query.since.include = vec![now.checked_sub(since).unwrap_or(UNIX_EPOCH)];
+    }
+    query.limit = (options.limit > 0).then_some(options.limit);
+    Ok(parsed)
 }
 
 /// The shell's idea of the current directory, which keeps symlinks, as `$PWD` if it is the same
@@ -403,6 +471,22 @@ fn format_time(time: SystemTime) -> String {
     let secs = time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
     let (year, month, day, hour, minute) = local_time_parts(secs);
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
+}
+
+/// Seconds local time is ahead of UTC at a Unix time.
+#[cfg(unix)]
+pub fn utc_offset(secs: i64) -> i64 {
+    let time = secs as libc::time_t;
+    // SAFETY: `tm` is plain data and `localtime_r` only writes to it.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&time, &mut tm).is_null() { 0 } else { tm.tm_gmtoff as i64 }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn utc_offset(_secs: i64) -> i64 {
+    0
 }
 
 /// Year, month, day, hour and minute of a Unix time in the local time zone.
@@ -701,6 +785,63 @@ mod tests {
         assert_eq!(commands(&["--json", "--since", "3500s"], 5000), [3, 2]);
         assert_eq!(commands(&["--json", "--limit", "1"], 5000), [3]);
         assert_eq!(commands(&["--json", "--limit", "0"], 5000), [3, 2, 1]);
+    }
+
+    #[test]
+    fn query_language() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = fixture(tmp.path());
+        let run = |args: &[&str]| {
+            let mut options = parse(args).unwrap();
+            options.db = Some(db.clone());
+            options.json = !options.explain;
+            let (out, err) = run_with(&options, 5000, "");
+            if options.explain {
+                return (out.lines().map(str::to_owned).collect(), err);
+            }
+            let ids = out
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap()["id"].to_string());
+            (ids.collect::<Vec<_>>(), err)
+        };
+
+        assert_eq!(run(&["\"cargo test\""]).0, ["2"]);
+        assert_eq!(run(&["cargo", "!test"]).0, ["1"]);
+        assert_eq!(run(&["--limit", "9", "--", "-cargo"]).0, ["3"]);
+        assert_eq!(run(&["dir:pro*", "took:>3s"]).0, ["2"]);
+        let (rows, err) = run(&["out:failed"]);
+        assert_eq!((rows, err.as_str()), (vec!["2".to_owned()], ""));
+        assert_eq!(run(&["host:lap*,box", "exit:ok"]).0, ["1"]);
+
+        // Options and filters are combined, unless they are about the same.
+        assert_eq!(run(&["--failed", "host:laptop"]).0, ["2"]);
+        assert_eq!(run(&["--cwd", "/home", "!host:x", "!dir:proj"]).0, Vec::<String>::new());
+        let (rows, err) = run(&["--failed", "exit:0"]);
+        assert_eq!(rows, ["1"]);
+        assert_eq!(err, "note: --failed is ignored, the query has exit:0\n");
+        let (rows, err) = run(&["--cwd", "/srv", "dir:*"]);
+        assert_eq!(rows.len(), 3);
+        assert!(err.contains("--cwd is ignored"));
+
+        // Problems are no reason to find nothing.
+        let (rows, err) = run(&["cargo", "since:banana"]);
+        assert_eq!(rows, ["2", "1"]);
+        assert!(err.starts_with("warning: since:banana is ignored"), "{err}");
+
+        let explain = ["--explain", "cargo", "!x", "--failed", "host:a*,b", "took:>3s", "exit:q"];
+        let (lines, err) = run(&explain);
+        assert_eq!(
+            lines,
+            [
+                "command matches cargo",
+                "not: command matches x",
+                "host matches a* or matches b",
+                "exit status is not 0",
+                "duration > 3s",
+            ]
+        );
+        assert!(err.contains("exit:q is ignored"));
+        assert_eq!(run(&["--explain"]).0, ["every command"]);
     }
 
     #[test]
