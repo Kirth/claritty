@@ -89,6 +89,8 @@ This section documents the *[window]* table of the configuration file.
 	least _2_, while using a value of _0_ for columns and lines will fall back
 	to the window manager's recommended size
 
+	The row of the status bar is added to these, see *STATUS BAR*.
+
 	Default: { columns = _0_, lines = _0_ }
 
 *position* = _"None"_ | { x = _<integer>_, y = _<integer>_ } # _(has no effect on Wayland)_
@@ -903,6 +905,92 @@ hold _Shift_ to use links.
 		*[links]*++
 editor = _"myeditor --line {line} {path}"_
 
+# STATUS BAR
+
+This section documents the *[status_bar]* table of the configuration file.
+
+The status bar has a row of the window for itself, by which the terminal is
+smaller. It shows where the shell is and what it is doing, for which it needs the
+shell integration. Without room for everything the less important parts are left
+out.
+
+A click on a directory changes to it like the menu of a link does, see
+_links.execute_. The right mouse button opens that menu. A click on the result of
+the last command scrolls to it, and one on _recording_ opens the history palette.
+
+*enabled* = _true_ | _false_
+
+	Show the status bar. The _ToggleStatusBar_ action does it for one window.
+
+	Default: _true_
+
+*position* = _"Bottom"_ | _"Top"_
+
+	Edge of the window the bar is at. Messages and the search are between it and
+	the terminal if it is at the bottom.
+
+	Default: _"Bottom"_
+
+*segments* = [_"<string>"_,]
+
+	Parts that may show. Their order is always the same.
+
+	- _host_: where the shell is, if that is not this machine
+	- _directory_: working directory
+	- _git_: branch, how many commits it is ahead of and behind its upstream, and
+	  number of changed files
+	- _state_: exit status and duration of the last command, or the command that
+	  is running with its time, lines of output, and the time it usually takes
+	  if it succeeded in this directory three times before
+	- _recording_: whether commands are recorded in the history
+	- _clock_: time of day, also needs *clock*
+
+	Default: _["host", "directory", "git", "state", "recording", "clock"]_
+
+*clock* = _true_ | _false_
+
+	Show the time of day.
+
+	Default: _false_
+
+*git* = _true_ | _false_
+
+	Show the state of the git repository. The _git_ program is run for it when the
+	directory changes, after every command, and when the window gets the focus. It
+	is stopped if it takes longer than 300 milliseconds, and not started again for
+	a while.
+
+	Default: _true_
+
+*notify_after* = _<integer>_
+
+	Send a desktop notification when a command that took at least this many
+	seconds finishes while the window is not focused. _0_ sends none, except for
+	commands it was asked for with a click in the bar or the _NotifyWhenDone_
+	action. This also works while the bar is hidden.
+
+	The notification has the command line without secrets, see
+	_history.redact_, its exit status and duration, but no output. It is sent with
+	_notify-send_, or _osascript_ on macOS.
+
+	Default: _30_
+
+*host_rules* = [{ pattern = _"<string>"_, label = _"<string>"_, color = _"<string>"_ },]
+
+	Make some hosts stand out. The first rule counts whose _pattern_ matches the
+	name of the host or _user@host_. In it _\*_ stands for any text and _?_ for one
+	character, and case does not matter. The bar has _color_ behind the name of
+	such a host, red without one, and _label_ in front of it.
+
+	Default: _[]_
+
+	Example:
+		*[status_bar]*++
+host_rules = [++
+  { pattern = _"\*prod\*"_, label = _"PROD"_ },++
+  { pattern = _"\*.staging.example.org"_, label = _"staging"_, color = _"#d0a040"_ },++
+]
+
 # MOUSE
 
 This section documents the *[mouse]* table of the configuration file.
@@ -1151,6 +1239,11 @@ _https://docs.rs/winit/latest/winit/keyboard/enum.Key.html#variant.Dead_
 			Copy the output of the last finished command to the clipboard.
 		*ToggleHistorySearch*
 			Open or close the history palette, see *HISTORY*.
+		*ToggleStatusBar*
+			Show or hide the status bar, see *STATUS BAR*.
+		*NotifyWhenDone*
+			Send a notification when the running command finishes, or do not
+			after all.
 		*ToggleOverlayDemo*
 			Toggle the overlay demo, see _debug.overlay_demo_.
 
