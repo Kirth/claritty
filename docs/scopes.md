@@ -25,7 +25,8 @@ terminal. Claritty does that when it learns that a scope did not end with its sh
 alternate screen is showing: it goes back to the normal screen, turns mouse reporting, focus events,
 bracketed paste, application cursor keys and keypad, the kitty keyboard protocol, origin and insert
 mode off, turns line wrapping and the cursor on, and resets the shape of the cursor, the scroll region
-and the character set. The shell at the prompt then turns on what it needs.
+and the character set. The shell at the prompt then turns on what it needs. If the screen is still showing
+after a shell that exited, as far as anybody can tell, that happens when the shell around it is back.
 
 ## Indentation
 
@@ -141,6 +142,8 @@ the [environment](shell-integration.md#environment).
 | `up`    | when the connection is made | `id` |
 | `exit`  | after the shell is gone, by the one that started it | `id`, `status`, `reason` |
 | `here`  | before every prompt, by the shell that shows it | `id`, `shell` (its name) |
+| `ready` | when the integration arrived on another host | `id`, `si`, `shell` |
+| `ask`   | to learn how far a scope got, see [answers](#answers) | `id`, `n` |
 
 Facts of `enter`:
 
@@ -163,9 +166,43 @@ Facts of `enter`:
   `failed`. The functions derive it from the status: 255 of `ssh` is `lost`, and 129, 137 and 143 are
   `signal`.
 - `enter` only counts while a command runs in a shell that reported itself with `here`, and not on the
-  alternate screen.
+  alternate screen. There, `here` of an unknown shell does not count either.
+- The first `id` a shell reported is always that of its scope, whatever is reported later. Up to four
+  others are remembered as well.
+- A closed scope whose `id` is heard of again while a command runs is opened again, with its kind and
+  target. That is what `fg` does after `~^Z` in ssh or `suspend` in a shell. If the shells between the
+  two were closed as well, they are opened once the inner one is left.
 
-Any program can print these. All they can do is to change what blocks, history and labels say.
+### Answers
+
+`ask` is the only one with an answer. `n` is a number from 0 to 65535 that whoever asks makes up. A
+program can ask and exit, so that a shell gets the answer as if it was typed. The line editors of shells
+do not skip unknown reports, but insert or execute a part of them. So the answer consists of nothing but
+cursor keys, which have no effect in an empty line: right (`ESC [ C`) is 1 and left (`ESC [ D`) is 0.
+
+| Bits | Value, the highest bit first |
+| --- | --- |
+| 16 | `n` |
+| 8 | how far it got: 0 is nowhere, 1 is connected, 2 is that the shell or what loads the integration reported |
+| 8 | seconds since the connection was made, 255 at most |
+| 1 | always 1 |
+
+### Forged sequences
+
+Any program can print these. They can add scopes, and thereby change what blocks, history and labels say,
+until the next prompt of a shell further out. What they should not do is to have a shell on another host
+look like one that is here. Nobody can tell for sure, so scopes, blocks and records of commands have a flag
+(`is_uncertain`, `is_scope_uncertain`) for when the shell at the prompt may not be that of the scope:
+
+- A scope was closed, and prompts show although the shell around it did not report itself.
+- A shell reports itself, while no command runs, which is not the one of the scope.
+- The scope around was uncertain when this one was opened.
+
+It means that it is not known where commands run, which is not the same as here. The flag is gone once the
+shell of the scope reports itself. The history does not store it.
+
+A program that knows the `id` of an outer shell can still pretend to be that. These are never sent to other
+hosts, but programs of the same user can read them from the environment of the shell.
 
 ## Limits
 
@@ -174,5 +211,7 @@ Any program can print these. All they can do is to change what blocks, history a
 - 255 is also what ssh returns if the last command there did.
 - The functions are not installed inside of tmux and screen, which keep the sequences to themselves.
 - After a scope that nobody announced there is no context row.
+- What a command prints after a scope it opened (`bash; make`) has a block of its own, with the same command.
+- The history shortens names if those of all scopes around a command take more than 2 KB.
 - Interactive programs that are left behind on the normal screen, like `fzf --height`, are not cleaned up
   after.
