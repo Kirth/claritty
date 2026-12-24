@@ -39,6 +39,14 @@ size = 11.0
 style = { shape = "Block", blinking = "Never" }
 unfocused_hollow = true
 
+# The scenarios expect the prompt of `shell/`, and rows only where commands print them. Those about
+# the prompt and context rows turn these on with `#@option`.
+[prompt]
+managed = false
+
+[blocks]
+context_rows = false
+
 [mouse]
 hide_when_typing = false
 

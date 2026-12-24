@@ -138,7 +138,8 @@ words.
   `bash --noprofile --rcfile shell/bashrc`: prompt `demo@claritty:~/demo$`,
   and a `PROMPT_COMMAND` that appends to `$STATE/prompts`, which is what
   `run_in_term` waits on. Scenarios with `#@shell zsh` run zsh with `shell/zshrc`
-  as `~/.zshrc`, the same prompt and aliases.
+  as `~/.zshrc`, the same prompt and aliases. `alacritty.toml` turns off the managed prompt and
+  context rows, which are on by default; `context-*` and `prompt-managed*` turn them on.
 - **PTY output.** Alacritty is started with `--ref-test`, which makes its PTY
   reader thread also write every byte it reads to `./alacritty.recording` (the
   harness runs it in `$STATE`). On exit it also writes `grid.json` and friends
