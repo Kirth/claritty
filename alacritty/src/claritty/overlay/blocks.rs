@@ -358,7 +358,9 @@ impl BlocksLayer {
     /// Whether a position is on the buttons of the last frame, and not on something above them.
     fn on_buttons(&self, ctx: &egui::Context, pos: egui::Pos2) -> bool {
         self.buttons_rect.is_some_and(|rect| rect.contains(pos))
-            && ctx.layer_id_at(pos).is_none_or(|layer| layer.id == buttons_id())
+            && ctx.layer_id_at(pos).is_none_or(|layer| {
+                layer.id == buttons_id() || layer.order == egui::Order::Background
+            })
     }
 
     /// Whether to show the buttons on the hovered command row in this frame.

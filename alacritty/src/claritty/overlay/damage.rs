@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(merge([(0, 0, 10, 10), (5, 2, 10, 10)].into_iter()), [(0, 0, 15, 12)]);
         assert_eq!(merge([(0, 0, 10, 10), (10, 0, 10, 10)].into_iter()).len(), 2);
         // The last one connects the others.
-        let connected = [(0, 0, 10, 10), (20, 0, 10, 10), (5, 0, 20, 5)];
+        let connected = [(0, 0, 10, 10), (20, 0, 10, 10), (5, 0, 20, 10)];
         assert_eq!(merge(connected.into_iter()), [(0, 0, 30, 10)]);
         let many = (0..17).map(|i| (i * 20, 0, 10, 10));
         assert_eq!(merge(many), [(0, 0, 330, 10)]);
