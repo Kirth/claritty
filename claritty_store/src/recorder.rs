@@ -118,7 +118,9 @@ impl RecorderHandle {
     pub fn record(&self, new: NewCommand) {
         let Some(sender) = &self.sender else { return };
 
-        let size = new.record.command.len() + new.record.output.text.len() + 512;
+        let record = &new.record;
+        let size =
+            record.command.len() + record.output.text.len() + scopes::size(&record.scopes) + 512;
         if self.pending.fetch_add(size, Ordering::AcqRel) + size > MAX_PENDING_BYTES {
             self.pending.fetch_sub(size, Ordering::AcqRel);
             log::warn!("History writer is behind, dropping a command");
@@ -316,7 +318,9 @@ impl Worker {
         if new.git.is_none() {
             // Only a directory on this machine can be inspected.
             let host = record.host.as_deref();
-            if scopes::is_local(&record.scopes, host, self.local_host.as_deref()) {
+            if !record.is_scope_uncertain
+                && scopes::is_local(&record.scopes, host, self.local_host.as_deref())
+            {
                 new.git = record.cwd.as_deref().and_then(git_context);
             }
         }

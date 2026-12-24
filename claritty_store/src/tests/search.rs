@@ -441,20 +441,30 @@ fn unknown_scopes_are_explained() {
     );
 }
 
+/// Turn a new database into one of an earlier version.
+fn downgrade(store: Store, version: usize) {
+    let mut sql = String::from(
+        "DROP TRIGGER scope_chains_delete; DROP INDEX commands_scope_chain; ALTER TABLE commands \
+         DROP COLUMN scope_chain; DROP TABLE scope_chains;",
+    );
+    for migration in &crate::store::MIGRATIONS[2..version] {
+        sql.push_str(migration);
+    }
+    sql.push_str(&format!("PRAGMA user_version = {version};"));
+    store.conn.execute_batch(&sql).unwrap();
+}
+
+fn chain_count(store: &Store) -> i64 {
+    store.conn.query_row("SELECT COUNT(*) FROM scope_chains", [], |row| row.get(0)).unwrap()
+}
+
 /// The second version of the schema had no scopes.
 #[test]
 fn scopes_are_added_to_old_databases() {
     let dir = tempfile::tempdir().unwrap();
     let store = scoped_store(dir.path());
     let path = store.path().to_owned();
-    store
-        .conn
-        .execute_batch(
-            "DROP INDEX commands_scopes; ALTER TABLE commands DROP COLUMN scopes; PRAGMA \
-             user_version = 2;",
-        )
-        .unwrap();
-    drop(store);
+    downgrade(store, 2);
 
     // Reading works before anybody migrated it, and goes on after that.
     let reader = Store::open_read_only(&path).unwrap();
@@ -468,7 +478,7 @@ fn scopes_are_added_to_old_databases() {
     };
     check(&reader);
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.conn_user_version(), 3);
+    assert_eq!(store.conn_user_version(), SCHEMA_VERSION);
     check(&store);
     check(&reader);
 
@@ -479,15 +489,80 @@ fn scopes_are_added_to_old_databases() {
     assert_eq!(find(&reader, "in:ssh"), [id]);
 }
 
+/// The third version had them in every command.
+#[test]
+fn scopes_move_to_a_table_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = scoped_store(dir.path());
+    let path = store.path().to_owned();
+    let summaries = |store: &Store| -> Vec<_> {
+        (1..=9).map(|id| store.get(id).unwrap().map(|command| command.summary)).collect()
+    };
+    let before = summaries(&store);
+    downgrade(store, 3);
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for (id, command) in before.iter().enumerate() {
+        let Some(command) = command else { continue };
+        let scopes: Vec<_> = command.scopes.iter().map(crate::scope_to_json).collect();
+        let scopes = (!scopes.is_empty()).then(|| serde_json::to_string(&scopes).unwrap());
+        let sql = "UPDATE commands SET scopes = ?1 WHERE id = ?2";
+        conn.execute(sql, rusqlite::params![scopes, id as i64 + 1]).unwrap();
+    }
+    // One more with the same scopes, and one with far too much.
+    let copy = |id: i64, scopes: &str| {
+        let sql = format!(
+            "INSERT INTO commands (id, session_id, block_id, command, started_at, duration_ms, \
+             scopes) SELECT {id}, 's', 1, 'copy', 1000 * {id}, 1, {scopes} FROM commands WHERE id = 3"
+        );
+        conn.execute(&sql, []).unwrap();
+    };
+    copy(8, "scopes");
+    let host = "h".repeat(4000);
+    copy(9, &format!(r#"'[{{"kind":"ssh","host":"{host}"}},{{"kind":"sudo","user":"root"}}]'"#));
+    drop(conn);
+
+    // It has no scopes before it is migrated.
+    let reader = Store::open_read_only(&path).unwrap();
+    assert_eq!(find(&reader, "in:ssh"), [] as [i64; 0]);
+    assert!(reader.get(3).unwrap().unwrap().summary.scopes.is_empty());
+
+    let mut store = Store::open(&path).unwrap();
+    for store in [&reader, &store] {
+        assert_eq!(summaries(store)[..7], before[..7]);
+        assert_eq!(
+            summaries(store)[7].as_ref().unwrap().scopes,
+            before[2].as_ref().unwrap().scopes
+        );
+        assert_eq!(find(store, "in:ssh"), [3, 4, 5, 6, 8, 9]);
+        assert_eq!(find(store, "copy"), [8, 9]);
+        let long = store.get(9).unwrap().unwrap().summary.scopes;
+        assert_eq!(long.len(), 2);
+        assert!(long[0].host.as_ref().unwrap().starts_with("hhh"));
+    }
+    assert_eq!(chain_count(&store), 7);
+
+    // The last command takes its chain along.
+    store.delete(8).unwrap();
+    assert_eq!(chain_count(&store), 7);
+    store.delete(3).unwrap();
+    assert_eq!(chain_count(&store), 6);
+    store.purge(None).unwrap();
+    assert_eq!(chain_count(&store), 0);
+}
+
 /// Without reading all commands.
 #[test]
 fn scopes_use_an_index() {
     let dir = tempfile::tempdir().unwrap();
     let store = scoped_store(dir.path());
-    for sql in [
-        "SELECT MIN(scopes) FROM commands WHERE scopes IS NOT NULL",
-        "SELECT MIN(scopes) FROM commands WHERE scopes > 'x'",
-        "SELECT id FROM commands WHERE scopes = 'x' ORDER BY started_at DESC, id DESC",
+    for (sql, index) in [
+        (
+            "SELECT id FROM commands WHERE scope_chain = 1 ORDER BY started_at DESC, id DESC",
+            "commands_scope_chain",
+        ),
+        ("SELECT 1 FROM commands WHERE scope_chain = 1", "commands_scope_chain"),
+        ("SELECT id FROM scope_chains WHERE hash = 1 AND chain = 'x'", "scope_chains_hash"),
     ] {
         let mut plan = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let plan: Vec<String> = plan
@@ -495,6 +570,88 @@ fn scopes_use_an_index() {
             .unwrap()
             .collect::<std::result::Result<_, _>>()
             .unwrap();
-        assert!(plan.iter().any(|step| step.contains("commands_scopes")), "{sql}: {plan:?}");
+        assert!(plan.iter().any(|step| step.contains(index)), "{sql}: {plan:?}");
+    }
+}
+
+/// Any program can open scopes with long texts in every fact.
+#[test]
+fn forged_scopes_take_little_space() {
+    let long = |n: usize| Some(format!("{n}\"é{}", "x".repeat(230)));
+    let level = |n: usize| {
+        let target = ScopeTarget {
+            label: long(n),
+            user: long(n),
+            host: long(n),
+            address: long(n),
+            via: vec![long(n).unwrap(); 8],
+            context: long(n),
+            namespace: long(n),
+            ..Default::default()
+        };
+        ScopeLevel::new(ScopeKind::ALL[n % ScopeKind::ALL.len()], &target)
+    };
+    let deep: Arc<[ScopeLevel]> = (0..15).map(level).collect();
+    let size = |scopes: Arc<[ScopeLevel]>| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.db");
+        let mut store = Store::open(&path).unwrap();
+        let commands = |range: std::ops::Range<u64>| -> Vec<_> {
+            let command = |n| {
+                let record = CommandRecord { scopes: scopes.clone(), ..record("a", "/", None, n) };
+                NewCommand { git: None, ..new(record) }
+            };
+            range.map(command).collect()
+        };
+        for start in (0..2000).step_by(100) {
+            store.insert_batch(&commands(start..start + 100)).unwrap();
+        }
+        store.shrink().unwrap();
+        let stored = store.get(1).unwrap().unwrap().summary.scopes;
+        assert_eq!(chain_count(&store), i64::from(!scopes.is_empty()));
+        (std::fs::metadata(&path).unwrap().len(), stored)
+    };
+    let (without, _) = size(Default::default());
+    let (with, stored) = size(deep.clone());
+    assert!(with < without + 128 * 1024, "{with} {without}");
+
+    // Where that was is still there.
+    let kinds = |scopes: &[ScopeLevel]| scopes.iter().map(|level| level.kind).collect::<Vec<_>>();
+    assert_eq!(kinds(&stored), kinds(&deep));
+    for (n, level) in stored.iter().enumerate() {
+        assert!(level.host.as_ref().unwrap().starts_with(&format!("{n}\"é")), "{level:?}");
+    }
+    for count in 1..=15 {
+        let chain = crate::scopes::encode(&deep[..count]).unwrap();
+        assert!(chain.len() <= crate::scopes::MAX_CHAIN_BYTES, "{count}: {}", chain.len());
+        assert_eq!(crate::scopes::decode(&chain).len(), count);
+    }
+    // Hosts go last.
+    let mut one = level(0);
+    one.host = Some("prod-1.example.org".into());
+    let stored = crate::scopes::decode(&crate::scopes::encode(&[one]).unwrap());
+    assert_eq!(stored[0].host.as_deref(), Some("prod-1.example.org"));
+
+    // They count while they wait to be written.
+    assert!(crate::scopes::size(&deep) > 15 * 14 * 230);
+}
+
+/// Searching does not take longer with a chain per command.
+#[test]
+fn many_different_scopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("h.db")).unwrap();
+    let command = |n: u64| {
+        let target = ScopeTarget { host: Some(format!("host-{n}")), ..Default::default() };
+        let scopes = [ScopeLevel::new(ScopeKind::Ssh, &target)].into();
+        new(CommandRecord { scopes, ..record("a", "/", Some(0), n) })
+    };
+    let commands: Vec<_> = (1..=10_000).map(command).collect();
+    store.insert_batch(&commands).unwrap();
+    for (text, count) in [("in:ssh", 10_000), ("-in:ssh", 0), ("in:nix", 0), ("-in:nix", 10_000)] {
+        let query = parse(text, &context()).query;
+        let start = std::time::Instant::now();
+        assert_eq!(store.count_matching(&query).unwrap(), count, "{text}");
+        assert!(start.elapsed() < Duration::from_secs(5), "{text}: {:?}", start.elapsed());
     }
 }

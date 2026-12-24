@@ -13,7 +13,7 @@
 
 use std::rc::Rc;
 
-use claritty_core::ScopeKind;
+use claritty_core::{ScopeKind, ScopeLevel};
 use regex::Regex;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::{Value, ValueRef};
@@ -396,24 +396,57 @@ impl Store {
                 && query.user.include.is_empty());
         }
 
-        let is_in = |kind: &ScopeKind, stored: &str| {
-            scopes::decode(stored).iter().any(|level| level.kind == *kind)
-        };
-        if !self.names("scopes", &query.scope, is_in, statement)? {
-            return Ok(false);
+        let (kinds, via, users) = (&query.scope, &query.via, &query.user);
+        if kinds.is_empty() && via.is_empty() && users.is_empty() {
+            return Ok(true);
         }
-        let via = query.via.try_map(|pattern| regex(pattern, Scope::Name))?;
-        let is_via = |regex: &Regex, stored: &str| {
-            scopes::goes_via(&scopes::decode(stored), |host| regex.is_match(host))
+        let via = via.try_map(|pattern| regex(pattern, Scope::Name))?;
+        let users = users.try_map(|pattern| regex(pattern, Scope::Name))?;
+        let is_in = |levels: &[ScopeLevel], kinds: &[ScopeKind]| {
+            levels.iter().any(|level| kinds.contains(&level.kind))
         };
-        if !self.names("scopes", &via, is_via, statement)? {
-            return Ok(false);
+        let is_via = |levels: &[ScopeLevel], hosts: &[Regex]| {
+            scopes::goes_via(levels, |host| hosts.iter().any(|regex| regex.is_match(host)))
+        };
+        let is_user = |levels: &[ScopeLevel], users: &[Regex]| {
+            let user = scopes::user(levels);
+            user.is_some_and(|user| users.iter().any(|regex| regex.is_match(user)))
+        };
+        let is_excluded = |levels: &[ScopeLevel]| {
+            is_in(levels, &kinds.exclude)
+                || is_via(levels, &via.exclude)
+                || is_user(levels, &users.exclude)
+        };
+
+        let ids = |ids: Vec<i64>| ids.into_iter().map(Value::from);
+        if kinds.include.is_empty() && via.include.is_empty() && users.include.is_empty() {
+            let excluded = scopes::matching(&self.conn, is_excluded)?;
+            if !excluded.is_empty() {
+                statement.clause("(scope_chain IN rarray(?)) IS NOT TRUE");
+                statement.list(ids(excluded));
+            }
+            return Ok(true);
         }
-        let users = query.user.try_map(|pattern| regex(pattern, Scope::Name))?;
-        let is_user = |regex: &Regex, stored: &str| {
-            scopes::user(&scopes::decode(stored)).is_some_and(|user| regex.is_match(user))
-        };
-        self.names("scopes", &users, is_user, statement)
+
+        let mut found = scopes::matching(&self.conn, |levels| {
+            (kinds.include.is_empty() || is_in(levels, &kinds.include))
+                && (via.include.is_empty() || is_via(levels, &via.include))
+                && (users.include.is_empty() || is_user(levels, &users.include))
+                && !is_excluded(levels)
+        })?;
+        match found.len() {
+            0 => return Ok(false),
+            // The index has these in the right order.
+            1 => {
+                statement.clause("scope_chain = ?");
+                statement.args.extend(found.pop().map(|id| Box::new(id) as Box<dyn ToSql>));
+            },
+            _ => {
+                statement.clause("scope_chain IN rarray(?)");
+                statement.list(ids(found));
+            },
+        }
+        Ok(true)
     }
 
     /// Conditions on a column with few different values. Returns `false` if nothing can match.

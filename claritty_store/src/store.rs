@@ -31,7 +31,8 @@ pub struct NewCommand {
 }
 
 /// Schema migrations. Entry `n` upgrades `user_version` from `n` to `n + 1`.
-const MIGRATIONS: &[&str] = &[COMMANDS, output_index::MIGRATION, scopes::MIGRATION];
+pub(crate) const MIGRATIONS: &[&str] =
+    &[COMMANDS, output_index::MIGRATION, scopes::MIGRATION, scopes::CHAINS_MIGRATION];
 
 /// First version of the schema.
 pub(crate) const COMMANDS: &str = r#"
@@ -181,6 +182,7 @@ impl Store {
             return Err(StoreError::SchemaTooNew { found, supported: SCHEMA_VERSION });
         }
 
+        scopes::register_functions(&self.conn)?;
         loop {
             // Take the write lock first, so two processes opening a fresh database do not both
             // run the same migration.
@@ -205,14 +207,18 @@ impl Store {
     /// Insert one command as it is. Redaction is the caller's business, see [`crate::Recorder`].
     pub fn insert(&mut self, new: &NewCommand) -> Result<i64> {
         self.require_writable()?;
-        insert_row(&self.conn, new)
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = insert_row(&tx, new)?;
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Insert many commands in one transaction. A command that fails to insert is logged and
     /// skipped. Returns how many were stored.
     pub fn insert_batch(&mut self, batch: &[NewCommand]) -> Result<usize> {
         self.require_writable()?;
-        let tx = self.conn.transaction()?;
+        // This reads before it writes, and others must not write in between.
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut stored = 0;
         for new in batch {
             match insert_row(&tx, new) {
@@ -380,7 +386,11 @@ impl Store {
     /// Columns for [`summary_from_row`], of a table that is called `table`.
     pub(crate) fn summary_columns(&self, table: &str) -> String {
         let columns = SUMMARY_COLUMNS.split(", ").map(|column| format!("{table}.{column}, "));
-        let scopes = if self.has_scopes() { format!("{table}.scopes") } else { "NULL".into() };
+        let scopes = if self.has_scopes() {
+            format!("(SELECT chain FROM scope_chains WHERE scope_chains.id = {table}.scope_chain)")
+        } else {
+            "NULL".into()
+        };
         columns.chain([scopes]).collect()
     }
 
@@ -473,10 +483,11 @@ impl Store {
 fn insert_row(conn: &Connection, new: &NewCommand) -> Result<i64> {
     let record = &new.record;
     let git = new.git.as_ref();
+    let chain = scopes::store(conn, &record.scopes)?;
     let mut statement = conn.prepare_cached(
         "INSERT INTO commands (session_id, block_id, command, cwd, host, git_branch, git_commit, \
          exit_code, started_at, duration_ms, output, output_truncated_bytes, total_lines, \
-         scopes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+         scope_chain) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?;
     statement.execute(params![
         new.session_id,
@@ -492,7 +503,7 @@ fn insert_row(conn: &Connection, new: &NewCommand) -> Result<i64> {
         record.output.text,
         i64::try_from(record.output.truncated_bytes).unwrap_or(i64::MAX),
         i64::try_from(record.output.total_lines).unwrap_or(i64::MAX),
-        scopes::encode(&record.scopes),
+        chain,
     ])?;
     Ok(conn.last_insert_rowid())
 }
