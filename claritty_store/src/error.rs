@@ -17,8 +17,8 @@ pub enum StoreError {
     /// Claritty once so it can migrate the database.
     SchemaNotCurrent { found: i64, expected: i64 },
 
-    /// A user supplied redaction pattern is not a valid regular expression.
-    Pattern(regex::Error),
+    /// A pattern is not a valid regular expression, or too large.
+    Pattern(Box<regex::Error>),
 
     /// The operation needs a writable store.
     ReadOnly,
@@ -44,7 +44,7 @@ impl Display for StoreError {
                 "history database has schema version {found}, expected {expected}; start \
                  Claritty once to migrate it"
             ),
-            Self::Pattern(err) => write!(f, "invalid redaction pattern: {err}"),
+            Self::Pattern(err) => write!(f, "invalid pattern: {err}"),
             Self::ReadOnly => write!(f, "history database is opened read-only"),
             Self::Disconnected => write!(f, "history recorder is not running"),
         }
@@ -76,6 +76,6 @@ impl From<io::Error> for StoreError {
 
 impl From<regex::Error> for StoreError {
     fn from(err: regex::Error) -> Self {
-        Self::Pattern(err)
+        Self::Pattern(Box::new(err))
     }
 }
