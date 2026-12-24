@@ -73,7 +73,8 @@ impl Default for WindowConfig {
             dynamic_title: true,
             blur: Default::default(),
             embed: Default::default(),
-            padding: Default::default(),
+            // Room for the stripes and guides of blocks at the left edge.
+            padding: Delta { x: 14, y: 6 },
             opacity: Default::default(),
             position: Default::default(),
             identity: Default::default(),
