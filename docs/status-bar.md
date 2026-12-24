@@ -13,10 +13,25 @@ The options are documented in the `STATUS BAR` section of
 | --- | --- | --- | --- |
 | host | `user@host` if the shell is not on this machine, colored by `host_rules` | host reported by the shell, or the arguments of `ssh`, `mosh`, `telnet` | when the shell reports a directory, when a command starts or ends |
 | directory | path, with `~` | reported by the shell | same |
-| git | branch or commit, `↑` ahead, `↓` behind, changed files | `.git/HEAD` and `git status`, on a thread | directory changes, a command finished, the window got the focus |
+| git | branch or commit, `↑` ahead, `↓` behind, changed files | the branch as the shell reports it, then `.git/HEAD` and `git status`, on a thread | directory changes, a command finished, the shell reports another branch, the window got the focus |
+| environment | Nix shell or direnv, Kubernetes context and namespace, profiles for AWS, OpenStack, Google Cloud and Azure, Python environment | reported by the shell | at every prompt |
 | state | exit status and duration, or the running command | command blocks, and the history for the usual time | every second while a command runs |
 | recording | whether commands are recorded | the writer of the history | when that changes |
 | clock | time of day | | every minute, if `clock = true` |
+
+The environment is the same as on [context rows](shell-integration.md#context-rows).
+Kubernetes contexts that match one of `warn_contexts` are yellow in both places.
+The defaults are broad, `*live*` is also in `delivery`; to choose others:
+
+```toml
+[status_bar]
+warn_contexts = ["*-prod", "customer-?"]
+```
+
+While a command like `ssh` runs, neither branch nor environment show, since those of
+the local shell do not matter there. If the shell on the other side has the
+integration, the bar shows what that one reports. Its commits ahead and behind and
+its changed files are not known.
 
 Clicks:
 

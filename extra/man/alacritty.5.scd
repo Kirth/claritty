@@ -840,7 +840,7 @@ independently of them.
 	branch, host or environment changed since the last one, and show them there:
 	Nix shell or direnv, Kubernetes context, profiles for AWS, OpenStack, Google
 	Cloud and Azure, and Python environments. The directory is a link, see
-	*[links]*.
+	*[links]*. Kubernetes contexts in _status_bar.warn_contexts_ stand out.
 
 	There are no such rows if *enabled* is _false_. A change of this option
 	applies to shells started afterwards.
@@ -984,13 +984,16 @@ the last command scrolls to it, and one on _recording_ opens the history palette
 	- _directory_: working directory
 	- _git_: branch, how many commits it is ahead of and behind its upstream, and
 	  number of changed files
+	- _environment_: Nix shell or direnv, Kubernetes context and namespace,
+	  profiles for AWS, OpenStack, Google Cloud and Azure, and Python
+	  environments, if there are any
 	- _state_: exit status and duration of the last command, or the command that
 	  is running with its time, lines of output, and the time it usually takes
 	  if it succeeded in this directory three times before
 	- _recording_: whether commands are recorded in the history
 	- _clock_: time of day, also needs *clock*
 
-	Default: _["host", "directory", "git", "state", "recording", "clock"]_
+	Default: _["host", "directory", "git", "environment", "state", "recording", "clock"]_
 
 *clock* = _true_ | _false_
 
@@ -1019,6 +1022,15 @@ the last command scrolls to it, and one on _recording_ opens the history palette
 	_notify-send_, or _osascript_ on macOS.
 
 	Default: _30_
+
+*warn_contexts* = [_"<string>"_,]
+
+	Names of Kubernetes contexts that are shown in yellow, in the bar as well as
+	on the rows of _blocks.context_rows_. In them _\*_ stands for any text and _?_
+	for one character, and case does not matter. The namespace is not looked at.
+	An empty list warns about none.
+
+	Default: _["\*prod\*", "\*production\*", "\*prd\*", "\*live\*"]_
 
 *host_rules* = [{ pattern = _"<string>"_, label = _"<string>"_, color = _"<string>"_ },]
 

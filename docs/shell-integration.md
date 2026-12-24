@@ -66,7 +66,9 @@ Nothing else from the environment is sent. The scripts start no program to find 
 If the directory, the host or one of the facts (but for `kubeconfig`) differs from the last prompt,
 the scripts put `OSC 133 ; P ; k=c` and a line feed in front of the prompt, before the `A`. That
 leaves an empty row, on which Claritty shows what it knows about the block below: directory, branch,
-host if it is another one, and what is active in the environment. The first prompt has such a row, and
+host if it is another one, and what is active in the environment. Kubernetes contexts that match
+`warn_contexts` in the `[status_bar]` section are yellow. The [status bar](status-bar.md) shows the
+same for the current prompt. The first prompt has such a row, and
 so has the first one after `clear`, `reset` or Ctrl+L. The rest of the prompts do not.
 
 It is a normal empty line for everything else: it is copied as one, and programs may write over it, in
