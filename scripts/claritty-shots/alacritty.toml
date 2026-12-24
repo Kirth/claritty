@@ -15,6 +15,9 @@ dimensions = { columns = 100, lines = 30 }
 padding = { x = 8, y = 6 }
 dynamic_padding = false
 decorations = "None"
+# Otherwise the desktop portal is asked for it, and a bar with an error covers the last rows if there
+# is no answer in time.
+decorations_theme_variant = "Dark"
 resize_increments = false
 class = { instance = "claritty-shots", general = "claritty-shots" }
 title = "claritty-shots"

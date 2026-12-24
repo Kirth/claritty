@@ -15,7 +15,7 @@ use glutin::error::ErrorKind;
 use glutin::prelude::*;
 use glutin::surface::{Surface, SwapInterval, WindowSurface};
 
-use log::{debug, info};
+use log::{debug, info, trace};
 use parking_lot::MutexGuard;
 use serde::{Deserialize, Serialize};
 use winit::dpi::PhysicalSize;
@@ -1048,6 +1048,7 @@ impl Display {
         // Highlight damage for debugging.
         if self.damage_tracker.debug {
             let damage = self.damage_tracker.shape_frame_damage(self.size_info.into());
+            trace!("Frame damage: {damage:?}");
             let mut rects = Vec::with_capacity(damage.len());
             self.highlight_damage(&mut rects);
             self.renderer.draw_rects(&self.size_info, &metrics, rects);

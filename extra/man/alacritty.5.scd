@@ -1354,6 +1354,14 @@ relied upon.
 
 	Default: _false_
 
+*full_overlay_damage* = _true_ | _false_
+
+	Tell the compositor that the whole window changed in every frame, instead of
+	only what the terminal and the Claritty overlay changed. If this removes
+	leftovers from the screen, please report a bug.
+
+	Default: _false_
+
 # SEE ALSO
 
 *alacritty*(1), *alacritty-msg*(1), *alacritty-bindings*(5), *alacritty-escapes*(7)

@@ -79,6 +79,10 @@
 //! animations, text cursor blinking) go through Alacritty's scheduler, so an idle overlay does not
 //! redraw.
 //!
+//! Each frame is drawn completely, but the compositor is only told about what changed: where
+//! shapes differ from those of the last frame, and what the terminal reports. Set
+//! `debug.full_overlay_damage` to rule that out as the reason for something stale on the screen.
+//!
 //! Since [`visible`](OverlayLayer::visible) is asked after `prepare`, a layer can decide in
 //! `prepare` whether it shows anything. Its `visible()` is then `false` until a frame was drawn,
 //! so whatever opens it has to mark the window dirty, and keys typed before that frame go to the
@@ -203,6 +207,7 @@ use crate::input::{ActionContext, Processor};
 use crate::scheduler::{Scheduler, TimerId, Topic};
 
 mod blocks;
+mod damage;
 mod demo;
 mod frame;
 mod gl_state;
@@ -219,11 +224,9 @@ pub use input::handle_window_event;
 pub use links::Links;
 pub use theme::Theme;
 
+use damage::{PxRect, ShapeDamage};
 use gl_state::SavedGlState;
 use links::LinksLayer;
-
-/// Maximum number of separate damage rectangles per frame before they are merged into one.
-const MAX_DAMAGE_RECTS: usize = 16;
 
 /// Repaint delays above this are treated as "no repaint needed".
 const MAX_REPAINT_DELAY: Duration = Duration::from_secs(60 * 60);
@@ -467,6 +470,12 @@ pub struct Overlay {
     /// Actions emitted by layers, executed after the frame.
     pending: Vec<OverlayAction>,
 
+    /// What was drawn in the last frame, to find out what changed.
+    shapes: ShapeDamage,
+
+    /// Damage the whole window in every frame, for debugging.
+    full_damage: bool,
+
     /// Layers drawn in the last frame, one bit each.
     drawn_layers: u64,
 
@@ -545,6 +554,8 @@ impl Overlay {
             painter: None,
             frame: None,
             pending: Vec::new(),
+            shapes: ShapeDamage::default(),
+            full_damage: config.debug.full_overlay_damage,
             drawn_layers: 0,
             reset_mouse_cursor: false,
             failed: false,
@@ -705,6 +716,7 @@ impl Overlay {
             }
         }
 
+        self.full_damage = config.debug.full_overlay_damage;
         for layer in &mut self.layers {
             layer.config_changed(config);
         }
@@ -789,6 +801,8 @@ impl Overlay {
             if self.drawn_layers != 0 {
                 self.hide();
             }
+            let changed = self.shapes.clear();
+            self.add_damage(&changed, size, damage);
             self.schedule_repaint(self.wake_after(), window, scheduler);
             return;
         }
@@ -863,41 +877,10 @@ impl Overlay {
         };
         runtime.state.egui_input_mut().events.extend(held_input);
         let ppp = output.pixels_per_point;
+        let changed = self.shapes.update(&output.shapes, &output.textures_delta, &frame);
         let primitives = runtime.ctx.tessellate(mem::take(&mut output.shapes), ppp);
 
-        // Damage what egui draws this frame, and the same area in the next frame, so it gets
-        // repainted if the overlay moves or disappears.
-        let mut rects: Vec<_> = primitives
-            .iter()
-            .map(|primitive| match &primitive.primitive {
-                egui::epaint::Primitive::Mesh(mesh) => {
-                    mesh.calc_bounds().intersect(primitive.clip_rect)
-                },
-                egui::epaint::Primitive::Callback(callback) => {
-                    callback.rect.intersect(primitive.clip_rect)
-                },
-            })
-            .filter_map(|rect| frame.rect_to_px(rect))
-            .collect();
-        if rects.len() > MAX_DAMAGE_RECTS {
-            let union = rects.iter().fold(egui::Rect::NOTHING, |union, &(x, y, w, h)| {
-                let rect = egui::Rect::from_min_size(
-                    egui::pos2(x as f32, y as f32),
-                    egui::vec2(w as f32, h as f32),
-                );
-                union.union(rect)
-            });
-            rects = vec![(
-                union.min.x as i32,
-                union.min.y as i32,
-                union.width() as i32,
-                union.height() as i32,
-            )];
-        }
-        for (x, y, width, height) in rects {
-            damage.frame().add_viewport_rect(size, x, y, width, height);
-            damage.next_frame().add_viewport_rect(size, x, y, width, height);
-        }
+        self.add_damage(&changed, size, damage);
 
         let repaint_delay = self.wake_after().map_or(repaint_delay, |wake| wake.min(repaint_delay));
         self.schedule_repaint(Some(repaint_delay), window, scheduler);
@@ -939,6 +922,16 @@ impl Overlay {
 
             saved.restore();
             debug_assert_eq!(SavedGlState::save(srgb_framebuffer), saved);
+        }
+    }
+
+    /// Tell the compositor what egui changed.
+    fn add_damage(&self, changed: &[PxRect], size: &SizeInfo, damage: &mut DamageTracker) {
+        for &(x, y, width, height) in changed {
+            damage.frame().add_viewport_rect(size, x, y, width, height);
+        }
+        if self.full_damage {
+            damage.frame().mark_fully_damaged();
         }
     }
 

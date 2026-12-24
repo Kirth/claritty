@@ -28,6 +28,9 @@ pub struct Debug {
     /// Enable the Claritty overlay demo layer, toggled by the `ToggleOverlayDemo` action.
     pub overlay_demo: bool,
 
+    /// Damage the whole window in every frame, not only what the terminal and the overlay changed.
+    pub full_overlay_damage: bool,
+
     /// Record ref test.
     #[config(skip)]
     #[serde(skip_serializing)]
@@ -46,6 +49,7 @@ impl Default for Debug {
             renderer: Default::default(),
             prefer_egl: Default::default(),
             overlay_demo: Default::default(),
+            full_overlay_damage: Default::default(),
         }
     }
 }
