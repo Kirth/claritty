@@ -90,6 +90,7 @@ enum TextRendererProvider {
 pub struct Renderer {
     text_renderer: TextRendererProvider,
     rect_renderer: RectRenderer,
+    row_offsets: RowOffsets,
     robustness: bool,
 }
 
@@ -172,7 +173,12 @@ impl Renderer {
             }
         }
 
-        Ok(Self { text_renderer, rect_renderer, robustness })
+        Ok(Self { text_renderer, rect_renderer, row_offsets: RowOffsets::NONE, robustness })
+    }
+
+    /// Set where the rows are for all text that is drawn from now on.
+    pub fn set_row_offsets(&mut self, row_offsets: &RowOffsets) {
+        self.row_offsets.clone_from(row_offsets);
     }
 
     pub fn draw_cells<I: Iterator<Item = RenderableCell>>(
@@ -181,6 +187,10 @@ impl Renderer {
         glyph_cache: &mut GlyphCache,
         cells: I,
     ) {
+        let cells = cells.map(|mut cell| {
+            cell.offset = self.row_offsets.get(cell.point.line);
+            cell
+        });
         match &mut self.text_renderer {
             TextRendererProvider::Gles2(renderer) => {
                 renderer.draw_cells(size_info, glyph_cache, cells)
@@ -193,18 +203,15 @@ impl Renderer {
 
     /// Draw a string in a variable location. Used for printing the render timer, warnings and
     /// errors.
-    ///
-    /// The colors are those of the text and of its background.
     pub fn draw_string(
         &mut self,
         point: Point<usize>,
-        (fg, bg): (Rgb, Rgb),
+        fg: Rgb,
+        bg: Rgb,
         string_chars: impl Iterator<Item = char>,
         size_info: &SizeInfo,
-        row_offsets: &RowOffsets,
         glyph_cache: &mut GlyphCache,
     ) {
-        let offset = row_offsets.get(point.line);
         let mut wide_char_spacer = false;
         let cells = string_chars.enumerate().filter_map(|(i, character)| {
             let flags = if wide_char_spacer {
@@ -220,7 +227,7 @@ impl Renderer {
 
             Some(RenderableCell {
                 point: Point::new(point.line, point.column + i),
-                offset,
+                offset: 0,
                 character,
                 extra: None,
                 flags,

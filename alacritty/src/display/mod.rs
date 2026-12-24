@@ -947,6 +947,7 @@ impl Display {
         self.make_current();
 
         self.renderer.clear(background_color, config.window_opacity());
+        self.renderer.set_row_offsets(&self.row_offsets);
         let mut lines = RenderLines::new();
 
         // Optimize loop hint comparator.
@@ -965,11 +966,8 @@ impl Display {
             let highlighted_hint = &self.highlighted_hint;
             let vi_highlighted_hint = &self.vi_highlighted_hint;
             let damage_tracker = &mut self.damage_tracker;
-            let row_offsets = &self.row_offsets;
 
             let cells = grid_cells.into_iter().map(|mut cell| {
-                cell.offset = row_offsets.get(cell.point.line);
-
                 // Underline hints hovered by mouse or vi mode cursor.
                 if has_highlighted_hint {
                     let point = term::viewport_to_point(display_offset, cell.point);
@@ -1116,10 +1114,10 @@ impl Display {
                 let point = Point::new(start_line + i, Column(0));
                 self.renderer.draw_string(
                     point,
-                    (fg, bg),
+                    fg,
+                    bg,
                     message_text.chars(),
                     &size_info,
-                    &self.row_offsets,
                     glyph_cache,
                 );
             }
@@ -1260,11 +1258,12 @@ impl Display {
         rects: &mut Vec<RenderRect>,
         config: &UiConfig,
     ) {
+        let row_offset = self.row_offsets.get(point.line);
         let preedit = match self.ime.preedit() {
             Some(preedit) => preedit,
             None => {
                 // In case we don't have preedit, just set the popup point.
-                self.window.update_ime_position(point, &self.size_info, &self.row_offsets);
+                self.window.update_ime_position(point, &self.size_info, row_offset);
                 return;
             },
         };
@@ -1298,10 +1297,10 @@ impl Display {
 
         self.renderer.draw_string(
             start,
-            (fg, bg),
+            fg,
+            bg,
             visible_text.chars(),
             &self.size_info,
-            &self.row_offsets,
             glyph_cache,
         );
 
@@ -1344,7 +1343,7 @@ impl Display {
             _ => end,
         };
 
-        self.window.update_ime_position(ime_popup_point, &self.size_info, &self.row_offsets);
+        self.window.update_ime_position(ime_popup_point, &self.size_info, row_offset);
     }
 
     /// Format search regex to account for the cursor and fullwidth characters.
@@ -1431,14 +1430,7 @@ impl Display {
             // Damage the uri preview for the next frame as well.
             self.damage_tracker.next_frame().damage_line(damage);
 
-            self.renderer.draw_string(
-                point,
-                (fg, bg),
-                uri,
-                &self.size_info,
-                &self.row_offsets,
-                &mut self.glyph_cache,
-            );
+            self.renderer.draw_string(point, fg, bg, uri, &self.size_info, &mut self.glyph_cache);
         }
     }
 
@@ -1456,10 +1448,10 @@ impl Display {
 
         self.renderer.draw_string(
             point,
-            (fg, bg),
+            fg,
+            bg,
             text.chars(),
             &self.size_info,
-            &self.row_offsets,
             &mut self.glyph_cache,
         );
     }
@@ -1482,14 +1474,7 @@ impl Display {
         self.damage_tracker.next_frame().damage_line(damage);
 
         let glyph_cache = &mut self.glyph_cache;
-        self.renderer.draw_string(
-            point,
-            (fg, bg),
-            timing.chars(),
-            &self.size_info,
-            &self.row_offsets,
-            glyph_cache,
-        );
+        self.renderer.draw_string(point, fg, bg, timing.chars(), &self.size_info, glyph_cache);
     }
 
     /// Draw an indicator for the position of a line in history.
@@ -1518,14 +1503,7 @@ impl Display {
         // Do not render anything if it would obscure the vi mode cursor.
         if obstructed_column.is_none_or(|obstructed_column| obstructed_column < column) {
             let glyph_cache = &mut self.glyph_cache;
-            self.renderer.draw_string(
-                point,
-                (fg, bg),
-                text.chars(),
-                &self.size_info,
-                &self.row_offsets,
-                glyph_cache,
-            );
+            self.renderer.draw_string(point, fg, bg, text.chars(), &self.size_info, glyph_cache);
         }
     }
 

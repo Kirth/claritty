@@ -41,7 +41,6 @@ use winit::window::{
 
 use alacritty_terminal::index::Point;
 
-use crate::claritty::row_offsets::RowOffsets;
 use crate::cli::WindowOptions;
 use crate::config::UiConfig;
 use crate::config::window::{Decorations, Identity, WindowConfig};
@@ -453,16 +452,11 @@ impl Window {
     }
 
     /// Adjust the IME editor position according to the new location of the cursor.
-    pub fn update_ime_position(
-        &self,
-        point: Point<usize>,
-        size: &SizeInfo,
-        row_offsets: &RowOffsets,
-    ) {
+    pub fn update_ime_position(&self, point: Point<usize>, size: &SizeInfo, row_offset: u16) {
         // NOTE: X11 doesn't support cursor area, so we need to offset manually to not obscure
         // the text.
         let offset = if self.is_x11 { 1 } else { 0 };
-        let row_x = size.padding_x() + f32::from(row_offsets.get(point.line));
+        let row_x = size.padding_x() + f32::from(row_offset);
         let nspot_x = f64::from(row_x + point.column.0 as f32 * size.cell_width());
         let nspot_y =
             f64::from(size.padding_y() + (point.line + offset) as f32 * size.cell_height());

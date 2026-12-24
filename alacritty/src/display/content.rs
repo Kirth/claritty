@@ -189,7 +189,7 @@ impl Iterator for RenderableContent<'_> {
 pub struct RenderableCell {
     pub character: char,
     pub point: Point<usize>,
-    /// Pixels by which the row is moved to the right.
+    /// Pixels by which the row is moved to the right, set by the renderer.
     pub offset: u16,
     pub fg: Rgb,
     pub bg: Rgb,
