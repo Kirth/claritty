@@ -32,6 +32,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
 
         self.rebuild_repeated_marks();
+        self.marks.moved_down();
 
         // Restore template cell.
         self.cursor.template = template;

@@ -207,6 +207,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.marks.moved_down();
+
         // Claritty: the rows at the bottom of the region are lost.
         let lost = min(positions, (region.end - region.start).0 as usize);
         for line in (region.end.0 - lost as i32..region.end.0).map(Line::from) {

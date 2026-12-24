@@ -177,6 +177,9 @@ pub(super) struct GridMarks {
     /// Whether any row was ever marked.
     has_marks: bool,
 
+    /// No row of the screen below this one is marked. `None` if that is not known.
+    unmarked_below: Option<Line>,
+
     /// Rows that can move into history before marks need attention, because one is evicted or has
     /// to be repeated. Without marks this never runs out.
     quiet: usize,
@@ -196,6 +199,7 @@ impl Default for GridMarks {
             evicted: None,
             erased: RowMarks::default(),
             has_marks: false,
+            unmarked_below: None,
             quiet: usize::MAX,
             armed: usize::MAX,
             repeat_in: CONTINUATION_INTERVAL,
@@ -230,6 +234,12 @@ impl GridMarks {
         }
     }
 
+    /// Account for rows, and their marks, moving down.
+    #[inline]
+    pub fn moved_down(&mut self) {
+        self.unmarked_below = None;
+    }
+
     /// Marks of a row.
     #[inline]
     pub fn get<T>(&self, row: &Row<T>) -> RowMarks {
@@ -238,6 +248,9 @@ impl GridMarks {
 
     /// Replace the marks of a row.
     pub fn set<T>(&mut self, row: &mut Row<T>, marks: RowMarks) {
+        if !marks.is_empty() {
+            self.unmarked_below = None;
+        }
         match (row.has_marks(), marks.is_empty()) {
             (true, false) => self.rows[row.marks.0 as usize - 1] = marks,
             (true, true) => self.unused.push(mem::take(&mut row.marks)),
@@ -386,12 +399,28 @@ impl<T> Grid<T> {
         Some((top, RowMark { column: Column(0), continued: true, ..evicted }))
     }
 
-    /// Last mark at or below `line`.
-    pub(crate) fn last_mark_below(&self, line: Line) -> Option<(Line, RowMark)> {
+    /// Last mark at or below `line` of the screen.
+    ///
+    /// The result is remembered: a command printing to a scroll region needs this for every line.
+    pub(crate) fn last_mark_below(&mut self, line: Line) -> Option<(Line, RowMark)> {
         let bottom = self.bottommost_line();
-        let count = (bottom - line).0 as usize + 1;
-        let line = bottom - self.raw.marked_row_above(bottom, count)?;
-        self.marks(line).iter().next_back().map(|mark| (line, mark))
+        let search = |bottom: Line| {
+            let count = (bottom - line).0 as usize + 1;
+            self.raw.marked_row_above(bottom, count).map(|distance| bottom - distance)
+        };
+
+        let marked = match self.marks.unmarked_below {
+            Some(unmarked) if unmarked < line => None,
+            Some(unmarked) => search(min(unmarked, bottom)),
+            None => search(bottom),
+        };
+        debug_assert_eq!(marked, search(bottom));
+
+        let unmarked_below = marked.unwrap_or(line - 1);
+        let known = self.marks.unmarked_below.unwrap_or(unmarked_below);
+        self.marks.unmarked_below = Some(min(known, unmarked_below));
+        let marked = marked?;
+        self.marks(marked).iter().next_back().map(|mark| (marked, mark))
     }
 
     /// Rows above a row that have to be searched to find its block.
@@ -406,7 +435,9 @@ impl<T> Grid<T> {
             self.marks.armed = 0;
             self.marks.quiet = 0;
         }
+        let unmarked_below = self.marks.unmarked_below;
         self.update_marks(line, |marks| marks.set(mark));
+        self.marks.unmarked_below = unmarked_below.map(|unmarked| max(unmarked, line));
     }
 
     /// Whether marks were lost since the last [`Self::take_erased`].
@@ -539,6 +570,8 @@ impl<T> Grid<T> {
 mod tests {
     use super::*;
 
+    use crate::term::cell::Cell;
+
     fn mark(block: u64, kind: RowKind, column: usize) -> RowMark {
         RowMark { block: BlockId(block), kind, column: Column(column), continued: false }
     }
@@ -552,6 +585,33 @@ mod tests {
         ] {
             assert_eq!(PackedMark::new(original).unpack(original.kind), original);
         }
+    }
+
+    #[test]
+    fn last_mark_is_remembered() {
+        let mut grid = Grid::<Cell>::new(10, 5, 100);
+        let last = |grid: &mut Grid<Cell>, line| {
+            grid.last_mark_below(Line(line)).map(|(line, mark)| (line.0, mark.block.0))
+        };
+        assert_eq!(last(&mut grid, 0), None);
+        grid.set_mark(Line(1), mark(1, RowKind::Prompt, 0));
+        assert_eq!(last(&mut grid, 2), None);
+        assert_eq!(last(&mut grid, 1), Some((1, 1)));
+
+        // New marks, marks moving either way and those of other rows showing up.
+        grid.set_mark(Line(7), mark(2, RowKind::Prompt, 0));
+        assert_eq!(last(&mut grid, 1), Some((7, 2)));
+        grid.scroll_up(&(Line(2)..Line(10)), 2);
+        assert_eq!(last(&mut grid, 1), Some((5, 2)));
+        grid.scroll_down(&(Line(0)..Line(10)), 3);
+        assert_eq!(last(&mut grid, 6), Some((8, 2)));
+        grid.take_marks(Line(8));
+        assert_eq!(last(&mut grid, 0), Some((4, 1)));
+        assert_eq!(last(&mut grid, 5), None);
+        grid.scroll_up(&(Line(0)..Line(10)), 5);
+        assert_eq!(last(&mut grid, 0), None);
+        grid.resize(true, 15, 5);
+        assert_eq!(last(&mut grid, 0), Some((4, 1)));
     }
 
     #[test]

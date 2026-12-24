@@ -344,9 +344,36 @@ impl Capture {
     }
 
     /// The line was ended by a line feed.
+    #[inline]
     pub fn linefeed(&mut self) {
         self.total_lines += 1;
-        self.flush_line(true, true);
+        if self.is_plain {
+            self.flush_plain_line();
+        } else {
+            self.flush_line(true, true);
+        }
+    }
+
+    /// Like [`Self::flush_line`] for a line of plain characters that was ended by a line feed.
+    #[inline]
+    fn flush_plain_line(&mut self) {
+        self.trim_plain_line();
+        self.text.push(b'\n');
+        self.line_start = self.text.len();
+        self.eol_mark = None;
+        self.row_start = 0;
+        self.line_flushed = false;
+        if self.line_start > self.drop_at {
+            self.drop_middle();
+        }
+    }
+
+    /// Remove trailing blanks from a line of plain characters.
+    #[inline]
+    fn trim_plain_line(&mut self) {
+        while self.text.len() > self.line_start && self.text.last() == Some(&b' ') {
+            self.text.pop();
+        }
     }
 
     /// Finish the capture.
@@ -484,9 +511,7 @@ impl Capture {
         if !self.is_plain {
             self.flush_cells(end_of_line);
         } else if end_of_line {
-            while self.text.len() > self.line_start && self.text.last() == Some(&b' ') {
-                self.text.pop();
-            }
+            self.trim_plain_line();
         }
         if linefeed {
             self.text.push(b'\n');

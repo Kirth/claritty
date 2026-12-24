@@ -1066,8 +1066,10 @@ impl<T> Term<T> {
     }
 
     /// Write `c` to the cell at the cursor position.
+    ///
+    /// Claritty: this returns the character the active charset has for `c`.
     #[inline(always)]
-    fn write_at_cursor(&mut self, c: char) {
+    fn write_at_cursor(&mut self, c: char) -> char {
         let c = self.grid.cursor.charsets[self.active_charset].map(c);
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
@@ -1101,6 +1103,8 @@ impl<T> Term<T> {
         cursor_cell.bg = bg;
         cursor_cell.flags = flags;
         cursor_cell.extra = extra;
+
+        c
     }
 
     /// Capture a character of `width` cells that was just written in front of the cursor.
@@ -1290,8 +1294,9 @@ impl<T: EventListener> Handler for Term<T> {
             }
         }
 
+        let written;
         if width == 1 {
-            self.write_at_cursor(c);
+            written = self.write_at_cursor(c);
         } else {
             if self.grid.cursor.point.column + 1 >= columns {
                 if self.mode.contains(TermMode::LINE_WRAP) {
@@ -1309,7 +1314,7 @@ impl<T: EventListener> Handler for Term<T> {
 
             // Write full width glyph to current cursor cell.
             self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR);
-            self.write_at_cursor(c);
+            written = self.write_at_cursor(c);
             self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR);
 
             // Write spacer to cell following the wide glyph.
@@ -1327,8 +1332,7 @@ impl<T: EventListener> Handler for Term<T> {
 
         // Claritty: this comes last to not get in the way while no command is running.
         if self.blocks.capture.is_some() {
-            let c = self.grid.cursor.charsets[self.active_charset].map(c);
-            self.capture_char(c, width);
+            self.capture_char(written, width);
         }
     }
 
