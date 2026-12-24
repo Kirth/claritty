@@ -30,9 +30,10 @@
 //! that, or if something else scrolled below the pointer, the pointer has to move first.
 //!
 //! Paths in [scopes](alacritty_terminal::term::scopes) on other machines are a matter of [`remote`].
-//! Apart from that only paths on this machine can be checked, so output of shells on other hosts
-//! has no links. They are recognised by the host they report, if they have the shell integration.
-//! If not, all there is to go by is the [command](claritty_core::scope::is_remote_command) which started them here, with its alias
+//! Apart from that only paths on this machine can be checked. Shells on other hosts are recognised by
+//! the host they report, if they have the shell integration. If not, their output has no links, and
+//! all there is to go by is the
+//! [command](claritty_core::scope::is_remote_command) which started them here, with its alias
 //! expanded. A remote shell hidden in a function or script is not recognised: names in its output
 //! are links if they happen to exist in the local directory it was started in.
 

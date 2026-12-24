@@ -18,6 +18,7 @@ the one below it. For every scope Claritty knows its kind, where it is, and how 
 - What happens in a scope is a bit further to the right than what is around it, see
   [indentation](#indentation).
 - The [status bar](status-bar.md) shows the host the innermost shell is on.
+- [Files on other machines](remote-files.md) open from links in the output of `ssh`.
 - The [history](history-search.md#scopes) has the commands of all scopes, also those on other hosts,
   with their output. `in:ssh`, `via:jump-1` and `as:root` search for them.
 

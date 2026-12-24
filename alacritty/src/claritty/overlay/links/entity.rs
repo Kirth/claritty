@@ -5,12 +5,14 @@
 //!
 //! 1. Text that could show as something other than what it is, or that cannot be a sensible
 //!    path, is [rejected](Entity::is_plausible).
-//! 2. Nothing is underlined or offered before [`resolve`](super::resolve) found that it exists.
+//! 2. On this machine nothing is underlined or offered before [`resolve`](super::resolve) found that
+//!    it exists. On others that takes a [connection](crate::claritty::remote), and without one the
+//!    link says that it is not verified.
 //! 3. Actions only put text at the prompt, as a fixed template with the path
-//!    [quoted](super::command::quote). Two of them also run, `cd` and `ls -l` for a directory, and
-//!    only at a prompt where nothing was typed.
-//! 4. Output of shells on other machines has no local entities. The layer does not even ask
-//!    helpers about it.
+//!    [quoted](super::command::quote). A few of them also run, like `cd` and `ls -l` for a directory,
+//!    and only at a prompt where nothing was typed.
+//! 4. Output of shells on other machines has no entities on this one. They belong to the machine
+//!    that the shell reported, see [`remote`](super::remote).
 
 use crate::claritty::overlay::links::root::Root;
 

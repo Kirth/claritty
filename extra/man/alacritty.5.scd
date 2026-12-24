@@ -1243,11 +1243,19 @@ This section documents the *[links]* table of the configuration file.
 
 Names of existing files and directories in the terminal are links, relative ones
 starting from the directory of the command that printed them. This needs the
-shell integration, and only works for shells on this machine.
+shell integration.
+
+Shells on other machines need it as well, see _scopes.remote_integration_. Paths in
+their output have a dotted underline until it is known that they exist, for which a
+second _ssh_ is started when the pointer rests on one. Files from there open in the
+applications of this machine, and are uploaded when they are saved. If a file was
+changed by somebody else meanwhile, nothing is written before you decide. In
+production every upload has to be confirmed, see *PRODUCTION*. Press
+_Control|Shift|A_ (_ToggleRemoteNotice_) to answer such questions with the keyboard.
 
 Output of _ssh_, _mosh_, _telnet_ and _exec_ of _docker_, _podman_ and _kubectl_ has
-no links. Another remote shell, or one of these started by a function or script, is
-only recognised if it has the shell integration as well.
+no links if the shell there does not have the integration. If it does not, and is
+started by a function or script, that is not recognised.
 
 The output of some commands is understood in particular, also if an alias like
 _ll_ stands for them:
@@ -1339,6 +1347,49 @@ hold _Shift_ to use links.
 	Milliseconds the pointer has to stay on a link before the card shows.
 
 	Default: _350_
+
+*remote* = _true_ | _false_
+
+	Make paths in the output of shells on other machines links.
+
+	Default: _true_
+
+*remote_files* = _true_ | _false_
+
+	Start a second _ssh_ to look at files on other machines, and to open and upload
+	them. It takes the same way as the shell with the same keys, never asks for
+	anything, and leaves nothing installed. This is only possible for _ssh_, and on
+	Linux. Without it links on other machines are not verified.
+
+	Default: _true_
+
+*remote_idle* = _"<duration>"_
+
+	Time without use after which that connection ends, like _"90s"_, _"10m"_ or
+	_"1h"_.
+
+	Default: _"10m"_
+
+*remote_max_size* = _"<size>"_
+
+	Largest file that is fetched, like _"500KB"_, _"50MB"_ or _"1GB"_.
+
+	Default: _"50MB"_
+
+*remote_open* = _"<string>"_
+
+	What opens files from other machines. With _"default"_ it is the default
+	application for that file. Otherwise it is a command, in which _{file}_ is
+	replaced with the local copy, and _{host}_, _{user}_, _{path}_ and _{line}_ with
+	where it is from. It is not run by a shell.
+
+	Default: _"default"_
+
+*download_dir* = _"<path>"_
+
+	Directory for downloads from other machines.
+
+	Default: _"~/Downloads"_
 
 	Example:
 		*[links]*++
@@ -1700,6 +1751,9 @@ _https://docs.rs/winit/latest/winit/keyboard/enum.Key.html#variant.Dead_
 			Open or close the history palette, see *HISTORY*.
 		*ToggleStatusBar*
 			Show or hide the status bar, see *STATUS BAR*.
+		*ToggleRemoteNotice*
+			Answer a question about a file from another machine with the
+			keyboard, or stop doing that, see *LINKS*.
 		*NotifyWhenDone*
 			Send a notification when the running command finishes, or do not
 			after all.

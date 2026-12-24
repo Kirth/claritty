@@ -408,6 +408,10 @@ configuration. See *alacritty*(5) for full configuration format documentation.
 :  _"Control|Shift"_
 :  _"~Vi|~Search"_
 :  _"ToggleHistorySearch"_
+|  _"A"_
+:  _"Control|Shift"_
+:  _"~Vi|~Search"_
+:  _"ToggleRemoteNotice"_
 |  _"C"_
 :  _"Control|Shift"_
 :  _"Vi|~Search"_
@@ -558,6 +562,10 @@ configuration. See *alacritty*(5) for full configuration format documentation.
 :  _"Command|Shift"_
 :  _"~Vi|~Search"_
 :  _"ToggleHistorySearch"_
+|  _"A"_
+:  _"Command|Shift"_
+:  _"~Vi|~Search"_
+:  _"ToggleRemoteNotice"_
 |  _"F"_
 :  _"Command|Control"_
 :[

@@ -120,10 +120,13 @@ Anyone can write to a terminal: a file downloaded from somewhere, a log, a progr
 A helper must not make its output more trusted than any other. These rules are enforced below the
 helpers, and have to stay that way:
 
-1. **Nothing is offered until it was found to exist.** A helper only makes proposals.
+1. **Nothing is offered until it was found to exist.** A helper only makes proposals. On other machines
+   that takes a [connection for files](remote-files.md). Without one the underline is dotted, the menu
+   says `not verified`, and there are only commands for the shell over there.
 2. **Nothing from the output is executed.** Actions put text at the prompt, where it can be read
    before pressing Return, with paths in single quotes. There are exactly two commands that also run,
-   `cd '<path>'` and `ls -l '<path>'`, for a directory on this machine that was found to exist. The
+   `cd '<path>'` and `ls -l '<path>'`, for a directory that was found to exist. At a prompt on another
+   machine these also run without that, and so does `${EDITOR:-vi} '<path>'`. The
    path is relative if it is in the working directory of the prompt; `cd` may also get `..` or
    `~/'<path>'`. They do so only if the shell integration says that nothing was typed at the prompt: a click never runs
    what the user typed. `links.execute = false` turns this off. One more action hands a file to the
@@ -132,7 +135,9 @@ helpers, and have to stay that way:
 3. **Paths that could mislead are dropped**, like those with control characters or characters that
    change the direction of text.
 4. **Output of other machines has no local paths.** That is output of blocks from another host, and of
-   commands like `ssh` or `docker exec`, also behind an alias.
+   commands like `ssh` or `docker exec`, also behind an alias. Paths in blocks from another host belong
+   to that host: commands only go to a prompt that is there as well, and files are looked at through a
+   connection that has to end at a machine of that name.
 
 ## All helpers
 

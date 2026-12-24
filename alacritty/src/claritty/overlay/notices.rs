@@ -3,7 +3,7 @@
 //!
 //! Notices are at the bottom right, above the status bar. They never take the keyboard by themselves:
 //! somebody typing a command must not answer a question they did not read. Their buttons can be clicked,
-//! and their keys work after `Ctrl+Shift+U`, or a click on the notice, until the next click elsewhere or
+//! and their keys work after `Ctrl+Shift+A`, or a click on the notice, until the next click elsewhere or
 //! Escape.
 
 use std::time::Duration;
@@ -225,7 +225,7 @@ impl NoticesLayer {
                 }
                 if !buttons.is_empty() && notice.kind.is_question() {
                     let hint =
-                        if is_focused { "Esc to leave" } else { "Ctrl+Shift+U for the keys" };
+                        if is_focused { "Esc to leave" } else { "Ctrl+Shift+A for the keys" };
                     let width = hint.chars().count() as f32 * cell.x * 0.85;
                     if x + width < rect.max.x - PADDING.x {
                         let at = pos2(rect.max.x - PADDING.x, bottom + 3. + (row - 3.) / 2.);

@@ -25,7 +25,7 @@ open_there() {
   COPY=$(cat "$STATE/opened")
   mouse_move_cell 100 20
 }
-answer() { key ctrl+shift+u; sleep_ms 500; key "$1"; }
+answer() { key ctrl+shift+a; sleep_ms 500; key "$1"; }
 
 enter jump-1
 enter host2
