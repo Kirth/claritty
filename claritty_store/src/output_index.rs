@@ -11,6 +11,8 @@
 //! `todo` is the highest possible id while the index is turned off. The trigger for deletions needs
 //! `todo` as well: removing something from the index which is not in it would corrupt it.
 
+use std::time::{Duration, Instant};
+
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::error::Result;
@@ -19,9 +21,17 @@ use crate::store::Store;
 /// `todo` without an index.
 const OFF: i64 = i64::MAX;
 
-/// Rows and bytes of output that are added to the index in one transaction.
+/// Commands that are added to the index in one transaction at most.
 const BATCH_ROWS: usize = 256;
-const BATCH_BYTES: usize = 1024 * 1024;
+
+/// Bytes of output that are added in one transaction. The number follows from how long the last one
+/// took. A single output can be larger.
+pub(crate) const FIRST_BATCH_BYTES: usize = 64 * 1024;
+const MIN_BATCH_BYTES: usize = 8 * 1024;
+const MAX_BATCH_BYTES: usize = 1024 * 1024;
+
+/// How long one transaction should take, during which nobody else can write.
+const BATCH_TIME: Duration = Duration::from_millis(25);
 
 /// Second version of the schema.
 pub const MIGRATION: &str = r#"
@@ -143,6 +153,7 @@ impl Store {
         }
 
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let start = Instant::now();
         // It may have changed before the transaction started.
         let Some(todo) = indexed_above(&tx)?.filter(|todo| *todo != 0) else { return Ok(false) };
         let mut batch: Vec<(i64, String)> = Vec::new();
@@ -152,7 +163,7 @@ impl Store {
             )?;
             let mut rows = statement.query(params![todo, BATCH_ROWS as i64])?;
             let mut bytes = 0;
-            while bytes < BATCH_BYTES
+            while bytes < self.index_bytes
                 && let Some(row) = rows.next()?
             {
                 let output: String = row.get(1)?;
@@ -171,6 +182,10 @@ impl Store {
         }
         tx.execute("UPDATE output_index SET todo = ?1", [todo])?;
         tx.commit()?;
+
+        let ratio = BATCH_TIME.as_secs_f64() / start.elapsed().as_secs_f64().max(1e-6);
+        let next = self.index_bytes as f64 * ratio.clamp(0.25, 1.5);
+        self.index_bytes = (next as usize).clamp(MIN_BATCH_BYTES, MAX_BATCH_BYTES);
         Ok(todo != 0)
     }
 }
