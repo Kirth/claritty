@@ -12,6 +12,8 @@ every prompt and command:
 | `OSC 133 ; C ; cmdline_url=COMMAND`     | A command starts, with its percent-encoded text  |
 | `OSC 133 ; D ; STATUS`                  | The command finished                             |
 | `OSC 133 ; D`                           | New prompt without a command (empty line, Ctrl+C)|
+| `OSC 133 ; P ; k=r`                     | A right prompt starts                            |
+| `OSC 133 ; P ; k=r ; end`               | A right prompt ends                              |
 
 If the first word of the command is an alias, `C` also has the option `alias_url=EXPANSION`: what
 the shell replaces that word with, percent-encoded. With `alias ll='ls -l'` the command `ll src` is
@@ -19,7 +21,10 @@ reported as `cmdline_url=ll%20src;alias_url=ls%20-l`. An expansion that starts w
 is expanded further. This is how Claritty knows that the output of `ll` is that of `ls`, see
 [helpers](helpers.md).
 
-`A` and `B` are part of the prompt, so a shell that redraws its prompt sends them again.
+`A` and `B` are part of the prompt, so a shell that redraws its prompt sends them again. The marks
+around a right prompt (`RPROMPT` in zsh, `fish_right_prompt` in fish) are part of that. They tell it
+from something you typed: Claritty only runs commands for you, like `cd` for a directory you
+clicked, while the command line is empty.
 
 ## Automatic loading
 
@@ -93,6 +98,7 @@ them on to Claritty.
   aliases into functions but remembers what they are, so those work; the ones it comes with (`ll`,
   `la`) do not.
 - fish 4 reports commands by itself, and without aliases.
-- zsh themes that rebuild `PS1` before every prompt hide the end of the very first prompt.
+- zsh themes that rebuild `PS1` in their own hook and replace the `zle-line-init` widget without
+  calling the previous one (oh-my-posh) hide the end of the very first prompt.
 - The integration is not loaded when `$SHELL` is unset and no shell is configured, nor into the
   default login bash on macOS.

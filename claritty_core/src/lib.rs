@@ -18,6 +18,8 @@
 //! | `OSC 133 ; C [; cmdline_url=COMMAND] ST`   | The command was accepted and its output starts. |
 //! |                                            | `COMMAND` is the percent-encoded command line.  |
 //! | `OSC 133 ; D [; EXIT] ST`                  | The command finished with status `EXIT`.        |
+//! | `OSC 133 ; P ; k=r ST`                     | A right prompt starts.                          |
+//! | `OSC 133 ; P ; k=r ; end ST`               | A right prompt ends.                            |
 //!
 //! `C` also has the option `alias_url=EXPANSION`, sent when the first word of the command line is
 //! an alias. `EXPANSION` is what the shell replaces that word with, percent-encoded. If it starts
@@ -58,6 +60,12 @@ pub enum ShellMark {
 
     /// `B`: the prompt ended and the user's input starts at the cursor.
     InputStart,
+
+    /// `P ; k=r`: a prompt at the right edge starts at the cursor.
+    RightPromptStart,
+
+    /// `P ; k=r ; end`: the prompt at the right edge ends at the cursor.
+    RightPromptEnd,
 
     /// `C`: the command was accepted, everything printed from here on is its output.
     OutputStart {
@@ -188,6 +196,12 @@ pub fn parse_shell_mark(params: &[&[u8]]) -> Option<ShellMark> {
             let command = decode(b"cmdline_url=");
             Some(ShellMark::OutputStart { command, alias: decode(b"alias_url=") })
         },
+        // Only right prompts are of interest, `A` is enough for the others.
+        b"P" if options.contains(&&b"k=r"[..]) => Some(if options.contains(&&b"end"[..]) {
+            ShellMark::RightPromptEnd
+        } else {
+            ShellMark::RightPromptStart
+        }),
         b"D" => {
             // The status is the first option that is not a `key=value` pair.
             let exit_code = options
@@ -272,6 +286,15 @@ mod tests {
         assert_eq!(parse_shell_mark(&[b"133", b"A"]), Some(ShellMark::PromptStart));
         assert_eq!(parse_shell_mark(&[b"133", b"B"]), Some(ShellMark::InputStart));
         assert_eq!(parse_shell_mark(&[b"133", b"A", b"aid=7"]), Some(ShellMark::PromptStart));
+    }
+
+    #[test]
+    fn right_prompt_marks() {
+        assert_eq!(parse_shell_mark(&[b"133", b"P", b"k=r"]), Some(ShellMark::RightPromptStart));
+        let end = parse_shell_mark(&[b"133", b"P", b"k=r", b"x=1", b"end"]);
+        assert_eq!(end, Some(ShellMark::RightPromptEnd));
+        assert_eq!(parse_shell_mark(&[b"133", b"P", b"k=i"]), None);
+        assert_eq!(parse_shell_mark(&[b"133", b"P"]), None);
     }
 
     #[test]

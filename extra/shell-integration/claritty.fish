@@ -98,8 +98,20 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         functions --erase __claritty_user_prompt
         functions --copy fish_prompt __claritty_user_prompt
         function fish_prompt
-            __claritty_user_prompt
+            __claritty_user_prompt $argv
             printf '\e]133;B\a'
+        end
+    end
+
+    # The same for fish_right_prompt, if there is one. fish draws it after the input started, the
+    # marks around it tell it from input.
+    function __claritty_wrap_right_prompt
+        functions --erase __claritty_user_right_prompt
+        functions --copy fish_right_prompt __claritty_user_right_prompt
+        function fish_right_prompt
+            # Printing the mark first would hide $status from the prompt. fish joins the lines too.
+            set -l text (__claritty_user_right_prompt $argv)
+            printf '\e]133;P;k=r\a%s\e]133;P;k=r;end\a' (string join '' -- $text)
         end
     end
 
@@ -116,6 +128,10 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         if test $__claritty_mode != native
             and not functions fish_prompt | string match -q '*__claritty_user_prompt*'
             __claritty_wrap_prompt
+        end
+        if functions -q fish_right_prompt
+            and not functions fish_right_prompt | string match -q '*__claritty_user_right_prompt*'
+            __claritty_wrap_right_prompt
         end
     end
 end

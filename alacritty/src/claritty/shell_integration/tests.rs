@@ -5,20 +5,30 @@
 #![cfg(target_os = "linux")]
 
 use std::io::{ErrorKind, Read, Write};
+use std::mem;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use claritty_core::{ShellMark, WorkingDirectory, parse_shell_mark, parse_working_directory};
 use tempfile::TempDir;
 
-use alacritty_terminal::event::WindowSize;
+use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::Line;
+use alacritty_terminal::term::test::TermSize;
+use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty::{self, Pty};
+use alacritty_terminal::vte::ansi::Processor;
 
 use super::*;
 
 /// Only bounds how long a failing test hangs, nothing waits for it to pass.
 const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The same for the state of the prompt.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Directory the scripted session changes to.
 const DIR: &str = "d ä;b%c";
@@ -71,15 +81,46 @@ impl Home {
     }
 }
 
+/// Collects what the terminal answers to queries.
+#[derive(Clone, Default)]
+struct Answers(Arc<Mutex<String>>);
+
+impl EventListener for Answers {
+    fn send_event(&self, event: Event) {
+        if let Event::PtyWrite(text) = event {
+            self.0.lock().unwrap().push_str(&text);
+        }
+    }
+}
+
 struct Session {
     pty: Pty,
     output: Vec<u8>,
-    answered: usize,
+
+    /// What a user would see.
+    term: Term<Answers>,
+    parser: Processor,
+    answers: Answers,
+}
+
+fn window_size(columns: u16, lines: u16) -> WindowSize {
+    WindowSize { num_lines: lines, num_cols: columns, cell_width: 1, cell_height: 1 }
 }
 
 impl Session {
     /// Start `program` with exactly `env`, with the injection applied when `injected`.
-    fn start(program: &str, args: &[&str], home: &Home, mut env: Env, injected: bool) -> Self {
+    fn start(program: &str, args: &[&str], home: &Home, env: Env, injected: bool) -> Self {
+        Self::start_sized(program, args, home, env, injected, (250, 50))
+    }
+
+    fn start_sized(
+        program: &str,
+        args: &[&str],
+        home: &Home,
+        mut env: Env,
+        injected: bool,
+        (columns, lines): (u16, u16),
+    ) -> Self {
         let mut args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
         if injected {
             let lookup = |key: &str| env.get(key).cloned();
@@ -98,9 +139,16 @@ impl Session {
             working_directory: Some(home.path()),
             ..Default::default()
         };
-        let size = WindowSize { num_lines: 50, num_cols: 250, cell_width: 1, cell_height: 1 };
-        let pty = tty::new(&options, size, 0).unwrap();
-        Self { pty, output: Vec::new(), answered: 0 }
+        let pty = tty::new(&options, window_size(columns, lines), 0).unwrap();
+        let answers = Answers::default();
+        let size = TermSize::new(columns.into(), lines.into());
+        let term = Term::new(Config::default(), &size, answers.clone());
+        Self { pty, output: Vec::new(), term, parser: Processor::new(), answers }
+    }
+
+    fn resize(&mut self, columns: u16, lines: u16) {
+        self.term.resize(TermSize::new(columns.into(), lines.into()));
+        self.pty.on_resize(window_size(columns, lines));
     }
 
     fn send(&mut self, input: &str) {
@@ -108,48 +156,39 @@ impl Session {
         while !input.is_empty() {
             match self.pty.file().write(input) {
                 Ok(written) => input = &input[written..],
-                Err(err) if err.kind() == ErrorKind::WouldBlock => self.poll(libc::POLLOUT),
+                Err(err) if err.kind() == ErrorKind::WouldBlock => self.poll(libc::POLLOUT, 1000),
                 Err(err) => panic!("write failed: {err}\n{}", self.dump()),
             }
         }
     }
 
-    fn poll(&self, events: libc::c_short) {
+    fn poll(&self, events: libc::c_short, timeout: libc::c_int) {
         let mut fd = libc::pollfd { fd: self.pty.file().as_raw_fd(), events, revents: 0 };
-        unsafe { libc::poll(&mut fd, 1, 1000) };
+        unsafe { libc::poll(&mut fd, 1, timeout) };
     }
 
     /// Read what is available, `false` once the shell is gone.
     fn read(&mut self) -> bool {
-        self.poll(libc::POLLIN);
+        self.read_for(1000)
+    }
+
+    /// Like [`Self::read`], waiting for at most `timeout` milliseconds.
+    fn read_for(&mut self, timeout: libc::c_int) -> bool {
+        self.poll(libc::POLLIN, timeout);
         let mut buffer = [0; 4096];
         match self.pty.file().read(&mut buffer) {
             Ok(0) => return false,
-            Ok(read) => self.output.extend_from_slice(&buffer[..read]),
+            Ok(read) => {
+                self.output.extend_from_slice(&buffer[..read]);
+                self.parser.advance(&mut self.term, &buffer[..read]);
+            },
             Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => (),
             // Linux reports EIO when the other side of the pty was closed.
             Err(_) => return false,
         }
 
         // fish 4 waits for the terminal to answer its queries.
-        let mut answers = String::new();
-        let mut i = self.answered;
-        while i < self.output.len() {
-            let rest = &self.output[i..];
-            let queries: [(&[u8], &str); 3] =
-                [(b"\x1b[c", "\x1b[?62c"), (b"\x1b[0c", "\x1b[?62c"), (b"\x1b[6n", "\x1b[1;1R")];
-            if let Some((query, answer)) = queries.iter().find(|(query, _)| rest.starts_with(query))
-            {
-                answers.push_str(answer);
-                i += query.len();
-                self.answered = i;
-            } else {
-                i += 1;
-                if rest.len() >= 4 {
-                    self.answered = i;
-                }
-            }
-        }
+        let answers = mem::take(&mut *self.answers.0.lock().unwrap());
         self.send(&answers);
 
         true
@@ -160,6 +199,35 @@ impl Session {
         while !done(&marks(&self.output)) {
             assert!(self.read(), "shell exited waiting for {what}\n{}", self.dump());
             assert!(start.elapsed() < TIMEOUT, "timeout waiting for {what}\n{}", self.dump());
+        }
+    }
+
+    /// The rows of the screen, without trailing blanks.
+    fn screen(&self) -> Vec<String> {
+        let columns = self.term.columns();
+        let rows = (0..self.term.screen_lines() as i32).map(|line| {
+            let row = &self.term.grid()[Line(line)];
+            let text: String = row[..].iter().take(columns).map(|cell| cell.c).collect();
+            text.trim_end().to_owned()
+        });
+        rows.collect()
+    }
+
+    /// Wait until `done`, which has to stay that way until the shell is quiet.
+    fn settle(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let start = Instant::now();
+        let mut quiet_since = Instant::now();
+        while !done(self) || quiet_since.elapsed() < Duration::from_millis(150) {
+            let state = |session: &Self| {
+                let empty = session.term.prompt_input_is_empty();
+                format!("{empty:?}\n{}\n{}", session.screen().join("\n"), session.dump())
+            };
+            assert!(start.elapsed() < SETTLE_TIMEOUT, "timeout: {what}\n{}", state(self));
+            let count = self.output.len();
+            assert!(self.read_for(50), "shell exited: {what}\n{}", state(self));
+            if self.output.len() != count {
+                quiet_since = Instant::now();
+            }
         }
     }
 
@@ -258,6 +326,10 @@ fn check(mut session: Session, first_prompt: &[ShellMark], steps: &[Step<'_>]) -
     session.wait("the first prompt", |marks| marks.len() >= first_prompt.len());
 
     for step in steps {
+        // The marks come before the shell reads input, until then Ctrl+C is lost.
+        if step.input.contains('\x03') {
+            session.settle("the shell to be ready", |_| true);
+        }
         session.send(step.input);
         // Everything is one line, unless the input brings its own line ends.
         if step.command.is_some() || step.input.is_empty() {
@@ -331,8 +403,9 @@ fn zsh_injected() {
     let cd = format!("cd '{DIR}'");
     let steps = steps(&cd, run(FOR_LOOP, 0), "(exit 3)", false);
 
-    // The theme replaces the marked prompt the first time.
-    let output = check(session, &PROMPT[..1], &steps);
+    // The theme replaces the marked prompt the first time, so it is drawn again.
+    let first = [ShellMark::PromptStart, ShellMark::PromptStart, ShellMark::InputStart];
+    let output = check(session, &first, &steps);
     check_directories(&output, &home);
 
     let expected = "precmd:0 preexec precmd:0 preexec precmd:1 preexec precmd:0 preexec precmd:0 \
@@ -457,6 +530,165 @@ fn bash_command_missing_from_history() {
         })
         .collect();
     assert_eq!(commands, [Some("true".into()), None, Some("exit".into())]);
+}
+
+/// Go through what users do at a prompt, checking that the terminal knows whether they typed
+/// something. The last line of the prompt has to be `> `, with `right` at the end of the row.
+fn check_prompt_input(name: &str, variant: &str, home: &Home, env: &[(&str, &str)], right: &str) {
+    let Some(shell) = find_shell(name) else { return };
+    let what = |step: &str| format!("{name}, {variant}: {step}");
+
+    let mut session = Session::start_sized(&shell, &[], home, home.env(env), true, (60, 12));
+    let is_empty = |session: &Session| session.term.prompt_input_is_empty() == Some(true);
+    let last_row = |session: &Session| {
+        let line = session.term.grid().cursor.point.line;
+        session.screen()[line.0 as usize].clone()
+    };
+    let shows_prompt = |session: &Session| {
+        let row = last_row(session);
+        row.contains('>') && row.ends_with(right) && is_empty(session)
+    };
+
+    let blocks = |session: &Session| session.term.blocks().len();
+    session.settle(&what("first prompt"), |s| blocks(s) == 1 && shows_prompt(s));
+    session.send("true\r");
+    session.settle(&what("command"), |s| blocks(s) == 2 && shows_prompt(s));
+
+    session.send("ls");
+    let typed = |session: &Session| {
+        last_row(session).contains("> ls") && session.term.prompt_input_is_empty() == Some(false)
+    };
+    session.settle(&what("typing"), typed);
+    session.send("\x7f\x7f");
+    session.settle(&what("erasing"), shows_prompt);
+
+    // So much input that there is no room for a right prompt.
+    session.send(&"x".repeat(55));
+    session.settle(&what("long input"), |s| last_row(s).ends_with("xxxxx"));
+    session.send("\x15");
+    session.settle(&what("erasing long input"), shows_prompt);
+
+    session.send("\x0c");
+    session.settle(&what("clear"), |s| !s.screen().join("").contains("true") && shows_prompt(s));
+
+    for (columns, lines) in [(80, 12), (50, 12), (50, 9), (60, 14)] {
+        session.resize(columns, lines);
+        session.settle(&what(&format!("resize to {columns}x{lines}")), |s| shows_prompt(s));
+    }
+    session.send("ls");
+    session.settle(&what("typing after resize"), typed);
+    session.send("\x7f\x7f");
+    session.settle(&what("erasing after resize"), shows_prompt);
+
+    // None of this made another block.
+    assert_eq!(blocks(&session), 2, "{name}, {variant}");
+
+    // Output without a trailing line feed.
+    session.send("printf partial\r");
+    session.settle(&what("partial line"), |s| blocks(s) == 3 && shows_prompt(s));
+    session.send("clear\r");
+    session.settle(&what("clear command"), |s| {
+        s.term.blocks().last_finished().and_then(|block| block.command.as_deref()) == Some("clear")
+            && shows_prompt(s)
+    });
+    session.send("\r");
+    session.settle(&what("empty line"), shows_prompt);
+    session.send("true\r");
+    session.settle(&what("last command"), shows_prompt);
+
+    let last = session.term.blocks().last_finished().unwrap();
+    assert_eq!(last.command.as_deref(), Some("true"), "{name}, {variant}");
+}
+
+/// Run [`check_prompt_input`] for a list of variants: name, startup file and right prompt.
+fn check_prompts(shell: &str, rc: &str, env: &[(&str, &str)], variants: &[(&str, String, &str)]) {
+    std::thread::scope(|scope| {
+        for (variant, startup, right) in variants {
+            scope.spawn(move || {
+                let home = Home::new(&[(rc, startup)]);
+                check_prompt_input(shell, &format!("{variant} {env:?}"), &home, env, right);
+            });
+        }
+    });
+}
+
+#[test]
+fn zsh_prompt_input() {
+    let variants = [
+        ("plain", "PS1='> '", ""),
+        ("right", "PS1='> ' RPROMPT=right", "right"),
+        ("colored right", "PS1='%F{red}>%f ' RPROMPT='%K{blue} %? ä %k'", "0 ä"),
+        ("no indent", "PS1='> ' RPROMPT=right ZLE_RPROMPT_INDENT=0", "right"),
+        ("wide indent", "PS1='> ' RPROMPT=right ZLE_RPROMPT_INDENT=5", "right"),
+        ("empty right", "setopt prompt_subst; PS1='> ' RPROMPT='$NOTHING'", ""),
+        ("two lines", "PS1=$'top\\n> '", ""),
+        ("two lines, right", "PS1=$'top\\n> ' RPROMPT=right", "right"),
+        ("transient", "setopt transient_rprompt; PS1='> ' RPROMPT=right", "right"),
+        ("no PROMPT_SP", "unsetopt prompt_sp; PS1='> ' RPROMPT=right", "right"),
+        // Set by a hook, like most themes do.
+        ("theme", "theme() { PS1='> '; RPS1=right }; precmd_functions+=(theme)", "right"),
+        (
+            "reset-prompt",
+            "PS1='> ' RPS1=right
+            zle-line-init() { zle reset-prompt }; zle -N zle-line-init",
+            "right",
+        ),
+        // Always the last hook, like powerlevel10k.
+        (
+            "last theme",
+            "theme() {
+                PS1='> '; RPS1=right
+                precmd_functions=(${precmd_functions:#theme} theme)
+            }
+            precmd_functions+=(theme)",
+            "right",
+        ),
+        // Hooks of the line editor that were there before, or do not care about others.
+        (
+            "theme with line editor hook",
+            "zle-line-init() { print -n '\\e]0;init\\a' }; zle -N zle-line-init
+            theme() { PS1='> '; RPS1=right }; precmd_functions+=(theme)",
+            "right",
+        ),
+        // Shown for as long as the prompt is active.
+        (
+            "transient prompt",
+            "precmd() { PS1='> '; RPS1=right }
+            zle-line-finish() { PS1='$ '; RPS1=; zle reset-prompt }; zle -N zle-line-finish",
+            "right",
+        ),
+    ];
+    let variants = variants.map(|(name, rc, right)| (name, format!("bindkey -e\n{rc}\n"), right));
+    check_prompts("zsh", ".zshrc", &[], &variants);
+}
+
+#[test]
+fn bash_prompt_input() {
+    let variants = [
+        ("plain", "PS1='> '"),
+        ("two lines", "PS1='top\\n> '"),
+        ("colored", "PS1='\\[\\e[31m\\]top\\n\\[\\e[32m\\]>\\[\\e[0m\\] '"),
+        ("array", "PROMPT_COMMAND=('PS1=\"top\\n> \"' true)"),
+    ];
+    let variants = variants.map(|(name, rc)| (name, format!("{rc}\n"), ""));
+    check_prompts("bash", ".bashrc", &[], &variants);
+}
+
+#[test]
+fn fish_prompt_input() {
+    let plain = "set -g fish_greeting\nfunction fish_prompt; printf '> '; end\n";
+    let two_lines = "set -g fish_greeting\nfunction fish_prompt; printf 'top\\n> '; end\n";
+    let right = "function fish_right_prompt; echo r$status; echo ight; end\n";
+    let variants = [
+        ("plain", plain.to_owned(), ""),
+        ("right", format!("{plain}{right}"), "r0ight"),
+        ("empty right", format!("{plain}function fish_right_prompt; end\n"), ""),
+        ("two lines", two_lines.to_owned(), ""),
+        ("two lines, right", format!("{two_lines}{right}"), "r0ight"),
+    ];
+    let rc = ".config/fish/config.fish";
+    check_prompts("fish", rc, &[], &variants);
+    check_prompts("fish", rc, &[("fish_features", "no-mark-prompt")], &variants);
 }
 
 /// Aliases are reported with the command, without running anything in them.

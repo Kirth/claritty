@@ -196,7 +196,13 @@ struct Active {
     input_start: Option<(usize, Column)>,
 
     /// What was on the row behind the start of the input at that time, if anything.
-    right_prompt: Option<String>,
+    behind_input: Option<String>,
+
+    /// Column the right prompt starts at and its text, once the shell marked both of its ends.
+    right_prompt: Option<(Column, String)>,
+
+    /// Where a right prompt started whose end was not marked yet.
+    right_prompt_start: Option<Point>,
 
     /// Whether the mark of the prompt was cleared off the screen.
     prompt_erased: bool,
@@ -327,7 +333,9 @@ impl Blocks {
         self.active = Some(Active {
             id,
             input_start: None,
+            behind_input: None,
             right_prompt: None,
+            right_prompt_start: None,
             prompt_erased: false,
             started: None,
             output_end: None,
@@ -667,9 +675,8 @@ impl<T> Term<T> {
     ///
     /// `None` when there is no way to tell: no prompt is showing, the shell did not mark where
     /// the input starts, or there is text behind a cursor that sits at that start. A right prompt
-    /// that was there before the input started is recognised by its position and does not count.
-    /// When the shell draws it later, like zsh with `B` at the end of `PS1`, it cannot be told
-    /// from input.
+    /// does not count, if the shell marked it or it was there before the input started. The latter
+    /// is recognised by its position.
     ///
     /// The cost is bounded by the size of the screen.
     pub fn prompt_input_is_empty(&self) -> Option<bool> {
@@ -703,8 +710,18 @@ impl<T> Term<T> {
             let Some(text_start) = (first..grid.columns()).find(is_text) else { continue };
             let text_end = (first..grid.columns()).rfind(is_text).unwrap_or(text_start);
 
+            // It is only the right prompt while nothing was drawn over it or next to it.
+            let is_marked = line == start.line
+                && active.right_prompt.as_ref().is_some_and(|(column, text)| {
+                    text_start >= column.0
+                        && text_behind(grid, Point::new(line, *column)).as_ref() == Some(text)
+                });
+            if is_marked {
+                continue;
+            }
+
             let is_right_prompt = line == start.line
-                && active.right_prompt == text_behind(grid, start)
+                && active.behind_input == text_behind(grid, start)
                 && text_start - first >= RIGHT_PROMPT_GAP
                 && text_end + RIGHT_PROMPT_INDENT >= grid.last_column().0
                 && !row[grid.last_column()].flags.contains(Flags::WRAPLINE);
@@ -897,7 +914,9 @@ impl<T> Term<T> {
     pub(super) fn begin_input_reflow(&mut self) -> Option<InputOffset> {
         let active = self.blocks.active.as_mut()?;
         active.output_end = None;
+        active.behind_input = None;
         active.right_prompt = None;
+        active.right_prompt_start = None;
         let (id, (rows, column)) = (active.id, active.input_start.take()?);
 
         let grid = self.primary_grid();
@@ -1014,6 +1033,8 @@ impl<T: EventListener> Term<T> {
             _ if alt_screen => debug!("Ignoring semantic prompt mark on the alternate screen"),
             ShellMark::PromptStart => self.prompt_start(),
             ShellMark::InputStart => self.input_start(),
+            ShellMark::RightPromptStart => self.right_prompt_start(),
+            ShellMark::RightPromptEnd => self.right_prompt_end(),
             ShellMark::OutputStart { command, alias } => self.output_start(command, alias),
         }
     }
@@ -1028,6 +1049,7 @@ impl<T: EventListener> Term<T> {
                 let Some(active) = &mut self.blocks.active else { return };
                 let block = active.id;
                 active.input_start = None;
+                active.right_prompt = None;
                 active.prompt_erased = false;
                 self.mark_cursor(block, RowKind::Prompt);
                 return;
@@ -1062,13 +1084,35 @@ impl<T: EventListener> Term<T> {
         // A prompt fits the screen, so there is no need to look further than that.
         let screen_lines = self.screen_lines();
         let Some(active) = &mut self.blocks.active else { return };
-        active.right_prompt = text_behind(&self.grid, cursor);
+        active.behind_input = text_behind(&self.grid, cursor);
         active.input_start = if active.prompt_erased {
             None
         } else {
             prompt_line(&self.grid, active.id, screen_lines)
                 .map(|line| ((cursor.line - line).0 as usize, cursor.column))
         };
+    }
+
+    /// `OSC 133 ; P ; k=r`: a right prompt starts at the cursor.
+    fn right_prompt_start(&mut self) {
+        if self.blocks.active_state() == Some(BlockState::Prompt)
+            && let Some(active) = &mut self.blocks.active
+        {
+            active.right_prompt_start = Some(self.grid.cursor.point);
+        }
+    }
+
+    /// `OSC 133 ; P ; k=r ; end`: the right prompt ends at the cursor.
+    fn right_prompt_end(&mut self) {
+        let cursor = &self.grid.cursor;
+        let Some(active) = &mut self.blocks.active else { return };
+        let start = active.right_prompt_start.take();
+        active.right_prompt = start.filter(|start| start.line == cursor.point.line).map(|start| {
+            let end = cursor.point.column.0 + usize::from(cursor.input_needs_wrap);
+            let row = &self.grid[start.line];
+            let text: String = (start.column.0..end).map(|column| row[Column(column)].c).collect();
+            (start.column, text.trim_end_matches(' ').to_owned())
+        });
     }
 
     /// `OSC 133 ; C`: the command was accepted and its output starts at the cursor.
@@ -1658,6 +1702,57 @@ mod tests {
         assert_eq!(empty_with("          01234567890").1, None);
         // Too close to the cursor to be sure.
         assert_eq!(empty_with("\x1b[8Gmain main ma").1, None);
+    }
+
+    #[test]
+    fn prompt_input_empty_with_marked_right_prompt() {
+        const START: &str = "\x1b]133;P;k=r\x07";
+        const END: &str = "\x1b]133;P;k=r;end\x07";
+        let empty_with = |right: &str| {
+            let mut h = Harness::new(20, 5);
+            h.feed(&format!("{A}$ {B}{right}\x1b[1;3H"));
+            let empty = h.term.prompt_input_is_empty();
+            (h, empty)
+        };
+
+        // Anywhere on the row, up to its last cell and close to the cursor.
+        for right in ["\x1b[17G", "\x1b[14G", "\x1b[4G", "\x1b[3G"] {
+            assert_eq!(empty_with(&format!("{right}{START}main{END}")).1, Some(true), "{right:?}");
+        }
+        assert_eq!(empty_with(&format!("\x1b[9G{START} main  日本 {END}")).1, Some(true));
+        assert_eq!(empty_with(&format!("\x1b[17G{START}{END}")).1, Some(true));
+
+        // Drawn again while there is input, which is erased later.
+        let (mut h, _) = empty_with("");
+        h.feed(&format!("ls\x1b[16G{START}main{END}\x1b[5G"));
+        assert_eq!(h.term.prompt_input_is_empty(), Some(false));
+        h.feed("\x1b[3G");
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+        h.feed("  \x1b[3G");
+        assert_eq!(h.term.prompt_input_is_empty(), Some(true));
+
+        // Input drawn over it, next to it or below it.
+        for input in ["\x1b[16Gmake", "\x1b[14Gx", "\x1b[20Gx", "\x1b[2;1Hx"] {
+            let mut h = empty_with(&format!("\x1b[16G{START}main{END}")).0;
+            h.feed(&format!("{input}\x1b[1;3H"));
+            assert_eq!(h.term.prompt_input_is_empty(), None, "{input:?}");
+        }
+
+        // Incomplete marks, and those of an earlier drawing.
+        assert_eq!(empty_with(&format!("\x1b[16G{START}main")).1, None);
+        assert_eq!(empty_with(&format!("\x1b[16Gmain{END}")).1, None);
+        assert_eq!(empty_with(&format!("{START}\r\n\x1b[16Gmain{END}")).1, None);
+        let (mut h, _) = empty_with(&format!("\x1b[16G{START}main{END}"));
+        h.feed(&format!("\r\x1b[K{A}$ {B}\x1b[16Gmain\x1b[3G"));
+        assert_eq!(h.term.prompt_input_is_empty(), None);
+        assert_eq!(h.term.blocks().len(), 1);
+
+        // Without a prompt there is nothing they belong to.
+        let mut h = Harness::new(20, 5);
+        h.feed(&format!("{START}main{END}"));
+        assert!(h.term.blocks().is_empty());
+        h.feed(&format!("{A}$ {B}ls\r\n{C}{START}{END}"));
+        assert_eq!(h.term.blocks().active().unwrap().state, BlockState::Running);
     }
 
     #[test]
@@ -2907,6 +3002,8 @@ mod tests {
             C,
             "\x1b]133;D\x07",
             "\x1b]133;D;1\x07",
+            "\x1b]133;P;k=r\x07",
+            "\x1b]133;P;k=r;end\x07",
             "\r\n",
             "\r\n",
             "\r\n",
