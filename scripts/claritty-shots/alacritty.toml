@@ -36,6 +36,7 @@ bold_italic = { family = "DejaVu Sans Mono", style = "Bold Oblique" }
 size = 11.0
 
 # The map shows while scrolled up, and for a moment longer. Only the block-map* scenarios want that.
+# Rows with the context only show where commands print them, see below for the prompt.
 [blocks]
 map = "Never"
 context_rows = false
@@ -48,6 +49,10 @@ unfocused_hollow = true
 # the prompt and context rows turn these on with `#@option`.
 [prompt]
 managed = false
+
+# It keeps some columns free. The scopes-indent* scenarios turn it on.
+[scopes]
+indent = 0.0
 
 [mouse]
 hide_when_typing = false
