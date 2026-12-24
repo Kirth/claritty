@@ -112,8 +112,8 @@ removed from it as well.
   small steps, newest commands first. That took 43 seconds for the history above. It continues where
   it stopped if the terminal is closed. Until it is done `out:` finds what is indexed so far, and the
   palette shows the progress.
-- **Older versions** of Claritty cannot open the database after the update. The same goes for the one
-  that added scopes, which takes no time.
+- **Older versions** of Claritty cannot open the database after the update. The same goes for the
+  ones that added scopes and that store them once. The latter rewrites the commands that have scopes.
 - **Short text.** The index needs three characters in a row that are not wildcards. Otherwise, as
   well as without the index, `out:` only searches the newest 2000 commands that match the rest of the
   query, and says so.
