@@ -468,30 +468,29 @@ impl BlocksLayer {
             self.scroll_rest = 0.;
             return;
         }
-        actions.extend(wheel_scroll(ctx, frame, self.scroll_multiplier, &mut self.scroll_rest));
+        let events = ctx.input(|input| input.events.clone());
+        actions.extend(wheel_scroll(&events, frame, self.scroll_multiplier, &mut self.scroll_rest));
     }
 }
 
-/// Scroll the terminal for the wheel events of this frame, which it did not get.
+/// Scroll the terminal for the wheel events among `events`, which it did not get.
 ///
 /// `rest` keeps what does not add up to a whole line yet.
 pub(super) fn wheel_scroll(
-    ctx: &egui::Context,
+    events: &[egui::Event],
     frame: &FrameInfo,
     multiplier: f32,
     rest: &mut f32,
 ) -> Option<OverlayAction> {
-    *rest += ctx.input(|input| {
-        let lines = input.events.iter().map(|event| match event {
-            egui::Event::MouseWheel { unit, delta, .. } => match unit {
-                egui::MouseWheelUnit::Line => delta.y * multiplier,
-                egui::MouseWheelUnit::Point => delta.y / frame.cell_size().y,
-                egui::MouseWheelUnit::Page => delta.y * frame.screen_lines as f32,
-            },
-            _ => 0.,
-        });
-        lines.sum::<f32>()
+    let lines = events.iter().map(|event| match event {
+        egui::Event::MouseWheel { unit, delta, .. } => match unit {
+            egui::MouseWheelUnit::Line => delta.y * multiplier,
+            egui::MouseWheelUnit::Point => delta.y / frame.cell_size().y,
+            egui::MouseWheelUnit::Page => delta.y * frame.screen_lines as f32,
+        },
+        _ => 0.,
     });
+    *rest += lines.sum::<f32>();
     let lines = rest.trunc();
     *rest -= lines;
     (lines != 0.).then_some(OverlayAction::Scroll(Scroll::Delta(lines as i32)))

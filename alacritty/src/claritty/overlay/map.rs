@@ -664,7 +664,9 @@ impl OverlayLayer for MapLayer {
         let over = held || response.hovered();
         // Not `delta`, which is zero for a pointer coming from outside of the window.
         let pointer = ctx.input(|input| input.pointer.latest_pos());
-        let used = held || std::mem::replace(&mut self.pointer, pointer) != pointer;
+        let before = std::mem::replace(&mut self.pointer, pointer);
+        let used = held || before != pointer;
+        let was_drawn = self.drawn;
         if !over {
             self.disengage();
         } else if used && self.drawn {
@@ -699,10 +701,16 @@ impl OverlayLayer for MapLayer {
         if delta != 0 {
             actions.push(OverlayAction::Scroll(Scroll::Delta(delta)));
         }
-        if response.hovered() {
-            actions.extend(wheel_scroll(ctx, frame, self.multiplier, &mut self.scroll_rest));
-        } else {
-            self.scroll_rest = 0.;
+        // The pointer may have left again since the wheel was turned, and the terminal did not get
+        // those events.
+        let events = ctx.input(|input| input.events.clone());
+        let turned = wheel_over(&events, before.filter(|_| was_drawn), |pos| {
+            rect.contains(pos) && ctx.layer_id_at(pos) == Some(response.layer_id)
+        });
+        let rest = &mut self.scroll_rest;
+        actions.extend(wheel_scroll(&turned, frame, self.multiplier, rest));
+        if !response.hovered() {
+            *rest = 0.;
         }
 
         // The mark under the pointer.
@@ -801,6 +809,27 @@ fn failed_jump<T>(term: &Term<T>, direction: Direction) -> Option<(Line, i32)> {
         Direction::Right => failed.find(|line| *line > top)?,
     };
     Some((target, scroll_delta(target, term.history_size(), offset)))
+}
+
+/// Wheel events that happened while the pointer was `over` something, starting the frame with it
+/// at `pointer`.
+fn wheel_over(
+    events: &[egui::Event],
+    mut pointer: Option<egui::Pos2>,
+    over: impl Fn(egui::Pos2) -> bool,
+) -> Vec<egui::Event> {
+    let mut turned = Vec::new();
+    for event in events {
+        match event {
+            egui::Event::PointerMoved(pos) => pointer = Some(*pos),
+            egui::Event::PointerGone => pointer = None,
+            egui::Event::MouseWheel { .. } if pointer.is_some_and(&over) => {
+                turned.push(event.clone());
+            },
+            _ => (),
+        }
+    }
+    turned
 }
 
 #[cfg(test)]
@@ -1157,6 +1186,27 @@ mod tests {
         let details = Details::new(block.blocks().iter().next().unwrap());
         assert_eq!((details.command(), details.status().as_str()), ("no command", "not run"));
         assert_eq!(details.facts(now, (0, 0)), "");
+    }
+
+    #[test]
+    fn wheel_counts_where_it_was_turned() {
+        let moved = |x: f32| egui::Event::PointerMoved(egui::pos2(x, 0.));
+        let wheel = |y: f32| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0., y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let over = |pos: egui::Pos2| pos.x >= 10.;
+        let at = |x: f32| Some(egui::pos2(x, 0.));
+
+        // Gone again before the frame.
+        let events = [wheel(1.), moved(10.), wheel(2.), wheel(3.), moved(0.), wheel(4.)];
+        assert_eq!(wheel_over(&events, at(0.), over), [wheel(2.), wheel(3.)]);
+        assert_eq!(wheel_over(&events, at(10.), over), [wheel(1.), wheel(2.), wheel(3.)]);
+        assert_eq!(wheel_over(&[wheel(1.)], None, over), []);
+        assert_eq!(wheel_over(&[egui::Event::PointerGone, wheel(1.)], at(10.), over), []);
     }
 
     #[test]
