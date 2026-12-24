@@ -1079,6 +1079,7 @@ impl<T: EventListener> Term<T> {
             ShellMark::RightPromptStart => self.right_prompt_start(),
             ShellMark::RightPromptEnd => self.right_prompt_end(),
             ShellMark::OutputStart { command, alias } => self.output_start(command, alias),
+            ShellMark::Alias { alias } => self.set_alias(&alias),
         }
     }
 
@@ -1212,6 +1213,27 @@ impl<T: EventListener> Term<T> {
             Capture::new(capture_limit, column)
         });
 
+        self.blocks.enforce_limits();
+    }
+
+    /// `OSC 133 ; E`: what the first word of the running command stands for.
+    ///
+    /// This only adds what is missing, so a program cannot change what the shell reported.
+    fn set_alias(&mut self, alias: &str) {
+        let Some(id) = self.blocks.active.as_ref().map(|active| active.id) else { return };
+        let Some(block) = self.blocks.get_mut(id) else { return };
+        if block.state != BlockState::Running
+            || block.command.is_none()
+            || block.alias.is_some()
+            || alias.is_empty()
+        {
+            return;
+        }
+
+        let alias = truncate(alias, MAX_COMMAND_BYTES);
+        let bytes = alias.len();
+        block.alias = Some(alias);
+        self.blocks.text_bytes += bytes;
         self.blocks.enforce_limits();
     }
 
@@ -2392,6 +2414,35 @@ mod tests {
     }
 
     #[test]
+    fn alias_after_output_start() {
+        const ALIAS: &str = "\x1b]133;E;alias_url=ls%20-l\x07";
+        let mut h = Harness::new(20, 10);
+        let alias = |h: &Harness| h.term.blocks().iter().last().and_then(|b| b.alias.clone());
+
+        // Not at a prompt.
+        h.feed(ALIAS);
+        assert!(h.term.blocks().is_empty());
+        h.prompt();
+        h.feed(ALIAS);
+        assert_eq!(alias(&h), None);
+
+        // Only the first one counts, and it neither starts a block nor output.
+        h.feed(&format!("ll\r\n\x1b]133;C;cmdline_url=ll\x07{ALIAS}"));
+        assert_eq!(alias(&h).as_deref(), Some("ls -l"));
+        h.feed("\x1b]133;E;alias_url=rm\x07file\r\n\x1b]133;D;0\x07");
+        h.feed(ALIAS);
+        assert_eq!(alias(&h).as_deref(), Some("ls -l"));
+        assert_eq!(h.term.blocks().len(), 1);
+        assert_eq!(h.last_record().output.text, "file\n");
+        let bytes = h.term.blocks().iter().map(Block::text_bytes).sum::<usize>();
+        assert_eq!(h.term.blocks.text_bytes, bytes);
+
+        // Without a command there is nothing it could belong to.
+        h.feed(&format!("{A}{B}{C}{ALIAS}"));
+        assert_eq!(alias(&h), None);
+    }
+
+    #[test]
     fn unknown_mark_options_are_ignored() {
         let mut h = Harness::new(20, 6);
         h.feed("\x1b]133;A;click_events=1\x07> \x1b]133;B;click_events=1\x07ls\r\n");
@@ -3116,6 +3167,7 @@ mod tests {
             C,
             "\x1b]133;D\x07",
             "\x1b]133;D;1\x07",
+            "\x1b]133;E;alias_url=ls\x07",
             "\x1b]133;P;k=r\x07",
             "\x1b]133;P;k=r;end\x07",
             "\r\n",

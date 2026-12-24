@@ -713,6 +713,57 @@ fn zsh_leading_space() {
     }
 }
 
+/// Run commands and check what the terminal knows about them: their text and alias.
+fn check_aliases(mut session: Session, what: &str, commands: &[(&str, Option<&str>)]) {
+    let prompts = |marks: &[ShellMark]| {
+        marks.iter().filter(|mark| matches!(mark, ShellMark::InputStart)).count()
+    };
+    session.wait("the first prompt", |marks| prompts(marks) >= 1);
+    for (i, (command, _)) in commands.iter().enumerate() {
+        session.send(&format!("{command}\r"));
+        session.wait(command, |marks| prompts(marks) >= i + 2);
+    }
+
+    // One block for each of them, and the prompt that is showing.
+    let blocks: Vec<_> = session
+        .term
+        .blocks()
+        .iter()
+        .map(|block| (block.command.as_deref(), block.alias.as_deref()))
+        .collect();
+    let mut expected: Vec<_> =
+        commands.iter().map(|(command, alias)| (Some(*command), *alias)).collect();
+    expected.push((None, None));
+    assert_eq!(blocks, expected, "{what}\n{}", session.dump());
+    session.finish();
+}
+
+/// The functions for `ls` that come with fish add indicators to the names.
+#[test]
+fn fish_ls_functions() {
+    let Some(fish) = find_shell("fish") else { return };
+    for features in ["no-mark-prompt", "mark-prompt"] {
+        let config = "alias l='ls -a'\nfunction la; true; end\n";
+        let home = Home::new(&[
+            (".config/fish/config.fish", config),
+            (".config/fish/functions/mine.fish", "function mine; end\n"),
+        ]);
+        let env = home.env(&[("fish_features", features)]);
+        let session = Session::start(&fish, &[], &home, env, true);
+        let commands = [
+            ("ls .", Some("ls -F")),
+            // It looked at what `ls` supports by now.
+            ("ls", Some("ls -F")),
+            ("ll .", Some("ls -F -lh")),
+            ("l", Some("ls -F -a")),
+            ("command ls", None),
+            ("la", None),
+            ("mine", None),
+        ];
+        check_aliases(session, features, &commands);
+    }
+}
+
 /// Aliases are reported with the command, without running anything in them.
 #[test]
 fn aliases() {
@@ -741,10 +792,12 @@ fn aliases() {
         ("noalias", None),
     ];
 
-    for (name, rc, last) in [
-        ("bash", ".bashrc", "shopt -u expand_aliases"),
-        ("zsh", ".zshrc", "unsetopt aliases"),
-        ("fish", ".config/fish/config.fish", "functions --erase ll"),
+    for (name, rc, last, features) in [
+        ("bash", ".bashrc", "shopt -u expand_aliases", ""),
+        ("zsh", ".zshrc", "unsetopt aliases", ""),
+        // fish 4 sends the marks itself, unless that is turned off.
+        ("fish", ".config/fish/config.fish", "functions --erase ll", "no-mark-prompt"),
+        ("fish", ".config/fish/config.fish", "functions --erase ll", "mark-prompt"),
     ] {
         let Some(shell) = find_shell(name) else { continue };
         let is_fish = name == "fish";
@@ -760,32 +813,14 @@ fn aliases() {
         }
 
         let home = Home::new(&[(rc, &startup)]);
-        // fish 4 sends the marks itself otherwise, without aliases.
-        let env = home.env(&[("fish_features", "no-mark-prompt")]);
-        let mut session = Session::start(&shell, &[], &home, env, true);
-        session.wait("the first prompt", |marks| marks.len() >= 2);
+        let env = home.env(&[("fish_features", features)]);
+        let session = Session::start(&shell, &[], &home, env, true);
         let commands: Vec<_> = commands
             .into_iter()
             .filter(|(command, _)| !is_fish || !matches!(*command, "loop1" | "hostile" | "\\ls"))
             .chain([(last, None), ("ll", None)])
             .collect();
-        for (command, _) in &commands {
-            let count = marks(&session.output).len();
-            session.send(&format!("{command}\r"));
-            // The start, the end, and the prompt.
-            session.wait(command, |marks| marks.len() >= count + 4);
-        }
-        let output = session.finish();
-
-        let mut reported = marks(&output).into_iter().filter_map(|mark| match mark {
-            ShellMark::OutputStart { command, alias } => Some((command, alias)),
-            _ => None,
-        });
-        for (command, alias) in &commands {
-            let (reported, reported_alias) = reported.next().unwrap();
-            assert_eq!(reported.as_deref(), Some(*command), "{name}\n{}", dump(&output));
-            assert_eq!(reported_alias.as_deref(), *alias, "{name}: {command}\n{}", dump(&output));
-        }
+        check_aliases(session, &format!("{name} {features}"), &commands);
         if !is_fish {
             // Run by typing it, but not by reporting it.
             assert_eq!(fs::read_to_string(home.path().join("hostile")).unwrap(), "x\n", "{name}");

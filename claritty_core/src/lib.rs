@@ -18,12 +18,14 @@
 //! | `OSC 133 ; C [; cmdline_url=COMMAND] ST`   | The command was accepted and its output starts. |
 //! |                                            | `COMMAND` is the percent-encoded command line.  |
 //! | `OSC 133 ; D [; EXIT] ST`                  | The command finished with status `EXIT`.        |
+//! | `OSC 133 ; E ; alias_url=EXPANSION ST`     | What the running command's alias stands for.    |
 //! | `OSC 133 ; P ; k=r ST`                     | A right prompt starts.                          |
 //! | `OSC 133 ; P ; k=r ; end ST`               | A right prompt ends.                            |
 //!
 //! `C` also has the option `alias_url=EXPANSION`, sent when the first word of the command line is
 //! an alias. `EXPANSION` is what the shell replaces that word with, percent-encoded. If it starts
-//! with an alias itself, that is expanded as well.
+//! with an alias itself, that is expanded as well. `E` right after `C` does the same for a shell that
+//! sends `C` by itself, without aliases.
 //!
 //! Unknown `key=value` options after the mark letter must be ignored, so the format can grow.
 //!
@@ -75,6 +77,9 @@ pub enum ShellMark {
         /// What the first word of the command line stands for, if it is an alias.
         alias: Option<String>,
     },
+
+    /// `E`: what the first word of the running command stands for, if `C` could not tell.
+    Alias { alias: String },
 
     /// `D`: the command finished.
     CommandEnd {
@@ -186,17 +191,18 @@ pub fn parse_shell_mark(params: &[&[u8]]) -> Option<ShellMark> {
     }
 
     let options = params.get(2..).unwrap_or_default();
+    let decode = |key: &[u8]| {
+        let encoded = options.iter().find_map(|option| option.strip_prefix(key))?;
+        Some(String::from_utf8_lossy(&percent_decode(encoded)).into_owned())
+    };
     match *params.get(1)? {
         b"A" => Some(ShellMark::PromptStart),
         b"B" => Some(ShellMark::InputStart),
         b"C" => {
-            let decode = |key: &[u8]| {
-                let encoded = options.iter().find_map(|option| option.strip_prefix(key))?;
-                Some(String::from_utf8_lossy(&percent_decode(encoded)).into_owned())
-            };
             let command = decode(b"cmdline_url=");
             Some(ShellMark::OutputStart { command, alias: decode(b"alias_url=") })
         },
+        b"E" => decode(b"alias_url=").map(|alias| ShellMark::Alias { alias }),
         // Only right prompts are of interest, `A` is enough for the others.
         b"P" if options.contains(&&b"k=r"[..]) => Some(if options.contains(&&b"end"[..]) {
             ShellMark::RightPromptEnd
@@ -322,6 +328,13 @@ mod tests {
             let params = [&[&b"133"[..], b"C"], &options[..]].concat();
             assert_eq!(parse_shell_mark(&params), Some(expected.clone()));
         }
+    }
+
+    #[test]
+    fn alias_on_its_own() {
+        let alias = parse_shell_mark(&[b"133", b"E", b"x=1", b"alias_url=ls%20-F"]);
+        assert_eq!(alias, Some(ShellMark::Alias { alias: "ls -F".into() }));
+        assert_eq!(parse_shell_mark(&[b"133", b"E"]), None);
     }
 
     #[test]

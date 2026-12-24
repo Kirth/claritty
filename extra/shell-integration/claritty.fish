@@ -45,9 +45,30 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         end
     end
 
+    # Print a dummy line and what the function $argv[1] from the file $argv[2] stands for, if it is
+    # one of those for ls that come with fish.
+    function __claritty_builtin_alias
+        set -l file functions/$argv[1].fish
+        contains -- "$argv[2]" embedded:$file "$__fish_data_dir/$file"; or return 1
+        switch $argv[1]
+            case ls
+                # These are set when it runs for the first time.
+                set -q __fish_ls_command; and test "$__fish_ls_command" != ls; and return 1
+                set -l indicators -F
+                set -q __fish_ls_indicators_opt; and set indicators $__fish_ls_indicators_opt
+                printf '%s\n' ls (string join ' ' -- ls $indicators)
+            case ll
+                printf '%s\n' ll 'ls -lh'
+            case la
+                printf '%s\n' la 'ls -lAh'
+            case '*'
+                return 1
+        end
+    end
+
     # Print what the first word of $argv[1] is an alias for, if it is one. Aliases at the start
     # of the result are replaced as well. fish turns aliases into functions and only keeps their
-    # definition in the description.
+    # definition in the description. The functions for ls that come with fish count as aliases.
     function __claritty_alias
         set -l text (string split \n -- $argv[1])[1]
         set -l seen
@@ -58,9 +79,10 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
             set -l name $parts[2]
             contains -- $name $seen; and break
             functions -q $name; or break
-            set -l description (functions --details --verbose $name)[5]
+            set -l details (functions --details --verbose $name)
             set -l pattern '^alias '(string escape --style=regex -- $name)'[= ](.+)$'
-            set -l definition (string match -r -- $pattern $description)
+            set -l definition (string match -r -- $pattern $details[5])
+            or set definition (__claritty_builtin_alias $name $details[1])
             or break
             if set -q result[1]
                 set text "$definition[2]$parts[3]"
@@ -81,6 +103,10 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
             set -l expansion (__claritty_alias $argv[1])
             and printf ';alias_url=%s' (string escape --style=url -- $expansion)
             printf '\a'
+        else
+            # fish sent the C right before this event. Sending another would start a new command.
+            set -l expansion (__claritty_alias $argv[1])
+            and printf '\e]133;E;alias_url=%s\a' (string escape --style=url -- $expansion)
         end
     end
 

@@ -12,6 +12,7 @@ every prompt and command:
 | `OSC 133 ; C ; cmdline_url=COMMAND`     | A command starts, with its percent-encoded text  |
 | `OSC 133 ; D ; STATUS`                  | The command finished                             |
 | `OSC 133 ; D`                           | New prompt without a command (empty line, Ctrl+C)|
+| `OSC 133 ; E ; alias_url=EXPANSION`     | Follows a `C` that could not tell about an alias |
 | `OSC 133 ; P ; k=r`                     | A right prompt starts                            |
 | `OSC 133 ; P ; k=r ; end`               | A right prompt ends                              |
 
@@ -95,9 +96,8 @@ them on to Claritty.
   their text; with `ignoredups` or `ignoreboth` that includes repeated commands.
 - Aliases are only reported for names made of letters, digits and `_.+:%,-`, and up to 1024
   characters. Functions are not aliases: for a function `ll` nothing is reported. fish makes its
-  aliases into functions but remembers what they are, so those work; the ones it comes with (`ll`,
-  `la`) do not.
-- fish 4 reports commands by itself, and without aliases.
+  aliases into functions but remembers what they are, so those work, and so do the `ls`, `ll` and
+  `la` it comes with.
 - zsh themes that rebuild `PS1` in their own hook and replace the `zle-line-init` widget without
   calling the previous one (oh-my-posh) hide the end of the very first prompt.
 - The integration is not loaded when `$SHELL` is unset and no shell is configured, nor into the

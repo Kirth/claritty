@@ -173,8 +173,6 @@ Other limits:
   found in columns, and neither are names in columns that are only one blank apart.
 - Settings in the environment of the shell (`QUOTING_STYLE`, `TIME_STYLE`) are not known, only those in
   front of the command.
-- The function `ls` that comes with fish adds `-F` without a trace. `*`, `|` and `/` behind names are
-  recognised anyway, `@` and `=` are not.
 
 ## `git`
 
