@@ -55,7 +55,7 @@ set of features with high performance.
 
 	On Wayland the general class sets the _app\_id_, while the instance class is ignored.
 
-	Default: _Alacritty,Alacritty_
+	Default: _Claritty,Claritty_
 
 *-e, --command* _<COMMAND>..._
 
@@ -83,13 +83,13 @@ set of features with high performance.
 
 *--embed* _<PARENT>_
 
-	X11 window ID to embed Alacritty within (decimal or hexadecimal with _0x_ prefix).
+	X11 window ID to embed Claritty within (decimal or hexadecimal with _0x_ prefix).
 
 *-o, --option* _<OPTION>..._
 
 	Override configuration file options.
 
-	Example: _alacritty -o 'cursor.style="Beam"'_
+	Example: _claritty -o 'cursor.style="Beam"'_
 
 *--socket* _<SOCKET>_
 
@@ -99,7 +99,7 @@ set of features with high performance.
 
 	Defines the window title.
 
-	Default: _Alacritty_
+	Default: _Claritty_
 
 *--working-directory* _<WORKING_DIRECTORY>_
 
@@ -109,7 +109,7 @@ set of features with high performance.
 
 *history*
 
-	Search the recorded command history, see *alacritty history --help*. The
+	Search the recorded command history, see *claritty history --help*. The
 	database is the one set with _path_ in the *[history]* section of the
 	configuration file. This respects _--config-file_ in front of the subcommand.
 	If the configuration file cannot be loaded nothing is searched or deleted.
@@ -118,8 +118,8 @@ set of features with high performance.
 	*alacritty*(5). The shell needs quotes of its own, and a query that starts with
 	_-_ has to follow _--_:
 
-		alacritty history 'dir:\* "cargo test" !clippy took:>30s'++
-alacritty history -- -cargo exit:fail
+		claritty history 'dir:\* "cargo test" !clippy took:>30s'++
+claritty history -- -cargo exit:fail
 
 	Options like *--failed* are combined with the query. One about the same thing
 	as a filter in the query is ignored, with a note.

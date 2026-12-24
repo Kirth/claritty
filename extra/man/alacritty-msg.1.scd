@@ -35,13 +35,13 @@ making it possible to control Alacritty without directly accessing it.
 
 			Defines the window title.
 
-			Default: _Alacritty_
+			Default: _Claritty_
 
 		*--class* _<GENERAL>_ | _<GENERAL>_,_<INSTANCE>_
 
 			Defines window class/app_id on X11/Wayland.
 
-			Default: _Alacritty,Alacritty_
+			Default: _Claritty,Claritty_
 
 		*-o, --option* _<OPTION>..._
 

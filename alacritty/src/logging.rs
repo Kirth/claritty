@@ -199,7 +199,7 @@ struct OnDemandLogFile {
 impl OnDemandLogFile {
     fn new() -> Self {
         let mut path = env::temp_dir();
-        path.push(format!("Alacritty-{}.log", process::id()));
+        path.push(format!("Claritty-{}.log", process::id()));
 
         // Set log path as an environment variable.
         unsafe { env::set_var(ALACRITTY_LOG_ENV, path.as_os_str()) };

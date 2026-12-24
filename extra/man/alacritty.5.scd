@@ -85,6 +85,20 @@ Example:
 	*[env]*++
 WINIT_X11_SCALE_FACTOR = _"1.0"_
 
+These variables are set for processes in the terminal:
+
+*TERM*
+	_alacritty_ if there is a terminfo entry for it, otherwise _xterm-256color_.
+*COLORTERM*
+	_truecolor_
+*TERM_PROGRAM*
+	_claritty_
+*TERM_PROGRAM_VERSION*
+	Version of Claritty.
+*ALACRITTY_WINDOW_ID*, *ALACRITTY_LOG*, *ALACRITTY_SOCKET*
+	ID of the window, path of the log file and path of the IPC socket, under the
+	same names as in Alacritty.
+
 # WINDOW
 
 This section documents the *[window]* table of the configuration file.
@@ -172,7 +186,7 @@ This section documents the *[window]* table of the configuration file.
 
 	Window title.
 
-	Default: _"Alacritty"_
+	Default: _"Claritty"_
 
 *dynamic_title* = _true_ | _false_
 
@@ -186,7 +200,10 @@ This section documents the *[window]* table of the configuration file.
 
 	On Wayland, *general* is used as _app\_id_ and *instance* is ignored.
 
-	Default: { instance = _"Alacritty"_, general = _"Alacritty"_ }
+	Rules of window managers and compositors match on this. Those written for
+	Alacritty have to be changed to _Claritty_, or set both to _"Alacritty"_ here.
+
+	Default: { instance = _"Claritty"_, general = _"Claritty"_ }
 
 *decorations_theme_variant* = _"Dark"_ | _"Light"_ | _"None"_
 

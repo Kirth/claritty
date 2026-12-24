@@ -143,7 +143,7 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
     let log_file = logging::initialize(&options, window_event_loop.create_proxy())
         .expect("Unable to initialize logger");
 
-    info!("Welcome to Alacritty");
+    info!("Welcome to Claritty");
     info!("Version {}", env!("VERSION"));
 
     #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
@@ -170,6 +170,12 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
 
     // Set tty environment variables.
     tty::setup_env();
+
+    // Tell programs which terminal this is, as `TERM` is the one of Alacritty.
+    unsafe {
+        env::set_var("TERM_PROGRAM", "claritty");
+        env::set_var("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    }
 
     // Set env vars from config.
     for (key, value) in config.env.iter() {
