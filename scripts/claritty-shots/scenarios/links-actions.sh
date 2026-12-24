@@ -39,10 +39,13 @@ find_output docs "$LS"
 double_click_link "$COL" "$ROW"
 pasted "echo cd '.'"
 shot typed                             # 04
+# Start over: readline would not print the part of the next one that is on the line already.
+key ctrl+u
+type_text 'echo '
 open_menu "$COL" "$ROW"
 shot typed-menu                        # 05
 key l
-pasted "ls -l '.'"
+pasted "echo ls -l '.'"
 nothing_ran
 key ctrl+u
 
