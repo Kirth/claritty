@@ -29,6 +29,15 @@ pub struct BlockExtent {
     pub last: Line,
 }
 
+impl BlockExtent {
+    /// The line to have at the top for reading the block from its start.
+    pub fn top(&self) -> Line {
+        // TODO(context rows): this has to be the context row, if the block has one. Take it from a
+        // field set where `block_extents` looks for the prompt.
+        self.prompt.unwrap_or(self.first)
+    }
+}
+
 /// Stands for the positions and states of all blocks at some time, see [`Term::block_layout`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockLayout {
@@ -86,6 +95,11 @@ impl<T> Term<T> {
 
             let Some(extent) = extents.last_mut() else { continue };
             start = start.min(point);
+            // Whatever is marked here belongs to the block, so it starts here at the latest. Only
+            // the prompt matters otherwise, any other kind of mark says nothing about where it is.
+            //
+            // TODO(context rows): remember the line of the first `RowKind::Context` that is not
+            // continued. Prompts above it are earlier drawings, do not take them for the prompt.
             extent.first = line;
             if mark.kind == RowKind::Prompt && !mark.continued && line <= extent.last {
                 extent.prompt.get_or_insert(line);
@@ -148,6 +162,8 @@ mod tests {
     use std::time::Instant;
 
     use crate::event::VoidListener;
+    use crate::grid::RowMark;
+    use crate::index::Column;
     use crate::term::Config;
     use crate::term::test::TermSize;
     use crate::vte::ansi::Processor;
@@ -220,6 +236,30 @@ mod tests {
         assert_eq!(extents[1].exit_code, Some(3));
         assert_eq!(extents[1].prompt, Some(Line(2)));
         assert_eq!(extents[2].state, BlockState::Running);
+    }
+
+    #[test]
+    fn other_marks_are_not_prompts() {
+        let mut harness = Harness::new(20, 10, 100);
+        harness.run("a\r\n", 0);
+        harness.feed(&format!("\r\n{PROMPT}"));
+        let extents = harness.extents();
+        let (id, prompt) = (extents[1].id, extents[1].prompt.unwrap());
+        assert_eq!(extents[1].first, prompt);
+
+        // A row in front of the prompt that belongs to the same block.
+        let mark =
+            RowMark { block: id, kind: RowKind::Output, column: Column(0), continued: false };
+        harness.term.grid_mut().update_marks(prompt - 1, |marks| marks.set(mark));
+        let layout = harness.term.block_layout();
+        let extents = harness.extents();
+        assert_eq!((extents[1].first, extents[1].prompt), (prompt - 1, Some(prompt)));
+        assert_eq!(extents[1].top(), prompt);
+        assert_eq!(extents[0].last, prompt - 2);
+
+        // It is part of the layout.
+        harness.term.grid_mut().update_marks(prompt - 1, |marks| marks.remove(RowKind::Output));
+        assert_ne!(harness.term.block_layout(), layout);
     }
 
     #[test]
