@@ -479,6 +479,13 @@ fn ssh_destination<'a>(
         .then(|| (user.map(shorten), Some(shorten(host))))
 }
 
+/// User, host and command from the arguments of `ssh`.
+pub(crate) fn ssh_words<'a>(words: &[&'a str]) -> Option<(Option<String>, String, Vec<&'a str>)> {
+    let mut words = words.iter().copied();
+    let (user, host) = ssh_destination(&mut words)?;
+    Some((user, host?, words.skip_while(|word| *word == "--").collect()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

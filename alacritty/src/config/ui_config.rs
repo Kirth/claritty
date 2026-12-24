@@ -19,6 +19,7 @@ use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::tty::{Options as PtyOptions, Shell};
 
 use crate::claritty::overlay::{BlocksConfig, Links, OverlayConfig, StatusBarConfig};
+use crate::claritty::production::ProductionConfig;
 use crate::claritty::recorder::HistoryConfig;
 use crate::claritty::shell_integration::{PromptConfig, ScopesConfig, ShellIntegration};
 use crate::config::LOG_TARGET_CONFIG;
@@ -98,6 +99,9 @@ pub struct UiConfig {
     /// Shells started from the shell.
     pub scopes: ScopesConfig,
 
+    /// Hosts and Kubernetes contexts where risky commands are confirmed.
+    pub production: ProductionConfig,
+
     /// Claritty command history.
     pub history: HistoryConfig,
 
@@ -152,6 +156,7 @@ impl UiConfig {
             osc52: self.terminal.osc52.0,
             kitty_keyboard: true,
             output_capture_limit: self.history.capture_limit(),
+            production: self.production.rules(&self.status_bar),
         }
     }
 

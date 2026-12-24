@@ -58,7 +58,7 @@ mod remote;
 mod view;
 mod worker;
 
-pub use config::{BarPosition, StatusBarConfig, glob};
+pub use config::{BarPosition, StatusBarConfig};
 
 use config::SegmentName;
 use git::{Head, Status};

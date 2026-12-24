@@ -51,9 +51,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+mod glob;
+pub mod production;
 pub mod scope;
 
-pub use scope::{ScopeId, ScopeKind, ScopeLevel, ScopeMark, ScopeProgress, ScopeReason, ScopeTarget};
+pub use glob::glob;
+pub use scope::{
+    ScopeId, ScopeKind, ScopeLevel, ScopeMark, ScopeProgress, ScopeReason, ScopeTarget,
+};
 
 /// OSC number announcing the working directory.
 pub const OSC_WORKING_DIRECTORY: &[u8] = b"7";

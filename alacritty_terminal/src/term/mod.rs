@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as Base64;
 use bitflags::bitflags;
+use claritty_core::production::Rules;
 use log::{debug, trace};
 use unicode_width::UnicodeWidthChar;
 
@@ -380,6 +381,9 @@ pub struct Config {
     ///
     /// [`CommandRecord`]: claritty_core::CommandRecord
     pub output_capture_limit: usize,
+
+    /// Claritty: what is production, and which commands have to be confirmed there.
+    pub production: Arc<Rules>,
 }
 
 impl Default for Config {
@@ -392,6 +396,7 @@ impl Default for Config {
             kitty_keyboard: Default::default(),
             osc52: Default::default(),
             output_capture_limit: claritty_core::DEFAULT_CAPTURE_LIMIT,
+            production: Default::default(),
         }
     }
 }

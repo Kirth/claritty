@@ -23,13 +23,14 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::blocks::{Block, ContextChange, ScopeChange};
 use alacritty_terminal::term::scopes::Scope;
 use alacritty_terminal::term::{Term, TermMode};
-use claritty_core::{BlockId, EnvironmentKey, RowKind, ScopeKind, ScopeReason, ShellEnvironment};
+use claritty_core::{
+    BlockId, EnvironmentKey, RowKind, ScopeKind, ScopeReason, ShellEnvironment, glob,
+};
 use claritty_store::local_hostname;
 
 use crate::claritty::overlay::blocks::{CHIP_GAP, Look, text_end};
 use crate::claritty::overlay::history::{elide_end, elide_start};
 use crate::claritty::overlay::links::{abbreviate_home, is_local};
-use crate::claritty::overlay::status_bar::glob;
 use crate::claritty::overlay::{
     ChipDirectory, FrameInfo, GridPress, OverlayAction, OverlayLayer, Theme,
 };
