@@ -477,6 +477,8 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
             255) [[ ${3-} != connection ]] || reason=lost ;;
         esac
         builtin printf '\e]133;P;k=scope;exit=id=%s&status=%s&reason=%s\a' "$1" "$2" "$reason"
+        # Show the context again.
+        _claritty_context=
     }
 
     # Find the destination in arguments of ssh, and set `host` to it. Fails unless they ask for an

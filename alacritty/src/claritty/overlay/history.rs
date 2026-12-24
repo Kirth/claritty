@@ -32,7 +32,7 @@ mod palette;
 mod view;
 mod worker;
 
-pub(super) use model::elide_start;
+pub(super) use model::{elide_end, elide_start};
 use palette::{Palette, TerminalContext};
 use worker::{Request, Worker};
 

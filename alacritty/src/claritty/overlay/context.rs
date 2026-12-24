@@ -20,13 +20,14 @@ use egui::{Color32, Id, LayerId, Order, Painter, Rect, pos2, vec2};
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::blocks::{Block, ContextChange};
+use alacritty_terminal::term::blocks::{Block, ContextChange, ScopeChange};
+use alacritty_terminal::term::scopes::Scope;
 use alacritty_terminal::term::{Term, TermMode};
-use claritty_core::{BlockId, EnvironmentKey, RowKind, ShellEnvironment};
+use claritty_core::{BlockId, EnvironmentKey, RowKind, ScopeKind, ScopeReason, ShellEnvironment};
 use claritty_store::local_hostname;
 
 use crate::claritty::overlay::blocks::{CHIP_GAP, Look, text_end};
-use crate::claritty::overlay::history::elide_start;
+use crate::claritty::overlay::history::{elide_end, elide_start};
 use crate::claritty::overlay::links::{abbreviate_home, is_local};
 use crate::claritty::overlay::status_bar::glob;
 use crate::claritty::overlay::{
@@ -107,11 +108,51 @@ pub fn badges(environment: &ShellEnvironment, warn_contexts: &[String]) -> Vec<B
     badges
 }
 
+/// What a scope is called in a sentence.
+fn scope_name(scope: &Scope) -> String {
+    let target = &scope.target;
+    let label = match scope.kind {
+        ScopeKind::Ssh => target.host.clone().unwrap_or_else(|| target.label(scope.kind)),
+        kind => target.label(kind),
+    };
+    let label = elide_end(&label, MAX_CHIP_CHARS);
+    let (before, unknown) = match scope.kind {
+        ScopeKind::Shell => ("", "shell"),
+        // Its name is on the row, or it has none.
+        ScopeKind::Nix => return "nix shell".into(),
+        ScopeKind::Ssh => ("", "host"),
+        ScopeKind::Sudo | ScopeKind::Su => ("shell of ", "shell of another user"),
+        ScopeKind::Kube => ("pod ", "pod"),
+        ScopeKind::Docker => ("container ", "container"),
+    };
+    if label.is_empty() { unknown.into() } else { format!("{before}{label}") }
+}
+
+/// What happened to the shells inside of shells.
+fn scope_reason(change: ScopeChange, scope: Option<&Scope>) -> String {
+    let name = scope.map_or_else(|| "shell".into(), scope_name);
+    let end = scope.and_then(|scope| scope.end).map(|end| end.reason);
+    match (change, end) {
+        (ScopeChange::Entered(_), _) if scope.is_some_and(|scope| scope.kind == ScopeKind::Ssh) => {
+            format!("connected to {name}")
+        },
+        (ScopeChange::Entered(_), _) => format!("entered {name}"),
+        (ScopeChange::Left(_), Some(ScopeReason::Lost)) => format!("connection lost: {name}"),
+        (ScopeChange::Left(_), Some(ScopeReason::Failed)) => format!("connection failed: {name}"),
+        (ScopeChange::Left(_), Some(ScopeReason::Signal)) => format!("left {name}, killed"),
+        (ScopeChange::Left(_), _) => format!("left {name}"),
+    }
+}
+
 /// What a change is called.
-fn reason(change: ContextChange) -> &'static str {
+fn reason<T>(change: ContextChange, term: &Term<T>) -> String {
     use EnvironmentKey as Key;
 
-    match change {
+    let text = match change {
+        ContextChange::Scope(change) => {
+            let (ScopeChange::Entered(id) | ScopeChange::Left(id)) = change;
+            return scope_reason(change, term.scope(id));
+        },
         ContextChange::Host => "host changed",
         ContextChange::Directory => "directory changed",
         ContextChange::Branch => "branch changed",
@@ -126,7 +167,8 @@ fn reason(change: ContextChange) -> &'static str {
             Key::AzureSubscription => "azure subscription changed",
             Key::VirtualEnv | Key::CondaEnv => "python environment changed",
         },
-    }
+    };
+    text.into()
 }
 
 /// A context row in the viewport.
@@ -139,7 +181,8 @@ struct ContextRow {
     host: Option<String>,
     directory: Option<String>,
     environment: Arc<ShellEnvironment>,
-    change: Option<ContextChange>,
+    /// Why it is there, in words.
+    change: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -186,11 +229,11 @@ impl ContextLayer {
                 continue;
             }
             let Some(block) = term.block(mark.block) else { continue };
-            self.rows.push(self.row(block, (line - top).0 as usize));
+            self.rows.push(self.row(term, block, (line - top).0 as usize));
         }
     }
 
-    fn row(&self, block: &Block, line: usize) -> ContextRow {
+    fn row<T>(&self, term: &Term<T>, block: &Block, line: usize) -> ContextRow {
         let host = block.host.as_deref();
         let host = host.filter(|_| !is_local(host, self.local_host.as_deref()));
         ContextRow {
@@ -199,7 +242,7 @@ impl ContextLayer {
             host: host.map(Into::into),
             directory: block.cwd.as_ref().and_then(|cwd| Some(cwd.to_str()?.to_owned())),
             environment: block.environment.clone(),
-            change: block.context_change,
+            change: block.context_change.map(|change| reason(change, term)),
         }
     }
 
@@ -254,9 +297,8 @@ impl ContextLayer {
             x = rect.max.x + CHIP_GAP;
         }
 
-        if let Some(change) = row.change {
-            let text = reason(change).to_owned();
-            let galley = painter.layout_no_wrap(text, look.font.clone(), look.dim);
+        if let Some(change) = &row.change {
+            let galley = painter.layout_no_wrap(change.clone(), look.font.clone(), look.dim);
             if x + CHIP_GAP + galley.size().x <= space.max.x {
                 let y = space.center().y - galley.size().y / 2.;
                 painter.galley(pos2(x + CHIP_GAP, y), galley, look.dim);
@@ -410,18 +452,52 @@ mod tests {
             .iter()
             .map(|row| {
                 let branch = row.environment.branch.as_deref();
-                (row.host.as_deref(), row.directory.as_deref(), branch, row.change)
+                (row.host.as_deref(), row.directory.as_deref(), branch, row.change.as_deref())
             })
             .collect();
         assert_eq!(
             rows,
             [
                 (None, Some("/home/me/src"), Some("main"), None),
-                (Some("there"), Some("/srv"), Some("other"), Some(ContextChange::Host)),
+                (Some("there"), Some("/srv"), Some("other"), Some("host changed")),
             ]
         );
         assert!(layer.covers(Point::new(0, Column(30))));
         assert!(!layer.covers(Point::new(1, Column(0))));
+    }
+
+    #[test]
+    fn scopes_in_words() {
+        let mark = |what: &str| format!("\x1b]133;P;k=scope;{what}\x07");
+        // What the first row in the scope says, and the one after it.
+        let texts = |facts: &str, reason: &str| {
+            let input = [
+                &mark("here=id=r"),
+                "\x1b]133;A\x07$ \x1b]133;B\x07\r\n\x1b]133;C\x07",
+                &mark(&format!("enter=id=a&{facts}")),
+                &mark("here=id=A"),
+                ROW,
+                "\r\n",
+                &mark(&format!("exit=id=a&status=1&reason={reason}")),
+                "\x1b]133;D;1\x07",
+                ROW,
+            ];
+            let rows = layer(&terminal(20, &input.concat())).rows;
+            let texts: Vec<_> = rows.into_iter().map(|row| row.change.unwrap()).collect();
+            texts.join(" / ")
+        };
+        for (facts, reason, expected) in [
+            ("kind=nix&name=ops", "exit", "entered nix shell / left nix shell"),
+            ("kind=ssh&host=jump-1&user=me", "exit", "connected to jump-1 / left jump-1"),
+            ("kind=ssh&host=jump-1", "lost", "connected to jump-1 / connection lost: jump-1"),
+            ("kind=ssh&host=jump-1", "failed", "connected to jump-1 / connection failed: jump-1"),
+            ("kind=shell&name=bash", "signal", "entered bash / left bash, killed"),
+            ("kind=sudo&user=root", "exit", "entered shell of root / left shell of root"),
+            ("kind=kube&pod=web-0", "unknown", "entered pod web-0 / left pod web-0"),
+            ("kind=docker", "exit", "entered container / left container"),
+        ] {
+            assert_eq!(texts(facts, reason), expected);
+        }
     }
 
     #[test]

@@ -175,10 +175,18 @@ pub struct Block {
 /// The most important thing that is not the same as in the previous block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextChange {
+    Scope(ScopeChange),
     Host,
     Directory,
     Branch,
     Environment(EnvironmentKey),
+}
+
+/// A shell inside of another was started or left, see [`Term::scope`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeChange {
+    Entered(ScopeId),
+    Left(ScopeId),
 }
 
 impl Block {
@@ -382,6 +390,9 @@ pub struct Blocks {
     /// another shell, which does not report it.
     shell_home: Option<String>,
 
+    /// What happened to the scopes since the last command started, for the next context row.
+    scope_change: Option<ScopeChange>,
+
     /// Output capture of the running command.
     pub(super) capture: Option<Capture>,
     capture_limit: usize,
@@ -407,6 +418,7 @@ impl Blocks {
             host: None,
             environment: Arc::default(),
             shell_home: None,
+            scope_change: None,
             capture: None,
             capture_limit,
             prune_threshold: MIN_PRUNE_THRESHOLD,
@@ -1362,8 +1374,12 @@ impl<T: EventListener> Term<T> {
         let change = previous
             .zip(self.blocks.get(id))
             .and_then(|(previous, block)| block.context_change(previous));
+        let scope_change = self.blocks.scope_change.take().map(ContextChange::Scope);
         if let Some(block) = self.blocks.get_mut(id) {
-            block.context_change = change;
+            // The prompt may be drawn again.
+            let earlier = block.context_change;
+            let earlier = earlier.filter(|change| matches!(change, ContextChange::Scope(_)));
+            block.context_change = scope_change.or(earlier).or(change);
         }
         if let Some(active) = &mut self.blocks.active {
             active.has_context = true;
@@ -1502,6 +1518,7 @@ impl<T: EventListener> Term<T> {
         self.mark_cursor(id, RowKind::Output);
 
         self.blocks.shell_home = None;
+        self.blocks.scope_change = None;
         let (cwd, host) = (self.blocks.cwd(), self.blocks.host.clone());
         let environment = self.blocks.environment.clone();
         let Some(block) = self.blocks.get_mut(id) else { return };
@@ -1678,6 +1695,7 @@ impl<T: EventListener> Term<T> {
         }
         frame.scope.integration = Integration::Present;
         active.has_inner_blocks = true;
+        self.blocks.scope_change = Some(ScopeChange::Entered(frame.scope.id));
         frame.suspended =
             self.blocks.active.take().map(|active| (active, self.blocks.capture.take()));
 
@@ -1714,7 +1732,9 @@ impl<T: EventListener> Term<T> {
             }
         }
 
+        let id = self.blocks.scopes.top().scope.id;
         let Some(closed) = self.blocks.scopes.close(reason, status) else { return };
+        self.blocks.scope_change = Some(ScopeChange::Left(id));
         if let Some((active, capture)) = closed.suspended {
             self.blocks.active = Some(active);
             self.blocks.capture = capture;
@@ -4341,6 +4361,53 @@ mod tests {
         assert_eq!(ended, [("vim", None), ("ssh box", None), ("nix-shell", Some(7))]);
         assert_eq!(h.term.scope(ScopeId(1)).unwrap().end.unwrap().reason, ScopeReason::Unknown);
         h.prompt();
+        h.check_invariants();
+    }
+
+    #[test]
+    fn context_rows_tell_about_scopes() {
+        let mut h = Harness::new(40, 40);
+        let row = |h: &mut Harness, id: &str| {
+            h.feed(&scope(&format!("here=id={id}")));
+            h.context_prompt();
+            // Drawing the prompt again does not change that.
+            h.feed("\r\x1b[A");
+            h.context_prompt();
+            h.term.blocks().active().unwrap().context_change
+        };
+        let entered = |id| Some(ContextChange::Scope(ScopeChange::Entered(ScopeId(id))));
+        let left = |id| Some(ContextChange::Scope(ScopeChange::Left(ScopeId(id))));
+        let launch = |h: &mut Harness, facts: &str| {
+            h.feed(&format!("x\r\n{C}"));
+            h.feed(&scope(&format!("enter={facts}")));
+        };
+        h.report("a", "/x", "branch=main");
+        assert_eq!(row(&mut h, "r"), None);
+        launch(&mut h, "id=a&kind=nix&name=ops");
+        h.report("a", "/x", "branch=main&nix=impure");
+        assert_eq!(row(&mut h, "a"), entered(1));
+        launch(&mut h, "id=b&kind=ssh&host=box");
+        assert_eq!(row(&mut h, "B"), entered(2));
+        h.feed(&format!("x\r\n{C}\x1b]133;D;0\x07"));
+        assert_eq!(row(&mut h, "B"), None);
+
+        // Without a shell in it that says anything.
+        launch(&mut h, "id=c&kind=sudo");
+        h.feed(&scope("exit=id=c&status=0&reason=exit"));
+        h.feed("\x1b]133;D;0\x07");
+        assert_eq!(row(&mut h, "B"), left(3));
+
+        // Both at once.
+        h.feed(&scope("exit=id=a&status=0&reason=exit"));
+        h.feed("\x1b]133;D;0\x07");
+        assert_eq!(row(&mut h, "r"), left(1));
+
+        // Nothing of it is left for a later row.
+        launch(&mut h, "id=d&kind=sudo");
+        h.feed(&scope("exit=id=d&status=0&reason=exit"));
+        h.feed("\x1b]133;D;0\x07");
+        h.run_in("r", "ls", 0);
+        assert_eq!(row(&mut h, "r"), None);
         h.check_invariants();
     }
 

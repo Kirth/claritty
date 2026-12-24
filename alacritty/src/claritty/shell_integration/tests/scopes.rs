@@ -3,9 +3,9 @@
 //! `ssh` is a script that says how it was called, and starts a shell without the integration if it
 //! is told to. The Nix shells are real.
 
-use alacritty_terminal::term::blocks::Block;
+use alacritty_terminal::term::blocks::{Block, ContextChange, ScopeChange};
 use alacritty_terminal::term::scopes::{Integration, Scope};
-use claritty_core::{BlockState, ScopeId, ScopeKind, ScopeReason};
+use claritty_core::{BlockState, RowKind, ScopeId, ScopeKind, ScopeReason};
 
 use super::*;
 
@@ -259,6 +259,26 @@ fn ssh_to_a_shell_without_integration() {
         assert!(output(&session, &block).contains("\nthere"), "{shell}");
         assert_eq!(launched(&session, &block).unwrap().integration, Integration::Absent);
         assert_eq!(run(&mut session, "true").scope, ScopeId::ROOT);
+    });
+}
+
+#[test]
+fn context_rows_after_scopes() {
+    for_all_shells(|shell, rc| {
+        let home = home(rc, "");
+        let env = [(ENV_CONTEXT_ROWS, "1")];
+        let Some(mut session) = start(shell, &home, &env) else { return };
+        for command in ["true", "ssh host", "ssh nowhere", "sudo -i", "sudo ls"] {
+            run(&mut session, command);
+        }
+        let changes: Vec<_> = session
+            .term
+            .row_marks(session.term.topmost_line(), session.term.bottommost_line())
+            .filter(|(_, mark)| mark.kind == RowKind::Context)
+            .map(|(_, mark)| session.term.block(mark.block).unwrap().context_change)
+            .collect();
+        let left = |id| Some(ContextChange::Scope(ScopeChange::Left(ScopeId(id))));
+        assert_eq!(changes, [None, left(1), left(2), left(3)], "{shell}\n{}", session.dump());
     });
 }
 

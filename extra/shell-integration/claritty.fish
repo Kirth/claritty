@@ -416,6 +416,8 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
                 test "$argv[3]" = connection; and set reason lost
         end
         printf '\e]133;P;k=scope;exit=id=%s&status=%s&reason=%s\a' $argv[1] $argv[2] $reason
+        # Show the context again.
+        set -g __claritty_context
     end
 
     # Whether $argv[1] matches one of the patterns in $argv[2], separated by spaces.
