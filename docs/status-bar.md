@@ -30,7 +30,7 @@ warn_contexts = ["*-prod", "customer-?"]
 
 While a command like `ssh` runs, neither branch nor environment show, since those of
 the local shell do not matter there. If the shell on the other side has the
-integration, the bar shows what that one reports. Its commits ahead and behind and
+integration, the bar shows what that one reports, see [scopes](scopes.md). Its commits ahead and behind and
 its changed files are not known.
 
 Clicks:

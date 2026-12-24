@@ -687,6 +687,82 @@ Setting _CLARITTY_SHELL_INTEGRATION=0_ in the environment also disables it.
 
 	Default: _true_
 
+# SCOPES
+
+This section documents the *[scopes]* table of the configuration file.
+
+Shells started from other shells, like the ones of _ssh_ or _nix-shell_, are
+*scopes*. The shell integration puts functions around the commands that start
+them, which tell Claritty where a shell is and when it is gone. Everything else
+these commands are used for is passed on to them as it is. Functions of the same
+name in the startup files take precedence.
+
+Changes apply to shells started afterwards.
+
+*enabled* = _true_ | _false_
+
+	Announce shells inside of shells. This includes _bash_, _zsh_ and _fish_, which
+	have no option of their own.
+
+	Default: _true_
+
+*wrap_ssh* = _true_ | _false_
+
+	Announce shells of _ssh_ and _mosh_.
+
+	Default: _true_
+
+*wrap_nix* = _true_ | _false_
+
+	Announce shells of _nix-shell_, _nix develop_ and _nix shell_.
+
+	Default: _true_
+
+*wrap_kubectl* = _true_ | _false_
+
+	Announce shells in pods: _kubectl exec_, _debug_ and _attach_ with _-it_.
+
+	Default: _true_
+
+*wrap_docker* = _true_ | _false_
+
+	Announce shells in containers: _docker_ or _podman_, _exec_ and _run_ with _-it_.
+
+	Default: _true_
+
+*wrap_sudo* = _true_ | _false_
+
+	Announce shells of other users: _sudo -i_, _sudo -s_, _sudo su_ and _su_.
+
+	Default: _true_
+
+*keepalive* = _true_ | _false_
+
+	Have _ssh_ end a lost connection after a minute, unless _ServerAliveInterval_ is
+	configured for the host.
+
+	Default: _true_
+
+*ssh_exclude* = [_"<string>"_,]
+
+	Hosts for which _ssh_ and _mosh_ are left alone. In patterns _\*_ is any text and
+	_?_ one character. They are compared with the host as it is typed, and with its
+	address according to the configuration of _ssh_.
+
+	Default: _[]_
+
+*remote_integration* = _true_ | _false_
+
+	Load the shell integration into shells on other hosts. Not in use yet.
+
+	Default: _true_
+
+*remote_exclude* = [_"<string>"_,]
+
+	Hosts for which that is not done, like in *ssh_exclude*.
+
+	Default: _[]_
+
 # PROMPT
 
 This section documents the *[prompt]* table of the configuration file.
@@ -885,6 +961,13 @@ Filters have the form _key:value_. Both can be negated, and everything must hold
 :  by host, _._ is this one
 |  _branch:feat/\*_, _branch:._
 :  by git branch, _._ is the current one
+|  _in:ssh_, _in:nix,kube_, _-in:sudo_
+:  that ran in a shell of this kind or within one: _ssh_, _nix_, _kube_, _docker_,
+   _sudo_, _su_ or _shell_
+|  _via:jump-\*_
+:  on a host that was reached through this one
+|  _as:root_
+:  as this user, if they ran in a shell of another user or on another host
 |  _since:2d_, _since:yesterday_, _before:2026-12-01_
 :  by start time: an age in _m_, _h_, _d_ or _w_, _today_, _yesterday_, a date, or
    a local time like _2026-12-01T09:30_

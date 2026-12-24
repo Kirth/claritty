@@ -17,6 +17,7 @@ every prompt and command:
 | `OSC 133 ; P ; k=r ; end`               | A right prompt ends                              |
 | `OSC 133 ; P ; k=e ; env=FACTS`         | What is active in the environment                |
 | `OSC 133 ; P ; k=c`                     | The cursor is on an empty row for the context    |
+| `OSC 133 ; P ; k=scope ; ...`           | A shell inside of this one, see [scopes](scopes.md) |
 
 If the first word of the command is an alias, `C` also has the option `alias_url=EXPANSION`: what
 the shell replaces that word with, percent-encoded. With `alias ll='ls -l'` the command `ll src` is
@@ -70,7 +71,8 @@ leaves an empty row, on which Claritty shows what it knows about the block below
 host if it is another one, and what is active in the environment. Kubernetes contexts that match
 `warn_contexts` in the `[status_bar]` section are yellow. The [status bar](status-bar.md) shows the
 same for the current prompt. The first prompt has such a row, and
-so has the first one after `clear`, `reset` or Ctrl+L. The rest of the prompts do not.
+so have the first one after `clear`, `reset` or Ctrl+L and the first one after leaving a
+[shell inside of this one](scopes.md). The rest of the prompts do not.
 
 It is a normal empty line for everything else: it is copied as one, and programs may write over it, in
 which case nothing is shown there.
@@ -106,8 +108,9 @@ changed and run as they always do. Other shells, commands given with `-e`, and s
 with arguments that skip the startup files (`zsh -f`, `fish --no-config`) or run something other
 than an interactive session (`bash -c`) are left alone.
 
-Shells you start inside that shell are not integrated, unless you load the script yourself as
-described below.
+It is also loaded into the shells you start from that one with `bash`, `zsh`, `fish`, `nix-shell`,
+`nix develop` and `nix shell`. For shells on other hosts, in containers and of other users load the
+script yourself as described below. [Scopes](scopes.md) has the details.
 
 ## Turning it off
 
@@ -151,6 +154,9 @@ and source it at the end of the shell's startup file:
 test -r ~/.claritty.fish; and source ~/.claritty.fish
 ```
 
+Claritty then knows which commands ran on that host, and through which others you got there, see
+[scopes](scopes.md).
+
 The remote prompt is left alone, and there are no context rows, since the variables that ask for them
 are not there. To have both, let ssh pass them on: `SendEnv CLARITTY_PROMPT* CLARITTY_CONTEXT_ROWS`
 in `~/.ssh/config`, and `AcceptEnv` with the same names in the configuration of the server. Or set
@@ -173,6 +179,11 @@ if `TERM` starts with `tmux` or `screen`.
 - `CLARITTY_PROMPT_ACCENT`, `CLARITTY_PROMPT_ERROR`: its colors, as parameters of the escape sequence
   `CSI ... m`. The first is the accent color of the overlay.
 - `CLARITTY_CONTEXT_ROWS`: `1` if there are to be context rows.
+- `CLARITTY_SCOPES`: `0` if shells inside of this one are not to be announced. The commands to do it for are
+  in `CLARITTY_SCOPES_WRAP`, out of `ssh nix kubectl docker sudo shell`. Both are read at the first
+  prompt. `CLARITTY_SCOPES_KEEPALIVE`, `CLARITTY_SCOPES_SSH_EXCLUDE`, `CLARITTY_SCOPES_REMOTE` and
+  `CLARITTY_SCOPES_REMOTE_EXCLUDE` are the other options of the `[scopes]` section.
+- `CLARITTY_SCOPE`: set by the scripts, the identifier and process of the innermost shell that has them.
 - `CLARITTY_SI_*`: private, removed while the shell starts.
 
 ## Limitations
