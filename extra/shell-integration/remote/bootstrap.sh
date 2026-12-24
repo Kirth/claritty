@@ -4,14 +4,14 @@
 # Evaluated by stage0.sh in any POSIX sh, with $1 = the compressed text this came in, and $2 = variables as
 # `NAME=percent-encoded&...`. Coming to the end of this always means that stage0.sh starts a plain login
 # shell, so every step may simply give up. Claritty puts the quoted contents of a file in place of each
-# @NAME@. Lines that are nothing but a comment are dropped, but for the first one, which stage0.sh looks
-# for.
+# @NAME@. Indentation and lines that are nothing but a comment are dropped, but for the first one, which
+# stage0.sh looks for. The same goes for the scripts, so none of them may have a string where that matters.
 
 _cl_file() { case $1 in
     stage0) printf %s @STAGE0@ ;;
-    bash) printf %s @BASH@ ;;
-    zsh) printf %s @ZSH@ ;;
     zshenv) printf %s @ZSHENV@ ;;
+    zsh) printf %s @ZSH@ ;;
+    bash) printf %s @BASH@ ;;
 esac; }
 
 # Percent-decode $1 into _cl_v. Only used for short values.

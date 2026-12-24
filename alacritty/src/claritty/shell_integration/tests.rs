@@ -1021,6 +1021,15 @@ fn config_and_environment_turn_injection_off() {
 }
 
 #[test]
+#[ignore = "for scripts/test-remote-integration.py"]
+fn write_integration() {
+    let base = std::env::var("CLARITTY_WRITE_INTEGRATION").unwrap();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(base);
+    fs::create_dir_all(&base).unwrap();
+    println!("{}", install(&base).unwrap().display());
+}
+
+#[test]
 fn scripts_are_installed_privately() {
     let base = tempfile::tempdir().unwrap();
     let dir = install(base.path()).unwrap();

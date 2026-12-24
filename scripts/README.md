@@ -13,6 +13,16 @@ as the only output to STDOUT.
 
 Running this script depends on an installation of `perf`.
 
+## Remote Shell Integration
+
+Loads the shell integration through several versions of OpenSSH and Dropbear in
+Docker containers, with old and new versions of bash and zsh. How to get the
+directory it needs is explained at the top of the script.
+
+```sh
+./test-remote-integration.py DIRECTORY
+```
+
 ## ANSI Color Tests
 
 We include a few scripts for testing the color of text inside a terminal. The

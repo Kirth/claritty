@@ -719,6 +719,43 @@ of Claritty, this applies to all shells.
 
 	Default: _"#"_
 
+# SCOPES
+
+This section documents the *[scopes]* table of the configuration file.
+
+*remote_integration* = _true_ | _false_
+
+	Load the shell integration on hosts reached with _ssh_, and on those reached from
+	there, if the login shell is bash or zsh. The scripts are sent as a part of the
+	command line for the host and are removed from it once the shell has read them.
+
+	If a host does not accept that, Claritty connects again without it.
+
+	Default: _true_
+
+*remote_exclude* = [_"<pattern>"_,]
+
+	Hosts for which that is not done. Patterns can contain _\*_ and _?_, and apply to the
+	host as given to _ssh_ and to its address in the configuration of _ssh_. With a user in
+	front, as in _"admin@switch-\*"_, they only apply to that user. _git@\*_ is always
+	excluded.
+
+	Default: _[]_
+
+*remote_remember_failures* = _true_ | _false_
+
+	Remember hosts that did not accept it for 30 days, in
+	_$XDG_STATE_HOME/claritty/remote-refused_.
+
+	Default: _true_
+
+*remote_motd* = _true_ | _false_
+
+	Print the message of the day of the host, which servers leave out for sessions with
+	the integration.
+
+	Default: _true_
+
 # HISTORY
 
 This section documents the *[history]* table of the configuration file.

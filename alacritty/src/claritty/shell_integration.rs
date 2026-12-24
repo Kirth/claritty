@@ -31,6 +31,7 @@
 //!   whenever the context changed.
 //! - `CLARITTY_SCOPES` is `0` when the scripts are not to wrap commands that start other shells, and
 //!   the other `CLARITTY_SCOPES_*` say how they do it, see [`ScopesConfig`].
+//! - `carry` in the integration directory is what the scripts send to other hosts, see `carry.rs`.
 //! - `CLARITTY_SI_*` variables carry what the injection changed to the scripts, which remove
 //!   them during startup. They are private.
 

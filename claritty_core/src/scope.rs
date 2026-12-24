@@ -529,7 +529,7 @@ mod tests {
             "leave=id=a",
             "exit=status=1",
             "ready=si=1",
-            "ask=id=a%07b",
+            "ask=id=a%20b",
         ] {
             assert_eq!(parse(mark), None, "{mark}");
         }

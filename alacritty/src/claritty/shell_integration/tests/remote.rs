@@ -141,7 +141,8 @@ fn integration_on_other_hosts() {
             assert_eq!((block.scope, block.exit_code), (outer.id, Some(5)), "{what}");
             let block = run(&mut session, "exit 4");
             assert_eq!((block.scope, block.exit_code), (ScopeId::ROOT, Some(4)), "{what}");
-            let hosts = [connection(&format!("{first}1"), true), connection(&format!("{second}2"), true)];
+            let hosts =
+                [connection(&format!("{first}1"), true), connection(&format!("{second}2"), true)];
             assert_eq!(connections(&home), hosts, "{what}");
         }
     });

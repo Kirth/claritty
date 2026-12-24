@@ -4285,6 +4285,32 @@ mod tests {
         h.check_invariants();
     }
 
+    /// Before 4.4, bash only reports prompts, and its wrapper for ssh does the rest.
+    #[test]
+    fn scope_within_an_old_shell() {
+        let mut h = Harness::new(40, 20);
+        h.start("r", "ssh old");
+        h.feed(&scope("enter=id=a&kind=ssh&host=old"));
+        h.feed(&scope("ready=id=a&si=1&shell=bash"));
+        h.prompt();
+        h.feed("ls\r\nfile\r\n");
+        h.prompt();
+        h.feed(&format!("ssh new\r\n{}", scope("here=id=a&shell=bash")));
+        h.feed("\x1b]133;C;cmdline_url=ssh%20new\x07");
+        h.feed(&scope("enter=id=b&kind=ssh&parent=a&host=new"));
+        h.run_in("b", "uptime", 0);
+        assert_eq!(h.chain(), ["old", "new"]);
+        h.feed(&scope("exit=id=b&status=2&reason=exit"));
+        h.feed(&format!("{}\x1b]133;D;2\x07", scope("here=id=a&shell=bash")));
+        h.prompt();
+        let records = h.records();
+        let ended: Vec<_> = records.iter().map(|r| (r.command.as_str(), r.exit_code)).collect();
+        assert_eq!(ended, [("uptime", Some(0)), ("ssh new", Some(2))]);
+        assert_eq!(h.chain(), ["old"]);
+        assert_eq!(h.active_command(), Some(("", BlockState::Prompt)));
+        h.check_invariants();
+    }
+
     #[test]
     fn integration_that_is_on_its_way() {
         let mut h = Harness::new(40, 20);

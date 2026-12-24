@@ -129,6 +129,9 @@ fish 4 sends most of the sequences by itself. To stop that too, run
 
 ## Remote hosts, tmux and nested shells
 
+For sessions started with `ssh`, Claritty loads the integration on the other side by itself, see
+[Shell integration on other hosts](remote-integration.md). What follows is for everything else.
+
 The scripts work on their own. Copy the one for the remote shell:
 
 ```sh

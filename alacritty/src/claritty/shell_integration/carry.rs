@@ -23,12 +23,12 @@ pub const SOURCES: [(&str, &str); 3] =
 /// Contents of the file. They only depend on the scripts.
 pub fn build() -> io::Result<String> {
     let stage0 = stage0();
-    let mut bootstrap = without_comments(BOOTSTRAP);
+    let mut bootstrap = condensed(BOOTSTRAP);
     for (name, contents) in [
         ("@STAGE0@", stage0.clone()),
-        ("@BASH@", without_comments(script("claritty.bash"))),
-        ("@ZSH@", without_comments(script("claritty.zsh"))),
-        ("@ZSHENV@", without_comments(script("zsh/.zshenv"))),
+        ("@BASH@", condensed(script("claritty.bash"))),
+        ("@ZSH@", condensed(script("claritty.zsh"))),
+        ("@ZSHENV@", condensed(script("zsh/.zshenv"))),
     ] {
         bootstrap = bootstrap.replacen(name, &quoted(&contents), 1);
     }
@@ -45,10 +45,14 @@ fn stage0() -> String {
     lines.join(" ")
 }
 
-/// A script without lines that are nothing but a comment, or empty. The first one stays.
-fn without_comments(script: &str) -> String {
-    let is_code = |line: &str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
-    let lines = script.lines().enumerate().filter(|(i, line)| *i == 0 || is_code(line));
+/// A script without indentation, empty lines, and lines that are nothing but a comment. The first line
+/// stays.
+///
+/// The scripts for bash and zsh have a part in common, and gzip only finds it again within 32 KiB. So
+/// this saves a third.
+fn condensed(script: &str) -> String {
+    let lines = script.lines().map(str::trim_start).enumerate();
+    let lines = lines.filter(|(i, line)| *i == 0 || !(line.is_empty() || line.starts_with('#')));
     lines.flat_map(|(_, line)| [line, "\n"]).collect()
 }
 
@@ -76,8 +80,8 @@ mod tests {
     }
 
     #[test]
-    fn comments() {
-        assert_eq!(without_comments("# a\n# b\n\n  # c\nd # e\n"), "# a\nd # e\n");
+    fn condensed_scripts() {
+        assert_eq!(condensed("# a\n# b\n\n  # c\n  d # e\n"), "# a\nd # e\n");
         assert_eq!(quoted("it's"), r"'it'\''s'");
     }
 }
