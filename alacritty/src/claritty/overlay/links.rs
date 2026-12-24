@@ -56,14 +56,14 @@ use crate::config::UiConfig;
 use crate::event::EventProxy;
 
 mod card;
-mod command;
+pub(super) mod command;
 mod config;
 mod details;
 mod entity;
 mod helpers;
-mod menu;
-mod reader;
-mod resolve;
+pub(super) mod menu;
+pub(super) mod reader;
+pub(super) mod resolve;
 mod root;
 mod row;
 
@@ -266,12 +266,8 @@ impl LinksLayer {
         self.pointer.mouse_mode =
             mode.intersects(TermMode::MOUSE_MODE) && !mode.contains(TermMode::VI);
         self.selecting = terminal.selection.as_ref().is_some_and(|selection| !selection.is_empty());
-        self.at_prompt = !mode.contains(TermMode::ALT_SCREEN)
-            && terminal.blocks().active().is_none_or(|block| {
-                block.state == BlockState::Prompt
-                    && is_local(block.host.as_deref(), self.local_host.as_deref())
-            });
-        self.prompt_empty = self.at_prompt && terminal.prompt_input_is_empty() == Some(true);
+        let prompt = Prompt::of(terminal, self.local_host.as_deref());
+        (self.at_prompt, self.prompt_empty) = (prompt.is_showing, prompt.is_empty);
 
         if self.menu.as_ref().is_some_and(|menu| !menu.link.is_current(terminal, frame)) {
             self.menu = None;
@@ -374,9 +370,8 @@ impl LinksLayer {
 
     /// Do what an item of the menu says.
     fn carry_out(&mut self, item: MenuItem, link: &Link, actions: &mut Vec<OverlayAction>) {
-        actions.push(item.action(&link.target, link.position, &self.editor));
-        if item.is_runnable() && self.runs_commands() {
-            actions.push(OverlayAction::WriteToPty(b"\r".to_vec()));
+        let runs = self.runs_commands();
+        if carry_out(item, &link.target, link.position, &self.editor, runs, actions) {
             // Another click could come before the shell reacts.
             self.prompt_empty = false;
         }
@@ -583,6 +578,44 @@ impl Link {
     }
 }
 
+/// The prompt of the shell on this machine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Prompt {
+    /// It is waiting for a command.
+    pub is_showing: bool,
+    /// And nothing was typed yet, as far as can be told.
+    pub is_empty: bool,
+}
+
+impl Prompt {
+    pub fn of<T>(terminal: &Term<T>, local_host: Option<&str>) -> Self {
+        let is_showing = !terminal.mode().contains(TermMode::ALT_SCREEN)
+            && terminal.blocks().active().is_none_or(|block| {
+                block.state == BlockState::Prompt && is_local(block.host.as_deref(), local_host)
+            });
+        Self { is_showing, is_empty: is_showing && terminal.prompt_input_is_empty() == Some(true) }
+    }
+}
+
+/// Do what an item of the menu says, and run it if it is one that may and `runs` is set.
+///
+/// Returns whether it runs.
+pub(super) fn carry_out(
+    item: MenuItem,
+    target: &Target,
+    position: Option<Position>,
+    editor: &Editor,
+    runs: bool,
+    actions: &mut Vec<OverlayAction>,
+) -> bool {
+    actions.push(item.action(target, position, editor));
+    let runs = runs && item.is_runnable();
+    if runs {
+        actions.push(OverlayAction::WriteToPty(b"\r".to_vec()));
+    }
+    runs
+}
+
 /// The part of a range of cells that is on the screen.
 fn visible_cells(frame: &FrameInfo, cells: &RangeInclusive<Point>) -> Option<CellRange> {
     let top = frame.viewport_to_grid(Point::default());
@@ -619,7 +652,7 @@ fn hyperlink_item<T>(
 }
 
 /// Whether a host reported by a shell is this machine. Shells differ in reporting the domain.
-fn is_local(host: Option<&str>, local_host: Option<&str>) -> bool {
+pub(super) fn is_local(host: Option<&str>, local_host: Option<&str>) -> bool {
     let short = |host: &str| host.split('.').next().unwrap_or(host).to_ascii_lowercase();
     match host {
         None | Some("" | "localhost") => true,
@@ -631,7 +664,7 @@ fn is_local(host: Option<&str>, local_host: Option<&str>) -> bool {
 ///
 /// This is no shell parser: a single remote command makes the whole line remote, and quotes are
 /// ignored. Mistakes that way only cost links.
-fn is_remote_shell(command: &str) -> bool {
+pub(super) fn is_remote_shell(command: &str) -> bool {
     command.split(['\n', ';', '&', '|', '(', ')', '`']).any(|command| {
         let mut words = command.split_whitespace().skip_while(|word| {
             let is_wrapper = ["sudo", "doas", "env", "exec", "command", "nohup", "time"];
@@ -647,7 +680,7 @@ fn is_remote_shell(command: &str) -> bool {
     })
 }
 
-fn editor(config: &UiConfig) -> Editor {
+pub(super) fn editor(config: &UiConfig) -> Editor {
     let shell = config.shell().map(|shell| shell.program().to_owned());
     let shell = shell.or_else(|| std::env::var("SHELL").ok());
     Editor::new(config.links.editor.as_deref(), Editor::from_environment(), shell.as_deref())
