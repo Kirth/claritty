@@ -36,6 +36,7 @@ use alacritty_terminal::vi_mode::ViMotion;
 use alacritty_terminal::vte::ansi::{ClearMode, Handler};
 
 use crate::claritty::overlay::{self, DemoLayer, HistoryLayer, StatusBarLayer};
+use crate::claritty::row_offsets::RowOffsets;
 use crate::clipboard::Clipboard;
 #[cfg(target_os = "macos")]
 use crate::config::window::Decorations;
@@ -84,6 +85,7 @@ pub trait ActionContext<T: EventListener> {
     fn write_to_pty<B: Into<Cow<'static, [u8]>>>(&self, _data: B) {}
     fn mark_dirty(&mut self) {}
     fn size_info(&self) -> SizeInfo;
+    fn row_offsets(&self) -> &RowOffsets;
     fn copy_selection(&mut self, _ty: ClipboardType) {}
     fn start_selection(&mut self, _ty: SelectionType, _point: Point, _side: Side) {}
     fn toggle_selection(&mut self, _ty: SelectionType, _point: Point, _side: Side) {}
@@ -494,17 +496,19 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         }
 
         let display_offset = self.ctx.terminal().grid().display_offset();
-        let old_point = self.ctx.mouse().point(&size_info, display_offset);
+        let old_point = self.ctx.mouse().point(&size_info, self.ctx.row_offsets(), display_offset);
 
         let x = x.clamp(0, size_info.width() as i32 - 1) as usize;
         let y = y.clamp(0, size_info.height() as i32 - 1) as usize;
         self.ctx.mouse_mut().x = x;
         self.ctx.mouse_mut().y = y;
 
+        // Everything below is about the row as if it was not indented.
+        let x = self.ctx.row_offsets().unshift(&size_info, x as f32, y as f32) as usize;
         let inside_text_area = size_info.contains_point(x, y);
         let cell_side = self.cell_side(x);
 
-        let point = self.ctx.mouse().point(&size_info, display_offset);
+        let point = self.ctx.mouse().point(&size_info, self.ctx.row_offsets(), display_offset);
         let cell_changed = old_point != point;
 
         // If the mouse hasn't changed cells, do nothing.
@@ -547,7 +551,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         }
     }
 
-    /// Check which side of a cell an X coordinate lies on.
+    /// Check which side of a cell an X coordinate lies on, in a row that is not indented.
     fn cell_side(&self, x: usize) -> Side {
         let size_info = self.ctx.size_info();
 
@@ -555,9 +559,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             x.saturating_sub(size_info.padding_x() as usize) % size_info.cell_width() as usize;
         let half_cell_width = (size_info.cell_width() / 2.0) as usize;
 
-        let additional_padding =
-            (size_info.width() - size_info.padding_x() * 2.) % size_info.cell_width();
-        let end_of_grid = size_info.width() - size_info.padding_x() - additional_padding;
+        let grid_width = size_info.columns() as f32 * size_info.cell_width();
+        let end_of_grid = size_info.padding_x() + grid_width;
 
         if cell_x > half_cell_width
             // Edge case when mouse leaves the window.
@@ -571,7 +574,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
     fn mouse_report(&mut self, button: u8, state: ElementState) {
         let display_offset = self.ctx.terminal().grid().display_offset();
-        let point = self.ctx.mouse().point(&self.ctx.size_info(), display_offset);
+        let point =
+            self.ctx.mouse().point(&self.ctx.size_info(), self.ctx.row_offsets(), display_offset);
 
         // Assure the mouse point is not in the scrollback.
         if point.line < 0 {
@@ -679,7 +683,11 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
             // Load mouse point, treating message bar and padding as the closest cell.
             let display_offset = self.ctx.terminal().grid().display_offset();
-            let point = self.ctx.mouse().point(&self.ctx.size_info(), display_offset);
+            let point = self.ctx.mouse().point(
+                &self.ctx.size_info(),
+                self.ctx.row_offsets(),
+                display_offset,
+            );
 
             if let MouseButton::Left = button {
                 self.on_left_click(point)
@@ -1110,7 +1118,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
         let mouse = self.ctx.mouse();
         let display_offset = self.ctx.terminal().grid().display_offset();
-        let point = self.ctx.mouse().point(&self.ctx.size_info(), display_offset);
+        let point =
+            self.ctx.mouse().point(&self.ctx.size_info(), self.ctx.row_offsets(), display_offset);
 
         if self.ctx.message().is_none() || (mouse.y <= terminal_end) {
             None
@@ -1126,7 +1135,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     /// Icon state of the cursor.
     fn cursor_state(&mut self) -> CursorIcon {
         let display_offset = self.ctx.terminal().grid().display_offset();
-        let point = self.ctx.mouse().point(&self.ctx.size_info(), display_offset);
+        let point =
+            self.ctx.mouse().point(&self.ctx.size_info(), self.ctx.row_offsets(), display_offset);
         let hyperlink = self.ctx.terminal().grid()[point].hyperlink();
 
         // Function to check if mouse is on top of a hint.
@@ -1247,6 +1257,10 @@ mod tests {
 
         fn size_info(&self) -> SizeInfo {
             *self.size_info
+        }
+
+        fn row_offsets(&self) -> &RowOffsets {
+            const { &RowOffsets::NONE }
         }
 
         fn selection_is_empty(&self) -> bool {

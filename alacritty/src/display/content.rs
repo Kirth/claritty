@@ -189,6 +189,8 @@ impl Iterator for RenderableContent<'_> {
 pub struct RenderableCell {
     pub character: char,
     pub point: Point<usize>,
+    /// Pixels by which the row is moved to the right.
+    pub offset: u16,
     pub fg: Rgb,
     pub bg: Rgb,
     pub bg_alpha: f32,
@@ -295,7 +297,7 @@ impl RenderableCell {
             })
         });
 
-        RenderableCell { flags, character, bg_alpha, point, fg, bg, underline, extra }
+        RenderableCell { flags, character, bg_alpha, point, offset: 0, fg, bg, underline, extra }
     }
 
     /// Check if cell contains any renderable content.

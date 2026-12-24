@@ -255,7 +255,7 @@ impl ContextLayer {
         row: &ContextRow,
     ) -> Option<egui::Rangef> {
         let mut space = frame.span_rect(row.line, 0, frame.columns);
-        space.min.x = space.min.x.max(look.stripe.max.x + 2.);
+        space.min.x = space.min.x.max(look.stripe(frame, row.line).max.x + 2.);
         space.max.x = space.max.x.min(look.right);
 
         // The home directory of another host is not known.

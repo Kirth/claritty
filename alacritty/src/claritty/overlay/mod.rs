@@ -202,6 +202,7 @@ use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 
+use crate::claritty::row_offsets::RowOffsets;
 use crate::config::font::Font;
 use crate::config::{Action, UiConfig};
 use crate::display::SizeInfo;
@@ -217,6 +218,7 @@ mod damage;
 mod demo;
 mod frame;
 mod gl_state;
+mod guides;
 mod history;
 mod input;
 mod links;
@@ -237,6 +239,7 @@ pub use theme::{OverlayConfig, Theme};
 use context::ContextLayer;
 use damage::{PxRect, ShapeDamage};
 use gl_state::SavedGlState;
+use guides::GuidesLayer;
 use input::DeferredPress;
 use links::LinksLayer;
 use map::MapLayer;
@@ -255,6 +258,8 @@ fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
     let mut layers: Vec<Box<dyn OverlayLayer>> = vec![
         // First, as the others have to keep clear of it.
         Box::new(MapLayer::new(config)),
+        // Below the decorations of blocks.
+        Box::new(GuidesLayer::default()),
         Box::new(BlocksLayer::new(config)),
         Box::new(ContextLayer::new(config)),
         Box::new(LinksLayer::new(config)),
@@ -806,6 +811,7 @@ impl Overlay {
         &mut self,
         terminal: &Term<EventProxy>,
         size: &SizeInfo,
+        row_offsets: &RowOffsets,
         scale_factor: f64,
         font_size: FontSize,
         search_active: bool,
@@ -827,6 +833,7 @@ impl Overlay {
         let display_offset = terminal.grid().display_offset();
         let mut frame =
             FrameInfo::new(size, scale_factor as f32, display_offset, self.theme.clone());
+        frame.row_offsets.clone_from(row_offsets);
         // A layer may have appeared under the pointer.
         let covered = self.is_visible()
             && self
@@ -834,7 +841,7 @@ impl Overlay {
                 .zip(self.runtime.as_ref())
                 .is_some_and(|(position, runtime)| runtime.is_over(position, scale_factor));
         frame.search_active = search_active;
-        frame.pointer = self.pointer_cell(size).filter(|_| !covered);
+        frame.pointer = self.pointer_cell(size, row_offsets).filter(|_| !covered);
         frame.terminal_hint = self.terminal_hint;
         for layer in &mut self.layers {
             layer.prepare(terminal, &frame);

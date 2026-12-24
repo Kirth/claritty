@@ -7,6 +7,7 @@ use alacritty_terminal::index::Point;
 use alacritty_terminal::selection::SelectionRange;
 use alacritty_terminal::term::{LineDamageBounds, TermDamageIterator};
 
+use crate::claritty::row_offsets::RowOffsets;
 use crate::display::SizeInfo;
 
 /// State of the damage tracking for the [`Display`].
@@ -18,6 +19,8 @@ pub struct DamageTracker {
     pub old_vi_cursor: Option<Point<usize>>,
     /// The location of the old selection.
     pub old_selection: Option<SelectionRange>,
+    /// Where the rows are in the active frame.
+    row_offsets: RowOffsets,
     /// Highlight damage submitted for the compositor.
     pub debug: bool,
 
@@ -35,6 +38,7 @@ impl DamageTracker {
             debug: false,
             old_vi_cursor: None,
             old_selection: None,
+            row_offsets: RowOffsets::NONE,
             frames: Default::default(),
         };
         tracker.resize(screen_lines, columns);
@@ -97,9 +101,23 @@ impl DamageTracker {
             let lines_damage = RenderDamageIterator::new(
                 TermDamageIterator::new(&self.frames[0].lines, 0),
                 &size_info,
+                &self.row_offsets,
             );
             lines_damage.chain(self.frames[0].rects.iter().copied()).collect()
         }
+    }
+
+    /// Damage rows that are indented by more or less than in the last frame.
+    pub fn damage_moved_rows(&mut self, size_info: &SizeInfo, row_offsets: &RowOffsets) {
+        if !self.frame().full {
+            for (first, last) in self.row_offsets.changes(row_offsets) {
+                let y = size_info.padding_y() + first as f32 * size_info.cell_height();
+                let height = (last - first + 1) as f32 * size_info.cell_height();
+                let width = size_info.width() as i32;
+                self.frame().add_viewport_rect(size_info, 0, y as i32, width, height as i32);
+            }
+        }
+        self.row_offsets.clone_from(row_offsets);
     }
 
     /// Add the current frame's selection damage.
@@ -216,18 +234,24 @@ pub fn damage_y_to_viewport_y(size_info: &SizeInfo, rect: &Rect) -> i32 {
 struct RenderDamageIterator<'a> {
     damaged_lines: Peekable<TermDamageIterator<'a>>,
     size_info: &'a SizeInfo<u32>,
+    row_offsets: &'a RowOffsets,
 }
 
 impl<'a> RenderDamageIterator<'a> {
-    pub fn new(damaged_lines: TermDamageIterator<'a>, size_info: &'a SizeInfo<u32>) -> Self {
-        Self { damaged_lines: damaged_lines.peekable(), size_info }
+    pub fn new(
+        damaged_lines: TermDamageIterator<'a>,
+        size_info: &'a SizeInfo<u32>,
+        row_offsets: &'a RowOffsets,
+    ) -> Self {
+        Self { damaged_lines: damaged_lines.peekable(), size_info, row_offsets }
     }
 
     #[inline]
     fn rect_for_line(&self, line_damage: LineDamageBounds) -> Rect {
         let size_info = &self.size_info;
         let y_top = size_info.height() - size_info.padding_y();
-        let x = size_info.padding_x() + line_damage.left as u32 * size_info.cell_width();
+        let row_x = size_info.padding_x() + u32::from(self.row_offsets.get(line_damage.line));
+        let x = row_x + line_damage.left as u32 * size_info.cell_width();
         let y = y_top as i32 - (line_damage.line + 1) as i32 * size_info.cell_height() as i32;
         let width = (line_damage.right - line_damage.left + 1) as u32 * size_info.cell_width();
         Rect::new(x as i32, y, width as i32, size_info.cell_height() as i32)
@@ -359,10 +383,41 @@ mod tests {
 
         // Line 2 wants y = 100 - 3 * 40, which is negative.
         let damage = [LineDamageBounds::new(2, 0, 0)];
-        let iter = RenderDamageIterator::new(TermDamageIterator::new(&damage, 0), &size_info);
+        let offsets = RowOffsets::NONE;
+        let damage = TermDamageIterator::new(&damage, 0);
+        let iter = RenderDamageIterator::new(damage, &size_info, &offsets);
 
         // The y math must not underflow and panic.
         let _: Vec<Rect> = iter.collect();
+    }
+
+    #[test]
+    fn damage_of_indented_rows() {
+        let size_info = SizeInfo::new(200., 100., 10., 20., 0., 0., false);
+        let mut tracker = DamageTracker::new(5, 20);
+        tracker.swap_damage();
+        tracker.swap_damage();
+        let mut frame = |offsets: &RowOffsets, damage: Option<LineDamageBounds>| {
+            tracker.damage_moved_rows(&size_info, offsets);
+            if let Some(damage) = damage {
+                tracker.frame().damage_line(damage);
+            }
+            let rects = tracker.shape_frame_damage(size_info.into());
+            tracker.swap_damage();
+            rects
+        };
+
+        // All of the rows that moved, wherever they were.
+        let offsets = RowOffsets::with_levels(vec![0, 8], &[0, 0, 1, 1, 0]);
+        assert_eq!(frame(&offsets, None), [Rect::new(0, 20, 200, 40)]);
+        assert_eq!(frame(&offsets, None), []);
+
+        // Cells where they are now, with the usual margin.
+        let cells = LineDamageBounds::new(2, 5, 6);
+        assert_eq!(frame(&offsets, Some(cells)), [Rect::new(48, 30, 40, 40)]);
+        let cells = LineDamageBounds::new(4, 5, 6);
+        assert_eq!(frame(&offsets, Some(cells)), [Rect::new(40, 0, 40, 40)]);
+        assert_eq!(frame(&RowOffsets::NONE, None), [Rect::new(0, 20, 200, 40)]);
     }
 
     #[test]

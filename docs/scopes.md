@@ -14,6 +14,8 @@ the one below it. For every scope Claritty knows its kind, where it is, and how 
 - The first prompt in a scope and the first one after it have a
   [context row](shell-integration.md#context-rows) which says what happened: `entered nix shell`,
   `connected to jump-1`, `left jump-1`, `connection lost: jump-1`, `connection failed: jump-1`.
+- What happens in a scope is a bit further to the right than what is around it, see
+  [indentation](#indentation).
 - The [status bar](status-bar.md) shows the host the innermost shell is on.
 - The [history](history-search.md#scopes) has the commands of all scopes, also those on other hosts,
   with their output. `in:ssh`, `via:jump-1` and `as:root` search for them.
@@ -24,6 +26,20 @@ alternate screen is showing: it goes back to the normal screen, turns mouse repo
 bracketed paste, application cursor keys and keypad, the kitty keyboard protocol, origin and insert
 mode off, turns line wrapping and the cursor on, and resets the shape of the cursor, the scroll region
 and the character set. The shell at the prompt then turns on what it needs.
+
+## Indentation
+
+Every level is moved to the right by three quarters of a column, up to four levels. Lines along the
+rows show where a scope starts and ends, the one of the innermost open scope is a bit brighter. The
+command that opened a scope stays with the shell it was typed in, and rows keep their place once the
+scope is closed.
+
+- Only the picture is moved. Programs, copied text and the columns that mouse clicks report are the
+  same as without it.
+- Entering a scope must not resize the terminal, so the room is kept free at the right edge all the
+  time: `indent` times `indent_levels` columns, rounded up, which are three by default. Windows with a
+  size in `window.dimensions` are wider by that much. The map of commands is drawn there. `indent = 0.0` gives the columns back.
+- Full-screen programs are not moved, and do not get the free columns either.
 
 ## Kinds
 
@@ -99,9 +115,11 @@ keepalive = true        # Have ssh notice lost connections.
 ssh_exclude = []        # Hosts for which ssh and mosh are left alone, like "router-*".
 remote_integration = true
 remote_exclude = []
+indent = 0.75           # Columns to move the rows of every level by, up to 4. 0 turns it off.
+indent_levels = 4       # Levels after which rows are not moved any further.
 ```
 
-Changes apply to shells started afterwards. `bash`, `zsh` and `fish` only go with `enabled`. Patterns are
+`indent` and `indent_levels` apply right away, everything else to shells started afterwards. `bash`, `zsh` and `fish` only go with `enabled`. Patterns are
 compared with the host as you typed it and with its address in the configuration of ssh; `mosh` only
 knows the former. To do without for one command, use `command ssh …`.
 

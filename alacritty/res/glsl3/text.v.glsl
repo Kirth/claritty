@@ -1,4 +1,4 @@
-// Cell properties.
+// Cell properties: left edge in pixels, and line.
 layout(location = 0) in vec2 gridCoords;
 
 // Glyph properties.
@@ -37,7 +37,7 @@ void main() {
     position.y = (gl_VertexID == 0 || gl_VertexID == 3) ? 0. : 1.;
 
     // Position of cell from top-left
-    vec2 cellPosition = cellDim * gridCoords;
+    vec2 cellPosition = vec2(gridCoords.x, cellDim.y * gridCoords.y);
 
     fg = vec4(textColor.rgb / 255.0, textColor.a);
     bg = backgroundColor / 255.0;

@@ -8,6 +8,7 @@ use alacritty_terminal::term;
 
 use crate::claritty::overlay::ChipDirectory;
 use crate::claritty::overlay::theme::Theme;
+use crate::claritty::row_offsets::RowOffsets;
 use crate::display::SizeInfo;
 
 /// Geometry of the window and terminal grid for the frame being drawn.
@@ -33,6 +34,10 @@ pub struct FrameInfo {
     pub padding_x: f32,
     /// Vertical padding between the window edge and the grid, physical pixels.
     pub padding_y: f32,
+    /// How far rows are moved to the right. [`Self::span_rect`] and the like take care of that.
+    pub row_offsets: RowOffsets,
+    /// Space for that at the right of the grid, physical pixels.
+    pub reserved_width: f32,
     /// Number of visible grid lines.
     pub screen_lines: usize,
     /// Number of grid columns.
@@ -66,7 +71,13 @@ pub struct FrameInfo {
 }
 
 /// Viewport cell at a window position in physical pixels, if it is on the grid.
-pub(super) fn cell_at_physical(size: &SizeInfo, x: f32, y: f32) -> Option<Point<usize>> {
+pub(super) fn cell_at_physical(
+    size: &SizeInfo,
+    offsets: &RowOffsets,
+    x: f32,
+    y: f32,
+) -> Option<Point<usize>> {
+    let x = offsets.unshift(size, x, y);
     let column = ((x - size.padding_x()) / size.cell_width()).floor();
     let line = ((y - size.padding_y()) / size.cell_height()).floor();
     let on_grid = (0. ..size.columns() as f32).contains(&column)
@@ -93,6 +104,8 @@ impl FrameInfo {
             cell_height: size.cell_height(),
             padding_x: size.padding_x(),
             padding_y: size.padding_y(),
+            row_offsets: RowOffsets::NONE,
+            reserved_width: size.reserved_width(),
             screen_lines: size.screen_lines(),
             columns: size.columns(),
             pixels_per_point,
@@ -113,7 +126,8 @@ impl FrameInfo {
         Rect::from_min_size(Pos2::ZERO, vec2(self.width, self.height) / self.pixels_per_point)
     }
 
-    /// The area covered by the terminal grid (without padding), in points.
+    /// The area covered by the terminal grid (without padding) as far as rows are not moved, in
+    /// points.
     pub fn grid_rect(&self) -> Rect {
         self.px_rect(
             self.padding_x,
@@ -142,18 +156,23 @@ impl FrameInfo {
     pub fn span_rect(&self, line: usize, start: usize, end: usize) -> Rect {
         let end = end.max(start);
         self.px_rect(
-            self.padding_x + start as f32 * self.cell_width,
+            self.row_x(line) + start as f32 * self.cell_width,
             self.padding_y + line as f32 * self.cell_height,
             (end - start) as f32 * self.cell_width,
             self.cell_height,
         )
     }
 
+    /// Left edge of the first cell of a viewport line, in physical pixels.
+    pub fn row_x(&self, line: usize) -> f32 {
+        self.padding_x + f32::from(self.row_offsets.get(line))
+    }
+
     /// Viewport cell under a position in points, `None` outside of the grid.
     #[allow(dead_code, reason = "API for feature layers, not used by the demo")]
     pub fn cell_at(&self, pos: Pos2) -> Option<Point<usize>> {
-        let x = (pos.x * self.pixels_per_point - self.padding_x) / self.cell_width;
         let y = (pos.y * self.pixels_per_point - self.padding_y) / self.cell_height;
+        let x = (pos.x * self.pixels_per_point - self.row_x(y as usize)) / self.cell_width;
         if !(x >= 0. && y >= 0.) {
             return None;
         }
@@ -258,6 +277,28 @@ mod tests {
     }
 
     #[test]
+    fn indented_rows() {
+        let size = SizeInfo::new(810., 494., 10., 20., 5., 7., false);
+        let mut frame = frame();
+        frame.row_offsets = RowOffsets::with_levels(vec![0, 8, 15], &[0, 1, 2]);
+        for (line, x) in [(0, 5.), (1, 13.), (2, 20.), (3, 5.)] {
+            let rect = frame.span_rect(line, 0, 4);
+            assert_eq!((rect.min.x * 2., rect.width() * 2.), (x, 40.));
+            for column in [0, 7, 70] {
+                let point = Point::new(line, Column(column));
+                let pos = frame.cell_rect(point).center();
+                assert_eq!(frame.cell_at(pos), Some(point));
+                let at = cell_at_physical(&size, &frame.row_offsets, 2. * pos.x, 2. * pos.y);
+                assert_eq!(at, Some(point));
+            }
+            // Left of the text there are no cells.
+            let y = rect.center().y;
+            assert_eq!(frame.cell_at(pos2((x - 1.) / 2., y)), None);
+            assert_eq!(cell_at_physical(&size, &frame.row_offsets, x - 1., 2. * y), None);
+        }
+    }
+
+    #[test]
     fn cell_at_outside_grid() {
         let frame = frame();
         // Padding.
@@ -306,10 +347,11 @@ mod tests {
     #[test]
     fn physical_cell_lookup() {
         let size = SizeInfo::new(210., 110., 10., 20., 5., 5., false);
-        assert_eq!(cell_at_physical(&size, 5., 5.), Some(Point::new(0, Column(0))));
-        assert_eq!(cell_at_physical(&size, 24.9, 44.9), Some(Point::new(1, Column(1))));
-        assert_eq!(cell_at_physical(&size, 4.9, 5.), None);
-        assert_eq!(cell_at_physical(&size, 5., 105.), None);
-        assert_eq!(cell_at_physical(&size, 205., 5.), None);
+        let cell_at = |x, y| cell_at_physical(&size, &RowOffsets::NONE, x, y);
+        assert_eq!(cell_at(5., 5.), Some(Point::new(0, Column(0))));
+        assert_eq!(cell_at(24.9, 44.9), Some(Point::new(1, Column(1))));
+        assert_eq!(cell_at(4.9, 5.), None);
+        assert_eq!(cell_at(5., 105.), None);
+        assert_eq!(cell_at(205., 5.), None);
     }
 }

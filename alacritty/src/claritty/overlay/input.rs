@@ -16,6 +16,7 @@ use alacritty_terminal::term::{ClipboardType, viewport_to_point};
 
 use crate::claritty::overlay::frame::cell_at_physical;
 use crate::claritty::overlay::{GridPress, Overlay, PointerState, Runtime};
+use crate::claritty::row_offsets::RowOffsets;
 use crate::display::SizeInfo;
 use crate::event::{ClickState, Mouse};
 use crate::input::{ActionContext, CLICK_THRESHOLD, Processor};
@@ -161,7 +162,7 @@ fn update_pointer_state<T: EventListener, A: ActionContext<T>>(processor: &mut P
     let cursor_hidden = !display.window.mouse_visible();
     let overlay = &mut display.overlay;
 
-    let cell = overlay.pointer_cell(&size);
+    let cell = overlay.pointer_cell(&size, &display.row_offsets);
     let modifiers = overlay.modifiers.state();
     let state = PointerState { cell, modifiers, mouse_mode, dragging, cursor_hidden };
     let old = std::mem::replace(&mut overlay.pointer_state, state);
@@ -491,12 +492,14 @@ fn ends_deferral<T: EventListener, A: ActionContext<T>>(
     event: &WindowEvent,
 ) -> bool {
     let size = processor.ctx.size_info();
-    let Some(deferred) = &processor.ctx.display().overlay.deferred else { return false };
+    let display = processor.ctx.display();
+    let Some(deferred) = &display.overlay.deferred else { return false };
     match event {
         // The release may come before the decision.
         WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
         WindowEvent::CursorMoved { position, .. } => {
-            let cell = cell_at_physical(&size, position.x as f32, position.y as f32);
+            let (x, y) = (position.x as f32, position.y as f32);
+            let cell = cell_at_physical(&size, &display.row_offsets, x, y);
             cell != Some(deferred.press.cell)
         },
         WindowEvent::KeyboardInput { .. }
@@ -603,7 +606,8 @@ fn grid_press_at_pointer<T: EventListener, A: ActionContext<T>>(
     {
         return None;
     }
-    let cell = cell_at_physical(&size, position.x as f32, position.y as f32)?;
+    let (x, y) = (position.x as f32, position.y as f32);
+    let cell = cell_at_physical(&size, &display.row_offsets, x, y)?;
 
     let logical = position.to_logical::<f32>(scale_factor);
     Some(GridPress {
@@ -798,9 +802,13 @@ impl Overlay {
     }
 
     /// Visible terminal cell under the pointer, `None` while it is over egui.
-    pub(super) fn pointer_cell(&self, size: &SizeInfo) -> Option<Point<usize>> {
+    pub(super) fn pointer_cell(
+        &self,
+        size: &SizeInfo,
+        row_offsets: &RowOffsets,
+    ) -> Option<Point<usize>> {
         let position = self.pointer.filter(|_| !self.pointer_over)?;
-        cell_at_physical(size, position.x as f32, position.y as f32)
+        cell_at_physical(size, row_offsets, position.x as f32, position.y as f32)
     }
 }
 

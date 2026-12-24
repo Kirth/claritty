@@ -697,7 +697,8 @@ them, which tell Claritty where a shell is and when it is gone. Everything else
 these commands are used for is passed on to them as it is. Functions of the same
 name in the startup files take precedence.
 
-Changes apply to shells started afterwards.
+Changes apply to shells started afterwards, except for *indent* and
+*indent_levels*.
 
 *enabled* = _true_ | _false_
 
@@ -783,6 +784,23 @@ Changes apply to shells started afterwards.
 	the integration.
 
 	Default: _true_
+
+*indent* = _<float>_
+
+	Columns by which the rows of a shell are drawn further to the right than those of
+	the shell it was started from, up to _4.0_. Lines along the rows show the levels.
+	Full-screen programs are not moved.
+
+	The room for *indent_levels* of them is kept free at the right edge of the window at
+	all times, rounded up to whole columns. _0.0_ turns this off.
+
+	Default: _0.75_
+
+*indent_levels* = _<integer>_
+
+	Levels of shells after which rows are not moved any further, up to _15_.
+
+	Default: _4_
 
 # PROMPT
 
@@ -1054,7 +1072,7 @@ _CopyLastCommandOutput_ actions work independently of them.
 
 *map* = _"Auto"_ | _"Always"_ | _"Never"_
 
-	Show a map of the scrollback on top of the last column, with a mark for
+	Show a map of the scrollback at the right edge, with a mark for
 	every command: red if it failed, green if it succeeded, in the accent color
 	while it runs. Where there is no room for a mark each, failed commands win.
 	A frame shows which part is on the screen.

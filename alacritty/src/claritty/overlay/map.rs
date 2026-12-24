@@ -4,9 +4,10 @@
 //! ended. A frame shows which part is on the screen. Clicking a mark scrolls to its command,
 //! dragging scrolls like a scroll bar does, and a card names the command under the pointer.
 //!
-//! The gutter lies on top of the last column, so the terminal is not resized when it shows. Unlike
-//! the decorations of blocks it takes the pointer: nothing done there reaches the terminal. Layers
-//! registered later keep clear of it, see [`OverlayLayer::reserved_columns`].
+//! The gutter is in the space for [indented rows](crate::claritty::row_offsets), or on top of the
+//! last column without that, so the terminal is not resized when it shows. Unlike the decorations of
+//! blocks it takes the pointer: nothing done there reaches the terminal. Layers registered later
+//! keep clear of it, see [`OverlayLayer::reserved_columns`].
 //!
 //! # When it shows
 //!
@@ -53,6 +54,7 @@ use crate::claritty::overlay::links::{self, format_age};
 use crate::claritty::overlay::{
     BlocksConfig, FrameInfo, GridPress, OverlayAction, OverlayLayer, Theme,
 };
+use crate::claritty::row_offsets::RowOffsets;
 use crate::config::UiConfig;
 use crate::event::EventProxy;
 use crate::input::ActionContext;
@@ -265,9 +267,10 @@ struct Gutter {
 }
 
 impl Gutter {
-    /// The last columns and the padding next to them. `skip` rows at the top are left free.
+    /// The last columns before the padding, and some of that. `skip` rows at the top are left free.
     fn new(frame: &FrameInfo, columns: usize, skip: usize) -> Self {
-        let right = frame.padding_x + frame.columns as f32 * frame.cell_width;
+        let grid = frame.padding_x + frame.columns as f32 * frame.cell_width;
+        let right = grid + frame.reserved_width;
         let x = (right - columns as f32 * frame.cell_width).round();
         // Much padding would only make it wide.
         let padding = (frame.width - right).clamp(0., frame.cell_width);
@@ -347,9 +350,15 @@ pub struct MapLayer {
     drawn: bool,
 
     viewport: Viewport,
-    /// Rows at the top that are left free, and columns of the terminal.
+    /// Rows at the top that are left free.
     skip: usize,
-    terminal_columns: usize,
+    /// Which cells are below the map: those that reach further to the right than `free`, in pixels
+    /// from the start of the grid.
+    row_offsets: RowOffsets,
+    free: f32,
+    cell_width: f32,
+    /// How many of them are in a row that is not indented.
+    covered_columns: usize,
 
     map: Map,
     /// What `map` was made from.
@@ -434,9 +443,13 @@ impl MapLayer {
         // The terminal shows a position indicator in the top right corner.
         let indicator = frame.search_active || term.mode().contains(TermMode::VI);
         self.skip = usize::from(indicator);
-        self.terminal_columns = frame.columns;
 
         let gutter = Gutter::new(frame, self.columns(), self.skip);
+        self.row_offsets.clone_from(&frame.row_offsets);
+        self.free = gutter.x - frame.padding_x;
+        self.cell_width = frame.cell_width;
+        let free_columns = (self.free / self.cell_width).floor() as usize;
+        self.covered_columns = frame.columns.saturating_sub(free_columns);
         let min_mark = ((MIN_MARK * frame.pixels_per_point).round() as usize).max(1);
         let track =
             Track { height: gutter.height as usize, min_mark, rows: history + term.screen_lines() };
@@ -760,11 +773,13 @@ impl OverlayLayer for MapLayer {
     fn covers(&self, cell: Point<usize>) -> bool {
         self.shown
             && cell.line >= self.skip
-            && cell.column.0 + self.columns() >= self.terminal_columns
+            && f32::from(self.row_offsets.get(cell.line))
+                + (cell.column.0 + 1) as f32 * self.cell_width
+                > self.free
     }
 
     fn reserved_columns(&self) -> usize {
-        if self.shown { self.columns() } else { 0 }
+        if self.shown { self.covered_columns } else { 0 }
     }
 
     /// Before the first frame with the map egui does not know that it is there.
@@ -997,6 +1012,11 @@ mod tests {
         let gutter = Gutter::new(&frame, 1, 0);
         assert_eq!(gutter, Gutter { x: 398., y: 6., width: 18., height: 200. });
         assert_eq!(Gutter::new(&frame, 2, 1), Gutter { x: 388., y: 26., width: 28., height: 180. });
+        // In the space for indented rows.
+        frame.reserved_width = 30.;
+        frame.width = 446.;
+        assert_eq!(Gutter::new(&frame, 1, 0), Gutter { x: 428., y: 6., width: 18., height: 200. });
+        frame.reserved_width = 0.;
         // At most a column of padding.
         frame.width = 500.;
         assert_eq!(Gutter::new(&frame, 1, 0).width, 20.);

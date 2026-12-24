@@ -37,6 +37,7 @@ use alacritty_terminal::term::{
 use alacritty_terminal::vte::ansi::{CursorShape, NamedColor};
 
 use crate::claritty::overlay::{BarPosition, CellRange, Overlay};
+use crate::claritty::row_offsets::RowOffsets;
 use crate::config::UiConfig;
 use crate::config::debug::RendererPreference;
 use crate::config::font::Font;
@@ -171,6 +172,9 @@ pub struct SizeInfo<T = f32> {
     /// Vertical window padding below the grid, without anything drawn there.
     padding_bottom: T,
 
+    /// Space at the right of the grid for rows that Claritty indents.
+    reserved_width: T,
+
     /// Position and height of Claritty's status bar, which is on neither if it has no height.
     status_bar: (T, T),
 
@@ -191,6 +195,7 @@ impl From<SizeInfo<f32>> for SizeInfo<u32> {
             padding_x: size_info.padding_x as u32,
             padding_y: size_info.padding_y as u32,
             padding_bottom: size_info.padding_bottom as u32,
+            reserved_width: size_info.reserved_width as u32,
             status_bar: (size_info.status_bar.0 as u32, size_info.status_bar.1 as u32),
             screen_lines: size_info.screen_lines,
             columns: size_info.columns,
@@ -244,6 +249,11 @@ impl<T: Clone + Copy> SizeInfo<T> {
     pub fn padding_bottom(&self) -> T {
         self.padding_bottom
     }
+
+    #[inline]
+    pub fn reserved_width(&self) -> T {
+        self.reserved_width
+    }
 }
 
 impl SizeInfo<f32> {
@@ -276,10 +286,18 @@ impl SizeInfo<f32> {
             padding_x: padding_x.floor(),
             padding_y: padding_y.floor(),
             padding_bottom: padding_y.floor(),
+            reserved_width: 0.,
             status_bar: (0., 0.),
             screen_lines,
             columns,
         }
+    }
+
+    /// Take columns from the right of the grid, as space for indented rows.
+    pub fn reserve_columns(&mut self, count: usize) {
+        let columns = cmp::max(self.columns.saturating_sub(count), MIN_COLUMNS);
+        self.reserved_width += self.columns.saturating_sub(columns) as f32 * self.cell_width;
+        self.columns = columns;
     }
 
     /// Take a row from the grid for Claritty's status bar.
@@ -402,6 +420,9 @@ pub struct Display {
 
     pub size_info: SizeInfo,
 
+    /// Where the rows of the grid are, as of the last frame.
+    pub row_offsets: RowOffsets,
+
     /// Hint highlighted by the mouse.
     pub highlighted_hint: Option<HintMatch>,
     /// Frames since hint highlight was created.
@@ -520,6 +541,7 @@ impl Display {
             padding.1,
             config.window.dynamic_padding && config.window.dimensions().is_none(),
         );
+        size_info.reserve_columns(config.scopes.indent_columns());
         if let Some(position) = config.status_bar.reserved() {
             size_info.reserve_status_bar(position);
         }
@@ -593,6 +615,7 @@ impl Display {
             glyph_cache,
             hint_state,
             size_info,
+            row_offsets: RowOffsets::NONE,
             font_size,
             window,
             overlay: Overlay::new(config),
@@ -769,6 +792,8 @@ impl Display {
             config.window.dynamic_padding,
         );
 
+        new_size.reserve_columns(config.scopes.indent_columns());
+
         // From the edge of the window: status bar, message bar, search, grid.
         if let Some(position) = self.overlay.status_bar_position() {
             new_size.reserve_status_bar(position);
@@ -916,6 +941,7 @@ impl Display {
             vi_cursor_point.and_then(|cursor| term::point_to_viewport(display_offset, cursor));
         self.damage_tracker.damage_vi_cursor(vi_cursor_viewport_point);
         self.damage_tracker.damage_selection(selection_range, display_offset);
+        self.damage_tracker.damage_moved_rows(&size_info, &self.row_offsets);
 
         // Make sure this window's OpenGL context is active.
         self.make_current();
@@ -939,8 +965,11 @@ impl Display {
             let highlighted_hint = &self.highlighted_hint;
             let vi_highlighted_hint = &self.vi_highlighted_hint;
             let damage_tracker = &mut self.damage_tracker;
+            let row_offsets = &self.row_offsets;
 
             let cells = grid_cells.into_iter().map(|mut cell| {
+                cell.offset = row_offsets.get(cell.point.line);
+
                 // Underline hints hovered by mouse or vi mode cursor.
                 if has_highlighted_hint {
                     let point = term::viewport_to_point(display_offset, cell.point);
@@ -968,7 +997,7 @@ impl Display {
             self.renderer.draw_cells(&size_info, glyph_cache, cells);
         }
 
-        let mut rects = lines.rects(&metrics, &size_info);
+        let mut rects = lines.rects(&metrics, &size_info, &self.row_offsets);
 
         if let Some(vi_cursor_point) = vi_cursor_point {
             // Indicate vi mode by showing the cursor's position in the top right corner.
@@ -983,7 +1012,8 @@ impl Display {
         };
 
         // Draw cursor.
-        rects.extend(cursor.rects(&size_info, config.cursor.thickness()));
+        let thickness = config.cursor.thickness();
+        rects.extend(cursor.rects(&size_info, &self.row_offsets, thickness));
 
         // Push visual bell after url/underline/strikeout rects.
         let visual_bell_intensity = self.visual_bell.intensity();
@@ -1023,7 +1053,7 @@ impl Display {
                     let cursor_width = NonZeroU32::new(1).unwrap();
                     let cursor =
                         RenderableCursor::new(Point::new(line, column), shape, fg, cursor_width);
-                    rects.extend(cursor.rects(&size_info, config.cursor.thickness()));
+                    rects.extend(cursor.rects(&size_info, &self.row_offsets, thickness));
                 }
 
                 Some(Point::new(line, column))
@@ -1090,6 +1120,7 @@ impl Display {
                     bg,
                     message_text.chars(),
                     &size_info,
+                    &self.row_offsets,
                     glyph_cache,
                 );
             }
@@ -1189,7 +1220,7 @@ impl Display {
         }
 
         // Find highlighted hint at mouse position.
-        let point = mouse.point(&self.size_info, term.grid().display_offset());
+        let point = mouse.point(&self.size_info, &self.row_offsets, term.grid().display_offset());
         let highlighted_hint = hint::highlighted_at(term, config, point, modifiers);
 
         // Update cursor shape.
@@ -1234,7 +1265,7 @@ impl Display {
             Some(preedit) => preedit,
             None => {
                 // In case we don't have preedit, just set the popup point.
-                self.window.update_ime_position(point, &self.size_info);
+                self.window.update_ime_position(point, &self.size_info, &self.row_offsets);
                 return;
             },
         };
@@ -1272,6 +1303,7 @@ impl Display {
             bg,
             visible_text.chars(),
             &self.size_info,
+            &self.row_offsets,
             glyph_cache,
         );
 
@@ -1284,7 +1316,12 @@ impl Display {
 
         // Add underline for preedit text.
         let underline = RenderLine { start, end, color: fg };
-        rects.extend(underline.rects(Flags::UNDERLINE, &metrics, &self.size_info));
+        rects.extend(underline.rects(
+            Flags::UNDERLINE,
+            &metrics,
+            &self.size_info,
+            &self.row_offsets,
+        ));
 
         let ime_popup_point = match preedit.cursor_end_offset {
             Some(cursor_end_offset) => {
@@ -1302,13 +1339,14 @@ impl Display {
                 );
                 let cursor_point = Point::new(point.line, cursor_column);
                 let cursor = RenderableCursor::new(cursor_point, shape, fg, width);
-                rects.extend(cursor.rects(&self.size_info, config.cursor.thickness()));
+                let thickness = config.cursor.thickness();
+                rects.extend(cursor.rects(&self.size_info, &self.row_offsets, thickness));
                 cursor_point
             },
             _ => end,
         };
 
-        self.window.update_ime_position(ime_popup_point, &self.size_info);
+        self.window.update_ime_position(ime_popup_point, &self.size_info, &self.row_offsets);
     }
 
     /// Format search regex to account for the cursor and fullwidth characters.
@@ -1395,7 +1433,15 @@ impl Display {
             // Damage the uri preview for the next frame as well.
             self.damage_tracker.next_frame().damage_line(damage);
 
-            self.renderer.draw_string(point, fg, bg, uri, &self.size_info, &mut self.glyph_cache);
+            self.renderer.draw_string(
+                point,
+                fg,
+                bg,
+                uri,
+                &self.size_info,
+                &self.row_offsets,
+                &mut self.glyph_cache,
+            );
         }
     }
 
@@ -1417,6 +1463,7 @@ impl Display {
             bg,
             text.chars(),
             &self.size_info,
+            &self.row_offsets,
             &mut self.glyph_cache,
         );
     }
@@ -1439,7 +1486,15 @@ impl Display {
         self.damage_tracker.next_frame().damage_line(damage);
 
         let glyph_cache = &mut self.glyph_cache;
-        self.renderer.draw_string(point, fg, bg, timing.chars(), &self.size_info, glyph_cache);
+        self.renderer.draw_string(
+            point,
+            fg,
+            bg,
+            timing.chars(),
+            &self.size_info,
+            &self.row_offsets,
+            glyph_cache,
+        );
     }
 
     /// Draw an indicator for the position of a line in history.
@@ -1468,7 +1523,15 @@ impl Display {
         // Do not render anything if it would obscure the vi mode cursor.
         if obstructed_column.is_none_or(|obstructed_column| obstructed_column < column) {
             let glyph_cache = &mut self.glyph_cache;
-            self.renderer.draw_string(point, fg, bg, text.chars(), &self.size_info, glyph_cache);
+            self.renderer.draw_string(
+                point,
+                fg,
+                bg,
+                text.chars(),
+                &self.size_info,
+                &self.row_offsets,
+                glyph_cache,
+            );
         }
     }
 
@@ -1721,7 +1784,8 @@ fn window_size(
 ) -> PhysicalSize<u32> {
     let padding = config.window.padding(scale_factor);
 
-    let grid_width = cell_width * dimensions.columns.max(MIN_COLUMNS) as f32;
+    let columns = dimensions.columns.max(MIN_COLUMNS) + config.scopes.indent_columns();
+    let grid_width = cell_width * columns as f32;
     let status_bar_lines = usize::from(config.status_bar.reserved().is_some());
     let lines = dimensions.lines.max(MIN_SCREEN_LINES) + status_bar_lines;
     let grid_height = cell_height * lines as f32;

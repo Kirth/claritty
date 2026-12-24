@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthChar;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::term::cell::Flags;
 
+use crate::claritty::row_offsets::RowOffsets;
 use crate::config::debug::RendererPreference;
 use crate::display::SizeInfo;
 use crate::display::color::Rgb;
@@ -199,8 +200,10 @@ impl Renderer {
         bg: Rgb,
         string_chars: impl Iterator<Item = char>,
         size_info: &SizeInfo,
+        row_offsets: &RowOffsets,
         glyph_cache: &mut GlyphCache,
     ) {
+        let offset = row_offsets.get(point.line);
         let mut wide_char_spacer = false;
         let cells = string_chars.enumerate().filter_map(|(i, character)| {
             let flags = if wide_char_spacer {
@@ -216,6 +219,7 @@ impl Renderer {
 
             Some(RenderableCell {
                 point: Point::new(point.line, point.column + i),
+                offset,
                 character,
                 extra: None,
                 flags,

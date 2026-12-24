@@ -3,6 +3,7 @@
 use crate::ConfigMonitor;
 use crate::claritty::overlay;
 use crate::claritty::recorder::History;
+use crate::claritty::row_offsets::RowOffsets;
 use glutin::config::GetGlConfig;
 use std::borrow::Cow;
 use std::cmp::min;
@@ -742,6 +743,11 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
         self.display.size_info
     }
 
+    #[inline]
+    fn row_offsets(&self) -> &RowOffsets {
+        &self.display.row_offsets
+    }
+
     fn scroll(&mut self, scroll: Scroll) {
         let old_offset = self.terminal.grid().display_offset() as i32;
 
@@ -764,7 +770,9 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
             || self.mouse.right_button_state == ElementState::Pressed
         {
             let display_offset = self.terminal.grid().display_offset();
-            let point = self.mouse.point(&self.size_info(), display_offset);
+            let size_info = self.size_info();
+            self.display.row_offsets.update(self.terminal, &size_info, &self.config.scopes);
+            let point = self.mouse.point(&size_info, &self.display.row_offsets, display_offset);
             self.update_selection(point, self.mouse.cell_side);
         }
 
@@ -1326,7 +1334,7 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
 
         // Load mouse point, treating message bar and padding as the closest cell.
         let display_offset = self.terminal().grid().display_offset();
-        let point = self.mouse().point(&self.size_info(), display_offset);
+        let point = self.mouse().point(&self.size_info(), self.row_offsets(), display_offset);
 
         let cell_side = self.mouse().cell_side;
 
@@ -1845,8 +1853,9 @@ impl Mouse {
     /// If the coordinates are outside of the terminal grid, like positions inside the padding, the
     /// coordinates will be clamped to the closest grid coordinates.
     #[inline]
-    pub fn point(&self, size: &SizeInfo, display_offset: usize) -> Point {
-        let col = self.x.saturating_sub(size.padding_x() as usize) / (size.cell_width() as usize);
+    pub fn point(&self, size: &SizeInfo, offsets: &RowOffsets, display_offset: usize) -> Point {
+        let x = offsets.unshift(size, self.x as f32, self.y as f32) as usize;
+        let col = x.saturating_sub(size.padding_x() as usize) / (size.cell_width() as usize);
         let col = min(Column(col), size.last_column());
 
         let line = self.y.saturating_sub(size.padding_y() as usize) / (size.cell_height() as usize);

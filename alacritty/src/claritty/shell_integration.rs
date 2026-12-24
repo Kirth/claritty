@@ -166,8 +166,14 @@ impl Default for PromptConfig {
     }
 }
 
+/// Most columns a scope can be indented by.
+const MAX_INDENT: f32 = 4.;
+
+/// Most levels of scopes that can be told apart by their indentation.
+const MAX_INDENT_LEVELS: usize = 15;
+
 /// `[scopes]` config section: shells started from other shells.
-#[derive(ConfigDeserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(ConfigDeserialize, Serialize, Clone, Debug, PartialEq)]
 pub struct ScopesConfig {
     /// Have the shell announce the shells it starts.
     pub enabled: bool,
@@ -204,6 +210,30 @@ pub struct ScopesConfig {
 
     /// Print the message of the day of other hosts, which servers do not with the integration.
     pub remote_motd: bool,
+
+    /// Columns to move the rows of a shell to the right, compared to those of the one around it.
+    indent: f32,
+
+    /// How many shells inside of each other are moved further.
+    indent_levels: usize,
+}
+
+impl ScopesConfig {
+    /// Columns to move rows by for every level, `0.` to leave all of them where they are.
+    pub fn indent(&self) -> f32 {
+        let indent = if self.indent.is_nan() { 0. } else { self.indent.clamp(0., MAX_INDENT) };
+        if self.indent_levels == 0 { 0. } else { indent }
+    }
+
+    /// Levels behind which rows are not moved any further.
+    pub fn indent_levels(&self) -> usize {
+        self.indent_levels.min(MAX_INDENT_LEVELS)
+    }
+
+    /// Columns to keep free for moving rows.
+    pub fn indent_columns(&self) -> usize {
+        (self.indent() * self.indent_levels() as f32).ceil() as usize
+    }
 }
 
 impl Default for ScopesConfig {
@@ -221,6 +251,8 @@ impl Default for ScopesConfig {
             remote_exclude: Vec::new(),
             remote_remember_failures: true,
             remote_motd: true,
+            indent: 0.75,
+            indent_levels: 4,
         }
     }
 }

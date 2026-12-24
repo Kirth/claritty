@@ -282,8 +282,8 @@ impl Drop for RenderApi<'_> {
 #[derive(Debug)]
 #[repr(C)]
 struct InstanceData {
-    // Coords.
-    col: u16,
+    // Left edge in pixels, and line.
+    x: u16,
     row: u16,
 
     // Glyph offset.
@@ -339,7 +339,7 @@ impl TextRenderBatch for Batch {
         self.len() == 0
     }
 
-    fn add_item(&mut self, cell: &RenderableCell, glyph: &Glyph, _: &SizeInfo) {
+    fn add_item(&mut self, cell: &RenderableCell, glyph: &Glyph, size_info: &SizeInfo) {
         if self.is_empty() {
             self.tex = glyph.tex_id;
         }
@@ -349,7 +349,7 @@ impl TextRenderBatch for Batch {
         cell_flags.set(RenderingGlyphFlags::WIDE_CHAR, cell.flags.contains(Flags::WIDE_CHAR));
 
         self.instances.push(InstanceData {
-            col: cell.point.column.0 as u16,
+            x: (cell.point.column.0 as f32 * size_info.cell_width()) as u16 + cell.offset,
             row: cell.point.line as u16,
 
             top: glyph.top,

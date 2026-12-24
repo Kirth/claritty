@@ -299,6 +299,7 @@ impl WindowContext {
             || window_config.dynamic_padding != self.config.window.dynamic_padding
             || window_config.resize_increments != self.config.window.resize_increments
             || old_config.status_bar != self.config.status_bar
+            || old_config.scopes.indent_columns() != self.config.scopes.indent_columns()
         {
             self.display.pending_update.dirty = true;
         }
@@ -400,7 +401,15 @@ impl WindowContext {
         let font_size = self.display.font_size;
         self.display.overlay.terminal_hint = self.display.highlighted_hint.is_some();
         let search_active = self.search_state.regex().is_some();
-        self.display.overlay.prepare(&terminal, &size_info, scale_factor, font_size, search_active);
+        self.display.row_offsets.update(&terminal, &size_info, &self.config.scopes);
+        self.display.overlay.prepare(
+            &terminal,
+            &size_info,
+            &self.display.row_offsets,
+            scale_factor,
+            font_size,
+            search_active,
+        );
         self.display.draw(
             terminal,
             scheduler,
@@ -487,6 +496,9 @@ impl WindowContext {
         }
 
         if self.dirty || self.mouse.hint_highlight_dirty {
+            // The next frame has what is under the mouse then.
+            let size_info = self.display.size_info;
+            self.display.row_offsets.update(&terminal, &size_info, &self.config.scopes);
             self.dirty |= self.display.update_highlighted_hints(
                 &terminal,
                 &self.config,

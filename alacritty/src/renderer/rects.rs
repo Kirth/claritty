@@ -9,6 +9,7 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Point};
 use alacritty_terminal::term::cell::Flags;
 
+use crate::claritty::row_offsets::RowOffsets;
 use crate::display::SizeInfo;
 use crate::display::color::Rgb;
 use crate::display::content::RenderableCell;
@@ -52,18 +53,35 @@ pub enum RectKind {
 }
 
 impl RenderLine {
-    pub fn rects(&self, flag: Flags, metrics: &Metrics, size: &SizeInfo) -> Vec<RenderRect> {
+    pub fn rects(
+        &self,
+        flag: Flags,
+        metrics: &Metrics,
+        size: &SizeInfo,
+        offsets: &RowOffsets,
+    ) -> Vec<RenderRect> {
         let mut rects = Vec::new();
 
         let mut start = self.start;
         while start.line < self.end.line {
             let end = Point::new(start.line, size.last_column());
+            let first = rects.len();
             Self::push_rects(&mut rects, metrics, size, flag, start, end, self.color);
+            Self::shift(&mut rects[first..], offsets.get(start.line));
             start = Point::new(start.line + 1, Column(0));
         }
+        let first = rects.len();
         Self::push_rects(&mut rects, metrics, size, flag, start, self.end, self.color);
+        Self::shift(&mut rects[first..], offsets.get(start.line));
 
         rects
+    }
+
+    /// Move rects along with their row.
+    fn shift(rects: &mut [RenderRect], offset: u16) {
+        for rect in rects {
+            rect.x += f32::from(offset);
+        }
     }
 
     /// Push all rects required to draw the cell's line.
@@ -168,11 +186,16 @@ impl RenderLines {
     }
 
     #[inline]
-    pub fn rects(&self, metrics: &Metrics, size: &SizeInfo) -> Vec<RenderRect> {
+    pub fn rects(
+        &self,
+        metrics: &Metrics,
+        size: &SizeInfo,
+        offsets: &RowOffsets,
+    ) -> Vec<RenderRect> {
         self.inner
             .iter()
             .flat_map(|(flag, lines)| {
-                lines.iter().flat_map(move |line| line.rects(*flag, metrics, size))
+                lines.iter().flat_map(move |line| line.rects(*flag, metrics, size, offsets))
             })
             .collect()
     }

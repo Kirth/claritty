@@ -473,14 +473,14 @@ impl BlocksLayer {
         painter.rect_filled(bar, 0., look.raised);
         painter.hline(bar.x_range(), bar.max.y - 0.5, Stroke::new(1., look.border));
         painter.rect_filled(
-            look.stripe.with_min_y(0.).with_max_y(bar.max.y),
+            look.stripe(frame, 0).with_min_y(0.).with_max_y(bar.max.y),
             0.,
             header.status.color(theme),
         );
 
         // At least half of the header is for the command.
         let mut space = row.with_max_x(look.right);
-        space.min.x = space.min.x.max(look.stripe.max.x + 2.);
+        space.min.x = space.min.x.max(look.stripe(frame, 0).max.x + 2.);
         let chips = self.chips(painter, look, header.status);
         let widths: Vec<_> = chips.iter().map(Chip::width).collect();
         let count = fit(&widths, space.width() / 2.);
@@ -668,15 +668,16 @@ impl OverlayLayer for BlocksLayer {
                 frame.columns,
             ));
 
+            let stripe = look.stripe(frame, block.first);
             if block.status.is_failure() {
-                let tint = rows.with_min_x(look.stripe.min.x).with_max_x(frame.screen_rect().max.x);
+                let tint = rows.with_min_x(stripe.min.x).with_max_x(frame.screen_rect().max.x);
                 painter.rect_filled(tint, 0., look.tint);
             }
 
             // Keep stripes of successive blocks apart.
             let top = if block.starts { rows.min.y + 1. } else { rows.min.y };
             let bottom = rows.max.y - 1.;
-            let stripe = look.stripe.with_min_y(top).with_max_y(bottom);
+            let stripe = stripe.with_min_y(top).with_max_y(bottom);
             painter.rect_filled(stripe, 0., block.status.color(&frame.theme));
 
             let Some(row) = &block.command_row else { continue };
@@ -954,9 +955,6 @@ fn is_text(cell: &Cell) -> bool {
 
 /// Colors and sizes derived from the frame.
 pub(super) struct Look {
-    /// Horizontal extent of the stripe, as a rectangle over the whole window.
-    pub(super) stripe: Rect,
-
     /// Right end of the chips.
     pub(super) right: f32,
 
@@ -984,12 +982,10 @@ impl Look {
         let grid = frame.grid_rect();
         let cell = frame.cell_size();
 
-        let (x, width) = stripe_position(grid.min.x);
         let mut font = theme.monospace.clone();
         font.size *= 0.85;
 
         Self {
-            stripe: Rect::from_min_max(pos2(x, 0.), pos2(x + width, screen.max.y)),
             right: match frame.reserved_columns {
                 0 => grid.max.x.min(screen.max.x - CHIP_MARGIN),
                 columns => grid.max.x - columns as f32 * cell.x - CHIP_MARGIN,
@@ -1008,6 +1004,12 @@ impl Look {
             running_border: theme.accent,
             tint: theme.red().gamma_multiply(0.07),
         }
+    }
+
+    /// Horizontal extent of the stripe next to a row, as a rectangle over the whole window.
+    pub(super) fn stripe(&self, frame: &FrameInfo, line: usize) -> Rect {
+        let (x, width) = stripe_position(frame.span_rect(line, 0, 0).min.x);
+        frame.screen_rect().with_min_x(x).with_max_x(x + width)
     }
 
     pub(super) fn chip(
@@ -1049,7 +1051,7 @@ fn buttons_id() -> Id {
 }
 
 /// Painter below all other egui areas, whose shapes do not take pointer input.
-fn background_painter(ctx: &egui::Context) -> Painter {
+pub(super) fn background_painter(ctx: &egui::Context) -> Painter {
     ctx.layer_painter(LayerId::new(Order::Background, Id::unique("claritty-blocks")))
 }
 
@@ -1068,7 +1070,7 @@ fn draw_chips(painter: &Painter, look: &Look, chips: &[Chip], space: Rect) -> f3
 }
 
 /// Left edge and width of the stripe for a window padding, in points.
-fn stripe_position(padding: f32) -> (f32, f32) {
+pub(super) fn stripe_position(padding: f32) -> (f32, f32) {
     if padding >= STRIPE_WIDTH + 2. {
         // Next to the text.
         (padding - STRIPE_WIDTH - 2., STRIPE_WIDTH)
