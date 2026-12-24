@@ -838,6 +838,7 @@ mod tests {
             state: BlockState::Finished,
             exit_code: Some(exit_code),
             first: Line(first),
+            context: None,
             prompt: Some(Line(first)),
             last: Line(last),
         }
@@ -1161,6 +1162,31 @@ mod tests {
         assert_eq!(jump(Direction::Right), Some(12));
         // The bottom, as the last one is on the last screen.
         assert_eq!(jump(Direction::Right), Some(31));
+    }
+
+    #[test]
+    fn context_rows_are_scrolled_to_the_top() {
+        // The block that starts on row 4 has a context row there, its prompt is on row 5.
+        let context = "\x1b]133;P;k=c\x07\r\n";
+        let text = [command(3, 0), context.into(), command(3, 1), command(3, 0).repeat(7)];
+        let mut term = term(&text.concat());
+        let history = term.history_size() as i32;
+        let mut layer = layer(MapMode::Always);
+        layer.update(&term, &frame(&term));
+        let extent = layer.map.extents[1];
+        assert_eq!(extent.first, Line(4 - history));
+        assert_eq!(extent.prompt, Some(Line(5 - history)));
+        let rows = (history + 10) as f32;
+        assert_eq!(layer.click(6. / rows * 200., 200., 2, 8.), history - 4);
+
+        assert_eq!(failed_jump(&term, Direction::Left), Some((Line(4 - history), history - 4)));
+        term.scroll_display(Scroll::Top);
+        let (target, delta) = failed_jump(&term, Direction::Right).unwrap();
+        assert_eq!((target, delta), (Line(4 - history), -4));
+        term.scroll_display(Scroll::Delta(delta));
+        // It is not found again from there.
+        assert_eq!(failed_jump(&term, Direction::Right), None);
+        assert_eq!(failed_jump(&term, Direction::Left), None);
     }
 
     #[test]

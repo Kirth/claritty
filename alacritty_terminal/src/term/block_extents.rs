@@ -22,6 +22,9 @@ pub struct BlockExtent {
     /// First line of the block that is left in the grid.
     pub first: Line,
 
+    /// The empty line in front of the prompt that shows the context, if there is one.
+    pub context: Option<Line>,
+
     /// First line of the prompt as it was last drawn, `None` if there is none left.
     pub prompt: Option<Line>,
 
@@ -32,9 +35,7 @@ pub struct BlockExtent {
 impl BlockExtent {
     /// The line to have at the top for reading the block from its start.
     pub fn top(&self) -> Line {
-        // TODO(context rows): this has to be the context row, if the block has one. Take it from a
-        // field set where `block_extents` looks for the prompt.
-        self.prompt.unwrap_or(self.first)
+        self.context.or(self.prompt).unwrap_or(self.first)
     }
 }
 
@@ -88,6 +89,7 @@ impl<T> Term<T> {
                     state: BlockState::Abandoned,
                     exit_code: None,
                     first: line,
+                    context: None,
                     prompt: None,
                     last: end,
                 });
@@ -96,13 +98,20 @@ impl<T> Term<T> {
             let Some(extent) = extents.last_mut() else { continue };
             start = start.min(point);
             // Whatever is marked here belongs to the block, so it starts here at the latest. Only
-            // the prompt matters otherwise, any other kind of mark says nothing about where it is.
-            //
-            // TODO(context rows): remember the line of the first `RowKind::Context` that is not
-            // continued. Prompts above it are earlier drawings, do not take them for the prompt.
+            // the prompt and its context row matter otherwise, output says nothing about where they
+            // are.
             extent.first = line;
-            if mark.kind == RowKind::Prompt && !mark.continued && line <= extent.last {
-                extent.prompt.get_or_insert(line);
+            match mark.kind {
+                RowKind::Context if !mark.continued => {
+                    extent.context.get_or_insert(line);
+                },
+                // Prompts above the context row are earlier drawings.
+                RowKind::Prompt
+                    if !mark.continued && extent.context.is_none() && line <= extent.last =>
+                {
+                    extent.prompt.get_or_insert(line);
+                },
+                _ => (),
             }
         }
         extents.reverse();
@@ -116,6 +125,7 @@ impl<T> Term<T> {
                 .or_else(|| self.blocks().get(extent.id));
             let Some(block) = block.filter(|_| extent.first <= extent.last) else { return false };
             (extent.state, extent.exit_code) = (block.state, block.exit_code);
+            extent.context = extent.context.filter(|context| *context <= extent.last);
             true
         });
     }
@@ -169,6 +179,7 @@ mod tests {
     use crate::vte::ansi::Processor;
 
     const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
+    const CONTEXT: &str = "\x1b]133;P;k=c\x07\r\n";
 
     struct Harness {
         term: Term<VoidListener>,
@@ -209,6 +220,7 @@ mod tests {
                         state: block.state,
                         exit_code: block.exit_code,
                         first: lines.start,
+                        context: lines.context,
                         prompt: lines.prompt,
                         last: lines.end,
                     });
@@ -263,6 +275,30 @@ mod tests {
     }
 
     #[test]
+    fn context_rows_are_the_top() {
+        let mut harness = Harness::new(20, 10, 100);
+        harness.run("a\r\n", 0);
+        harness.feed(CONTEXT);
+        harness.run("b\r\n", 1);
+        harness.run("", 0);
+        harness.check();
+        let extents = harness.extents();
+        assert_eq!(extents.len(), 3);
+        assert_eq!((extents[0].top(), extents[0].last), (Line(0), Line(1)));
+        assert_eq!((extents[1].context, extents[1].prompt), (Some(Line(2)), Some(Line(3))));
+        assert_eq!((extents[1].first, extents[1].top()), (Line(2), Line(2)));
+        assert_eq!((extents[2].context, extents[2].top()), (None, Line(5)));
+
+        // The prompt is drawn again further down, with its context row.
+        harness.feed(&format!("{CONTEXT}{PROMPT}\r\n{CONTEXT}{PROMPT}"));
+        harness.check();
+        let extents = harness.extents();
+        assert_eq!(extents.len(), 4);
+        assert_eq!((extents[3].context, extents[3].prompt), (Some(Line(8)), Some(Line(9))));
+        assert_eq!((extents[3].first, extents[3].top()), (Line(6), Line(8)));
+    }
+
+    #[test]
     fn evicted_and_cleared() {
         let mut harness = Harness::new(20, 5, 10);
         harness.run(&"x\r\n".repeat(30), 0);
@@ -288,7 +324,7 @@ mod tests {
         };
         let mut harness = Harness::new(20, 8, 300);
         for _ in 0..600 {
-            match random(12) {
+            match random(14) {
                 0 => harness.feed("\x1b[H\x1b[2J"),
                 1 => harness.feed(&format!("{PROMPT}\r\n\x1b]133;D\x07")),
                 2 => {
@@ -297,6 +333,11 @@ mod tests {
                 },
                 3 => harness.run("no line feed", 1),
                 4 => harness.run(&"y\r\n".repeat(280), 0),
+                5 => harness.feed(&format!("{CONTEXT}{PROMPT}")),
+                6 => {
+                    harness.feed(CONTEXT);
+                    harness.run("x\r\n", 0);
+                },
                 _ => harness.run(&"x\r\n".repeat(random(20) as usize), random(2) as i32),
             }
             harness.check();

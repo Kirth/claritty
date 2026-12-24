@@ -1467,6 +1467,20 @@ mod tests {
     }
 
     #[test]
+    fn jumping_to_context_rows() {
+        let output = "x\r\n".repeat(6);
+        let context = "\x1b]133;P;k=c\x07\r\n";
+        let text = command("a", &output, 0) + context + &command("b", &output, 0) + PROMPT;
+        let mut term = term(20, 5, &text);
+        // The context row is row 7, above the prompt of "b".
+        let history = term.history_size() as i32;
+        let target = Line(7 - history);
+        assert_eq!(prompt_jump(&term, Direction::Left), Some((target, history - 7)));
+        term.scroll_display(Scroll::Top);
+        assert_eq!(prompt_jump(&term, Direction::Right), Some((target, -7)));
+    }
+
+    #[test]
     fn layer_follows_the_pointer() {
         let term = term(40, 10, &(command("a", "x\r\n", 0) + PROMPT));
         let mut layer = BlocksLayer::new(&UiConfig::default());
