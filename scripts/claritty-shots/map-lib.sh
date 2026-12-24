@@ -29,15 +29,16 @@ map_commands() {
 map_move() {
   log "map_move $1"
   be_mouse_move $(( (WIN_X + PAD_X + (GRID_COLS - 1) * CELL_W + CELL_W / 2) * ${POINTER_SCALE:-1} )) \
-    $(( (WIN_Y + PAD_Y + $1) * ${POINTER_SCALE:-1} ))
+    $(( (WIN_Y + $(map_top) + $1) * ${POINTER_SCALE:-1} ))
 }
 map_click() { map_move "$1"; be_button_down 1; be_button_up 1; }
+map_top() { echo $(( PAD_Y + BAR_LINES * BAR_TOP * CELL_H )); }
 map_height() { echo $(( GRID_LINES * CELL_H )); }
 
 # red_marks SHOT: height of the centre of every mark of a failed command, top to bottom.
 red_marks() {
   local scale=${POINTER_SCALE:-1}
-  magick "$OUT_DIR/$1.png" -crop "1x$(( $(map_height) * scale ))+$(( (WIN_W - 8) * scale ))+$(( PAD_Y * scale ))" \
+  magick "$OUT_DIR/$1.png" -crop "1x$(( $(map_height) * scale ))+$(( (WIN_W - 8) * scale ))+$(( $(map_top) * scale ))" \
     +repage -depth 8 rgb:- | od -An -v -tu1 -w3 | awk -v scale="$scale" '
       { red = $1 > 1.8 * $2 && $1 > 90 }
       red && !was { start = NR }
