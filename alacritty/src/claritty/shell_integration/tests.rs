@@ -24,6 +24,8 @@ use alacritty_terminal::vte::ansi::Processor;
 
 use super::*;
 
+mod prompt;
+
 /// Only bounds how long a failing test hangs, nothing waits for it to pass.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -271,8 +273,10 @@ fn oscs(output: &[u8]) -> Vec<Osc> {
     found
 }
 
+/// The marks but for the environment, which comes with every prompt.
 fn marks(output: &[u8]) -> Vec<ShellMark> {
     let mark = |osc| match osc {
+        Osc::Mark(ShellMark::Environment(_)) => None,
         Osc::Mark(mark) => Some(mark),
         Osc::Directory(_) => None,
     };
@@ -612,6 +616,14 @@ fn check_prompts(shell: &str, rc: &str, env: &[(&str, &str)], variants: &[(&str,
     });
 }
 
+/// The same with context rows, and with the prompt replaced.
+fn check_managed_prompts(shell: &str, rc: &str, variants: &[(&str, String, &str)]) {
+    check_prompts(shell, rc, &[(ENV_PROMPT, "user"), (ENV_CONTEXT_ROWS, "1")], variants);
+    let variants: Vec<_> = variants.iter().map(|(name, rc, _)| (*name, rc.clone(), "")).collect();
+    let env = [(ENV_PROMPT, "managed"), (ENV_PROMPT_SYMBOL, "M>"), (ENV_CONTEXT_ROWS, "1")];
+    check_prompts(shell, rc, &env, &variants);
+}
+
 #[test]
 fn zsh_prompt_input() {
     let variants = [
@@ -660,6 +672,7 @@ fn zsh_prompt_input() {
     ];
     let variants = variants.map(|(name, rc, right)| (name, format!("bindkey -e\n{rc}\n"), right));
     check_prompts("zsh", ".zshrc", &[], &variants);
+    check_managed_prompts("zsh", ".zshrc", &variants);
 }
 
 #[test]
@@ -672,6 +685,7 @@ fn bash_prompt_input() {
     ];
     let variants = variants.map(|(name, rc)| (name, format!("{rc}\n"), ""));
     check_prompts("bash", ".bashrc", &[], &variants);
+    check_managed_prompts("bash", ".bashrc", &variants);
 }
 
 #[test]
@@ -689,6 +703,7 @@ fn fish_prompt_input() {
     let rc = ".config/fish/config.fish";
     check_prompts("fish", rc, &[], &variants);
     check_prompts("fish", rc, &[("fish_features", "no-mark-prompt")], &variants);
+    check_managed_prompts("fish", rc, &variants);
 }
 
 /// A leading space keeps a command out of the history, so it has to be reported.

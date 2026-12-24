@@ -178,7 +178,7 @@ impl WindowContext {
         let mut pty_config = config.pty_config();
         options.terminal_options.override_pty_config(&mut pty_config);
         if options.terminal_options.command().is_none() {
-            shell_integration::inject(&config.shell_integration, config.shell(), &mut pty_config);
+            shell_integration::inject(&config, &mut pty_config);
         }
 
         let preserve_title = options.window_identity.title.is_some();

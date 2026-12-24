@@ -79,11 +79,20 @@ pub struct BlocksConfig {
 
     /// Show buttons while the pointer is on the row of a command.
     pub hover_actions: bool,
+
+    /// Have the shell leave a row for the directory, branch and environment when they change.
+    pub context_rows: bool,
 }
 
 impl Default for BlocksConfig {
     fn default() -> Self {
-        Self { enabled: true, chips: true, pinned_header: true, hover_actions: true }
+        Self {
+            enabled: true,
+            chips: true,
+            pinned_header: true,
+            hover_actions: true,
+            context_rows: true,
+        }
     }
 }
 

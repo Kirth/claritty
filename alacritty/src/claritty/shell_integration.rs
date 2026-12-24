@@ -23,6 +23,12 @@
 //!   environment it stops the scripts from loading, also when sourced by hand.
 //! - `CLARITTY_SHELL_INTEGRATION_DIR` is set for shells Claritty injected into: the directory
 //!   holding `claritty.bash`, `claritty.zsh` and `claritty.fish`.
+//! - `CLARITTY_PROMPT` is `managed` when the scripts are to replace the prompt. Anything else, at
+//!   any prompt, leaves the prompt to the user. `0` in Claritty's environment is passed on.
+//! - `CLARITTY_PROMPT_SYMBOL`, `CLARITTY_PROMPT_SYMBOL_ROOT`, `CLARITTY_PROMPT_ACCENT` and
+//!   `CLARITTY_PROMPT_ERROR` are the symbols and colors (SGR parameters) of the managed prompt.
+//! - `CLARITTY_CONTEXT_ROWS` is `1` when the scripts are to print an empty row above the prompt
+//!   whenever the context changed.
 //! - `CLARITTY_SI_*` variables carry what the injection changed to the scripts, which remove
 //!   them during startup. They are private.
 
@@ -41,7 +47,8 @@ use serde::Serialize;
 use alacritty_config_derive::ConfigDeserialize;
 use alacritty_terminal::tty::{Options as PtyOptions, Shell};
 
-use crate::config::ui_config::Program;
+use crate::claritty::overlay::Theme;
+use crate::config::UiConfig;
 
 #[cfg(test)]
 mod tests;
@@ -51,6 +58,23 @@ pub const ENV_ENABLE: &str = "CLARITTY_SHELL_INTEGRATION";
 
 /// Directory holding the integration scripts, set for shells Claritty injected into.
 pub const ENV_DIR: &str = "CLARITTY_SHELL_INTEGRATION_DIR";
+
+/// Whether the scripts replace the prompt.
+pub const ENV_PROMPT: &str = "CLARITTY_PROMPT";
+
+/// Symbols of the managed prompt.
+const ENV_PROMPT_SYMBOL: &str = "CLARITTY_PROMPT_SYMBOL";
+const ENV_PROMPT_SYMBOL_ROOT: &str = "CLARITTY_PROMPT_SYMBOL_ROOT";
+
+/// Colors of the managed prompt after success and failure, as SGR parameters.
+const ENV_PROMPT_ACCENT: &str = "CLARITTY_PROMPT_ACCENT";
+const ENV_PROMPT_ERROR: &str = "CLARITTY_PROMPT_ERROR";
+
+/// Whether the scripts print a row for the context.
+const ENV_CONTEXT_ROWS: &str = "CLARITTY_CONTEXT_ROWS";
+
+/// Longest symbol of the prompt, in characters.
+const MAX_SYMBOL_CHARS: usize = 16;
 
 /// The scripts, by their path inside the integration directory.
 const FILES: [(&str, &str); 5] = [
@@ -92,6 +116,25 @@ pub struct ShellIntegration {
 impl Default for ShellIntegration {
     fn default() -> Self {
         Self { enabled: true, bash: true, zsh: true, fish: true }
+    }
+}
+
+/// `[prompt]` config section.
+#[derive(ConfigDeserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PromptConfig {
+    /// Replace the prompt of the shell with a single symbol.
+    pub managed: bool,
+
+    /// The prompt.
+    pub symbol: String,
+
+    /// The prompt of root.
+    pub symbol_root: String,
+}
+
+impl Default for PromptConfig {
+    fn default() -> Self {
+        Self { managed: true, symbol: "❯".into(), symbol_root: "#".into() }
     }
 }
 
@@ -145,12 +188,11 @@ struct Injection {
 
 /// Load the shell integration into the shell described by `pty`.
 ///
-/// `shell` is the shell from the config, `None` for the user's login shell. Call this only when
-/// the user did not ask for a command of their own with `-e`.
-pub fn inject(config: &ShellIntegration, shell: Option<&Program>, pty: &mut PtyOptions) {
+/// Call this only when the user did not ask for a command of their own with `-e`.
+pub fn inject(config: &UiConfig, pty: &mut PtyOptions) {
     let env = |key: &str| std::env::var(key).ok();
 
-    let (program, args, default_shell) = match shell {
+    let (program, args, default_shell) = match config.shell() {
         Some(shell) => (shell.program().to_owned(), shell.args(), false),
         None => match env("SHELL") {
             Some(program) => (program, &[][..], true),
@@ -182,7 +224,7 @@ pub fn inject(config: &ShellIntegration, shell: Option<&Program>, pty: &mut PtyO
         return;
     }
 
-    let Some(injection) = prepare(config, &program, args, &env) else {
+    let Some(injection) = prepare(&config.shell_integration, &program, args, &env) else {
         return;
     };
 
@@ -191,6 +233,41 @@ pub fn inject(config: &ShellIntegration, shell: Option<&Program>, pty: &mut PtyO
         pty.shell = Some(Shell::new(program, args));
     }
     pty.env.extend(injection.env);
+    pty.env.extend(prompt_env(config, &env));
+}
+
+/// Variables telling the scripts what to do about the prompt.
+///
+/// All of them are always there, so that nothing is inherited from a Claritty this one was started
+/// in.
+fn prompt_env(config: &UiConfig, env: &dyn Fn(&str) -> Option<String>) -> HashMap<String, String> {
+    let prompt = &config.prompt;
+    let defaults = PromptConfig::default();
+
+    let state = match env(ENV_PROMPT).as_deref() {
+        Some("0") => "0",
+        _ if prompt.managed => "managed",
+        _ => "user",
+    };
+    let [r, g, b, _] = Theme::from_config(config).accent.to_array();
+    let context_rows = config.blocks.enabled && config.blocks.context_rows;
+
+    HashMap::from([
+        (ENV_PROMPT.into(), state.into()),
+        (ENV_PROMPT_SYMBOL.into(), prompt_symbol(&prompt.symbol, &defaults.symbol)),
+        (ENV_PROMPT_SYMBOL_ROOT.into(), prompt_symbol(&prompt.symbol_root, &defaults.symbol_root)),
+        (ENV_PROMPT_ACCENT.into(), format!("38;2;{r};{g};{b}")),
+        // From the palette, so it follows changes of that.
+        (ENV_PROMPT_ERROR.into(), "31".into()),
+        (ENV_CONTEXT_ROWS.into(), if context_rows { "1" } else { "0" }.into()),
+    ])
+}
+
+/// A symbol without anything that would upset a line editor.
+fn prompt_symbol(symbol: &str, default: &str) -> String {
+    let symbol: String =
+        symbol.chars().filter(|c| !c.is_control()).take(MAX_SYMBOL_CHARS).collect();
+    if symbol.trim().is_empty() { default.into() } else { symbol }
 }
 
 /// Work out the injection for `program` started with `args`, writing the scripts to disk.

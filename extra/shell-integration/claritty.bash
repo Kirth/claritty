@@ -1,12 +1,17 @@
 # Claritty shell integration for bash.
 #
-# Reports prompts, commands, exit statuses and the working directory to the terminal with
-# OSC 133 and OSC 7. Claritty loads this file automatically for the bash it starts. To use it
+# Reports prompts, commands, exit statuses, the working directory, the git branch and a few facts
+# about the environment to the terminal with OSC 133 and OSC 7. If Claritty asks for it through the
+# environment (CLARITTY_PROMPT, CLARITTY_CONTEXT_ROWS), it also replaces the prompt with a single
+# character and prints an empty row for the terminal to show the context on. Claritty loads this file automatically for the bash it starts. To use it
 # elsewhere (on a remote host over ssh, inside tmux), source it at the end of ~/.bashrc:
 #
 #     [[ -r ~/.claritty.bash ]] && source ~/.claritty.bash
 #
-# Loading it more than once is harmless. Set CLARITTY_SHELL_INTEGRATION=0 to disable it.
+# Loading it more than once is harmless. Set CLARITTY_SHELL_INTEGRATION=0 to disable it, and
+# CLARITTY_PROMPT=0, at any time, to keep your own prompt.
+#
+# Nothing here executes a program at a prompt.
 #
 # Bash 4.4 or later reports everything. Older bash (macOS ships 3.2) lacks PS0, which is needed
 # to see when a command starts; there only the prompt marks and the directory are reported.
@@ -65,6 +70,30 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
     _claritty_state=0
     # Latest history entry while at the prompt, to tell whether a command became a new one.
     _claritty_last=
+    # Whether a command ran since the last prompt, and the status of the last one.
+    _claritty_ran=0
+    _claritty_status=0
+
+    _claritty_mark_a=$'\\[\e]133;A\a\\]'
+    _claritty_mark_b=$'\\[\e]133;B\a\\]'
+    _claritty_mark_row=$'\\[\e]133;P;k=c\a\\]\\n'
+    # Tells the managed prompt from others, and shows nothing.
+    _claritty_mark_managed='\[\]'
+
+    # Whether the prompt has a context row, and what the last one was about.
+    _claritty_row=0
+    _claritty_context=
+    # The managed prompt is in use, its symbol, and what the user or theme had instead.
+    _claritty_managed=0
+    _claritty_symbol=
+    _claritty_user_ps1=
+    _claritty_user_ps2=
+    # Facts about the environment: as they are, and encoded.
+    _claritty_facts=
+    _claritty_report=
+    _claritty_kube_text=
+    _claritty_kube_context=
+    _claritty_kube_namespace=
 
     _claritty_full=0
     if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
@@ -118,10 +147,240 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
         builtin printf '\e]7;file://%s%s\a' "$HOSTNAME" "$_claritty_reply"
     }
 
+    # Set _claritty_reply to the git branch of the working directory, or the short hash of a detached
+    # HEAD. Reads at most two small files, so there is no point in remembering anything.
+    _claritty_branch() {
+        local LC_ALL=C dir=$PWD git line i
+        _claritty_reply=
+        for (( i = 0; i < 64; i++ )); do
+            git=${dir%/}/.git
+            # Worktrees and submodules have a file there.
+            if [[ -f $git && -r $git ]]; then
+                line=
+                IFS= builtin read -r -n 4096 line 2>/dev/null <"$git"
+                if [[ $line == 'gitdir: '* ]]; then
+                    line=${line#gitdir: }
+                    [[ $line == /* ]] || line=${dir%/}/$line
+                    git=$line
+                fi
+            fi
+            if [[ -f $git/HEAD && -r $git/HEAD ]]; then
+                line=
+                IFS= builtin read -r -n 1024 line 2>/dev/null <"$git/HEAD"
+                case $line in
+                    # What git leaves there when the references are stored in another way.
+                    'ref: refs/heads/.invalid') ;;
+                    'ref: refs/heads/'*) _claritty_reply=${line#ref: refs/heads/} ;;
+                    'ref: refs/'*) _claritty_reply=${line#ref: refs/} ;;
+                    *[!0-9a-f]*) ;;
+                    *) (( ${#line} < 40 )) || _claritty_reply=${line:0:7} ;;
+                esac
+                return 0
+            fi
+            [[ $dir == */?* ]] || return 0
+            dir=${dir%/*}
+            dir=${dir:-/}
+        done
+    }
+
+    # Set _claritty_reply to the value of a simple YAML line, `key: value`.
+    _claritty_yaml_value() {
+        local value=${1#*:}
+        value=${value#"${value%%[![:space:]]*}"}
+        value=${value%"${value##*[![:space:]]}"}
+        case $value in
+            '"'*'"'|"'"*"'") value=${value:1:${#value}-2} ;;
+        esac
+        _claritty_reply=$value
+    }
+
+    # Find the current Kubernetes context and its namespace. The files are only parsed again when
+    # they changed. This understands what kubectl writes, not all of YAML.
+    _claritty_kube() {
+        local LC_ALL=C file line text='' context='' namespace='' indent='' in_contexts=0 first=0
+        local rest=${KUBECONFIG:-$HOME/.kube/config}: count=0 _claritty_reply
+        local -a lines part
+        # Older versions cannot read a file at once.
+        (( _claritty_full )) || return 0
+        while [[ -n $rest ]] && (( count++ < 8 )); do
+            file=${rest%%:*}
+            rest=${rest#*:}
+            [[ -f $file && -r $file ]] || continue
+            # There are no NUL bytes in it, so this is all of the file.
+            builtin mapfile -d '' -n 1 part 2>/dev/null <"$file"
+            (( ${#part[0]} < 262144 )) && text+=${part[0]}$'\n'
+        done
+        [[ $text != "$_claritty_kube_text" ]] || return 0
+        _claritty_kube_text=$text _claritty_kube_context= _claritty_kube_namespace=
+        builtin mapfile -t lines <<<"$text"
+
+        for line in "${lines[@]}"; do
+            [[ $line == current-context:* ]] || continue
+            _claritty_yaml_value "$line"
+            _claritty_kube_context=$_claritty_reply
+            [[ -z $_claritty_reply ]] || break
+        done
+        [[ -n $_claritty_kube_context ]] || return 0
+
+        # Items of `contexts` have a `name` and a `context` with an optional `namespace`. There may
+        # be other lists and names within, so go by the indentation.
+        for line in "${lines[@]}" end:; do
+            if [[ $line == [!\ $'\t'\#-]* ]]; then
+                if (( in_contexts )) && [[ $context == "$_claritty_kube_context" ]]; then
+                    _claritty_kube_namespace=$namespace
+                    break
+                fi
+                in_contexts=0 context= namespace=
+                [[ $line == contexts:* ]] && in_contexts=1 first=1
+                continue
+            fi
+            (( in_contexts )) || continue
+            if (( first )); then
+                first=0 indent=${line%%[! ]*}
+            fi
+            if [[ $line == "$indent- "* ]]; then
+                if [[ $context == "$_claritty_kube_context" ]]; then
+                    _claritty_kube_namespace=$namespace
+                    break
+                fi
+                context= namespace=
+                line="$indent  ${line#"$indent- "}"
+            fi
+            if [[ $line == "$indent  name:"* ]]; then
+                _claritty_yaml_value "$line"
+                context=$_claritty_reply
+            elif [[ $line == [[:space:]]*namespace:* && ${line%%namespace:*} != *[![:space:]]* ]]; then
+                _claritty_yaml_value "$line"
+                namespace=$_claritty_reply
+            fi
+        done
+    }
+
+    # Tell the terminal about the environment, and find out whether the context changed.
+    _claritty_report_environment() {
+        local _claritty_reply facts value report='' i
+        local -a pairs
+        _claritty_branch
+        pairs=(branch "$_claritty_reply")
+        if [[ -n ${IN_NIX_SHELL-} ]]; then
+            pairs+=(nix "$IN_NIX_SHELL" nix_name "${name-}")
+        fi
+        value=${DIRENV_DIR-}
+        pairs+=(direnv "${value#-}")
+        _claritty_kube
+        pairs+=(
+            kube "$_claritty_kube_context" kube_ns "$_claritty_kube_namespace"
+            aws "${AWS_PROFILE-}" aws_vault "${AWS_VAULT-}"
+            os_cloud "${OS_CLOUD-}"
+            gcp "${GOOGLE_CLOUD_PROJECT:-${CLOUDSDK_ACTIVE_CONFIG_NAME-}}"
+            azure "${AZURE_SUBSCRIPTION_NAME:-${AZURE_SUBSCRIPTION-}}"
+        )
+        value=${VIRTUAL_ENV-}
+        pairs+=(venv "${value##*/}")
+        value=${CONDA_DEFAULT_ENV-}
+        [[ $value == base ]] || pairs+=(conda "${value##*/}")
+
+        local IFS=$'\1'
+        facts="${pairs[*]}"
+        if [[ $facts != "$_claritty_facts" ]]; then
+            _claritty_facts=$facts
+            for (( i = 0; i < ${#pairs[@]}; i += 2 )); do
+                value=${pairs[i + 1]}
+                [[ -n $value ]] && (( ${#value} <= 256 )) || continue
+                _claritty_encode "$value"
+                # The terminal does not look at more than 1024 bytes.
+                (( ${#report} + ${#pairs[i]} + ${#_claritty_reply} < 1000 )) || continue
+                report+="&${pairs[i]}=$_claritty_reply"
+            done
+            _claritty_report=${report#&}
+        fi
+        # This does not count as a change.
+        report=$_claritty_report
+        [[ -z ${KUBECONFIG-} ]] || report+="${report:+&}kubeconfig=1"
+        builtin printf '\e]133;P;k=e;env=%s\a' "$report"
+
+        _claritty_row=0
+        if [[ ${CLARITTY_CONTEXT_ROWS-} == 1 && ${TERM-} != tmux* && ${TERM-} != screen* ]]; then
+            facts=$HOSTNAME$'\1'$PWD$'\1'$facts
+            [[ $facts == "$_claritty_context" ]] || _claritty_row=1
+            _claritty_context=$facts
+        fi
+    }
+
+    # Whether a command line, $1, clears the screen, which takes the context rows along.
+    _claritty_is_clear() {
+        local pattern='(^|[;&|])[[:space:]]*(clear|reset|tput[[:space:]]+(clear|reset))([[:space:];&|]|$)'
+        (( ${#1} < 1000 )) && [[ $1 =~ $pattern ]]
+    }
+
+    # In place of `clear-screen`, bound with `bind -x`: the prompt gets a context row, as those above
+    # are gone. Readline draws the prompt again when this returns 124.
+    _claritty_clear_screen() {
+        builtin printf '\e[H\e[2J'
+        (( _claritty_row )) || builtin printf '\e]133;P;k=c\a\n'
+        return 124
+    }
+
+    # Runs once, after the startup files.
+    _claritty_bind_clear_screen() {
+        [[ -o emacs || -o vi ]] || return 0
+        local keymap
+        for keymap in emacs-standard vi-insert vi-command; do
+            if [[ $(builtin bind -m $keymap -q clear-screen 2>/dev/null) == *'"\C-l"'* ]]; then
+                builtin bind -m $keymap -x '"\C-l": _claritty_clear_screen' 2>/dev/null
+            fi
+        done
+    }
+
+    # Set the prompts: the managed one, or the user's with marks.
+    _claritty_set_prompt() {
+        local row='' color symbol
+
+        # What the user or a theme wants. Things like virtualenv put something in front of what is
+        # there, or put back something from before.
+        if [[ $PS1 == *"$_claritty_mark_a$_claritty_mark_managed"* ]]; then
+            : # Not of interest.
+        elif [[ $PS1 == *"$_claritty_mark_b"* ]]; then
+            _claritty_user_ps1=${PS1//"$_claritty_mark_row"/}
+            _claritty_user_ps1=${_claritty_user_ps1//"$_claritty_mark_a"/}
+            _claritty_user_ps1=${_claritty_user_ps1//"$_claritty_mark_b"/}
+        else
+            _claritty_user_ps1=$PS1
+        fi
+        (( ! _claritty_row )) || row=$_claritty_mark_row
+
+        if [[ ${CLARITTY_PROMPT-} != managed || ${TERM-} == tmux* || ${TERM-} == screen* ]]; then
+            if (( _claritty_managed )); then
+                _claritty_managed=0
+                PS2=$_claritty_user_ps2
+            fi
+            PS1=$row$_claritty_mark_a$_claritty_user_ps1$_claritty_mark_b
+            return
+        fi
+
+        if (( ! _claritty_managed )); then
+            _claritty_managed=1
+            _claritty_user_ps2=${PS2-}
+        fi
+        color=${CLARITTY_PROMPT_ACCENT-}
+        (( ! _claritty_status )) || color=${CLARITTY_PROMPT_ERROR-}
+        if [[ -z $color || $color == *[!0-9\;]* ]]; then
+            (( _claritty_status )) && color=31 || color=36
+        fi
+        (( EUID )) && symbol=${CLARITTY_PROMPT_SYMBOL:-❯} || symbol=${CLARITTY_PROMPT_SYMBOL_ROOT:-#}
+        # Nothing in it is expanded.
+        _claritty_symbol=$symbol
+        builtin shopt -q promptvars && symbol='${_claritty_symbol}' || symbol=${symbol//\\/\\\\}
+        PS1="$row$_claritty_mark_a$_claritty_mark_managed\[\e[1;${color}m\]$symbol\[\e[0m\] $_claritty_mark_b"
+        PS2='\[\e[2m\]…\[\e[0m\] '
+    }
+
     # First in PROMPT_COMMAND. Returns the status it found, so hooks after it still see it.
     _claritty_prompt_begin() {
         local ret=$?
+        _claritty_status=$ret
         if (( _claritty_full )); then
+            _claritty_ran=$(( _claritty_state == 2 ))
             if (( _claritty_state == 2 )); then
                 builtin printf '\e]133;D;%s\a' "$ret"
             elif (( _claritty_state == 1 )); then
@@ -133,16 +392,31 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
         return "$ret"
     }
 
+    # Show the context again if the last command cleared the screen.
+    _claritty_forget_cleared() {
+        local entry=$_claritty_last _claritty_reply
+        entry=${entry#"${entry%%[! ]*}"}
+        entry=${entry#"${entry%%[!0-9]*}"}
+        entry=${entry:2}
+        _claritty_is_clear "$entry" && _claritty_context= && return
+        _claritty_alias "$entry"
+        ! _claritty_is_clear "$_claritty_reply" || _claritty_context=
+    }
+
     # Last in PROMPT_COMMAND, so it sees the PS1 that prompt themes leave behind.
     _claritty_prompt_end() {
         local ret=$?
         _claritty_report_cwd
-        if [[ $PS1 != *$'\e]133;B\a'* ]]; then
-            PS1=$'\[\e]133;A\a\]'$PS1$'\[\e]133;B\a\]'
-        fi
         if (( _claritty_full )); then
             _claritty_remember
             [[ ${PS0-} == *_claritty_* ]] || PS0+=$_claritty_ps0
+            (( ! _claritty_ran )) || _claritty_forget_cleared
+        fi
+        _claritty_report_environment
+        _claritty_set_prompt
+        if (( _claritty_full )) && [[ -n $_claritty_context && -z ${_claritty_bound-} ]]; then
+            _claritty_bound=1
+            _claritty_bind_clear_screen
         fi
         _claritty_install
         return "$ret"
