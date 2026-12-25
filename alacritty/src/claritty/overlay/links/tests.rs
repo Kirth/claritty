@@ -248,7 +248,7 @@ fn clicks() {
 
     assert!(fixture.hover(1, 11).is_some());
     let actions = fixture.click(1, 11, control);
-    assert!(is_command(&actions, "vi +3 'a.txt'", false), "{actions:?}");
+    assert!(is_command(&actions, " vi +3 'a.txt'", false), "{actions:?}");
 
     // While a command runs there is no prompt to put anything at: show the menu instead.
     fixture.print("x\r\n\x1b]133;C\x07");
@@ -274,7 +274,7 @@ fn commands_run_only_at_an_empty_prompt() {
     assert!(is_command(&fixture.click(1, 1, control), cd, true));
     // An editor never starts by itself.
     assert!(fixture.hover(1, 5).is_some());
-    assert!(is_command(&fixture.click(1, 5, control), "vi +3 'a.txt'", false));
+    assert!(is_command(&fixture.click(1, 5, control), " vi +3 'a.txt'", false));
 
     // A key that did not show up yet.
     assert!(fixture.hover(1, 1).is_some());
@@ -950,16 +950,16 @@ fn links_on_other_machines() {
     // This one is a file.
     assert!(fixture.hover_there(4, 17).is_some());
     let actions = fixture.double_click(4, 17, none).unwrap();
-    assert!(is_command(&actions, "${EDITOR:-vi} +7 'x.c'", true), "{actions:?}");
+    assert!(is_command(&actions, " ${EDITOR:-vi} +7 'x.c'", true), "{actions:?}");
     // Before the shell reacted.
     let actions = fixture.double_click(4, 17, none).unwrap();
-    assert!(is_command(&actions, "${EDITOR:-vi} +7 '/srv/app/x.c'", false), "{actions:?}");
+    assert!(is_command(&actions, " ${EDITOR:-vi} +7 '/srv/app/x.c'", false), "{actions:?}");
 
     // Behind something typed nothing runs.
     fixture.print("echo ");
     assert!(fixture.hover_there(4, 17).is_some());
     let actions = fixture.double_click(4, 17, none).unwrap();
-    assert!(is_command(&actions, "${EDITOR:-vi} +7 'x.c'", false), "{actions:?}");
+    assert!(is_command(&actions, " ${EDITOR:-vi} +7 'x.c'", false), "{actions:?}");
 
     fixture.layer.config.remote = false;
     assert_eq!(fixture.hover_there(2, 7), None);

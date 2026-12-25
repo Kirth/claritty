@@ -7,7 +7,7 @@ use egui::{
     pos2, vec2,
 };
 
-use crate::claritty::overlay::links::command::{Editor, Place, edit_there, quote};
+use crate::claritty::overlay::links::command::{Editor, Place, edit_there, quote, unrecorded};
 use crate::claritty::overlay::links::entity::Position;
 use crate::claritty::overlay::links::remote::{Origin, RemotePrompt};
 use crate::claritty::overlay::links::resolve::{EntryCount, Kind, Target};
@@ -197,9 +197,14 @@ impl Item {
             Self::ListContents => {
                 OverlayAction::Paste(format!("ls -l {}", quote(&place.name(path))))
             },
-            Self::Edit => OverlayAction::Paste(editor.command_line(&place.name(path), position)),
+            Self::Edit => {
+                let line = editor.command_line(&place.name(path), position);
+                OverlayAction::Paste(unrecorded(line))
+            },
             Self::InsertPath => OverlayAction::Paste(quote(&place.name(path))),
-            Self::EditThere => OverlayAction::Paste(edit_there(&place.name(path), position)),
+            Self::EditThere => {
+                OverlayAction::Paste(unrecorded(edit_there(&place.name(path), position)))
+            },
             // What needs the other machine is up to `LinksLayer::carry_out`.
             Self::CopyPath | Self::CopyAddress | Self::Download | Self::CopyHere => {
                 OverlayAction::CopyToClipboard(path.clone())
@@ -507,7 +512,7 @@ mod tests {
         assert_eq!(paste(Item::ChangeDirectory), r"cd '/tmp/a'\''; $(x)'");
         assert_eq!(paste(Item::ListContents), r"ls -l '/tmp/a'\''; $(x)'");
         assert_eq!(paste(Item::InsertPath), r"'/tmp/a'\''; $(x)'");
-        assert_eq!(paste(Item::Edit), r"vi '/tmp/a'\''; $(x)'");
+        assert_eq!(paste(Item::Edit), r" vi '/tmp/a'\''; $(x)'");
         assert!(matches!(
             Item::Open.action(&target, None, &editor, &Place::default()),
             OverlayAction::Spawn { args, .. } if args == [target.path.clone()]

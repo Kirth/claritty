@@ -114,6 +114,12 @@ pub fn edit_there(path: &str, position: Option<Position>) -> String {
     format!("${{EDITOR:-vi}} {line}{}", quote(path))
 }
 
+/// A command line that most shells keep out of their history: bash with `ignorespace` in
+/// `HISTCONTROL`, zsh with `HIST_IGNORE_SPACE`, and fish always.
+pub fn unrecorded(line: String) -> String {
+    format!(" {line}")
+}
+
 /// Whether a path is absolute and names every directory on its way.
 fn is_plain(path: &Path) -> bool {
     path.is_absolute() && !path.components().any(|component| component == Component::ParentDir)
