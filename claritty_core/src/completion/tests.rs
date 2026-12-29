@@ -252,7 +252,6 @@ fn accepting() {
         ("cat \"my d", file("my d\"$x\\"), r#"cat "my d\"\$x\\" "#),
         ("cat a", file("a'b\"c$d*"), r#"cat a\'b\"c\$d\* "#),
         ("cat a", file("a=b#(c)&;!"), r"cat a\=b\#\(c\)\&\;\! "),
-        ("cat ", file("x"), ""),
         ("cat 'a'b", file("ab c"), r"cat 'a'b\ c "),
         ("cat ./", file("-x"), "cat ./-x "),
         ("cat ./x", file("~"), r"cat ./\~ "),
@@ -266,9 +265,7 @@ fn accepting() {
         ("cat a/日", file("x日本"), "cat a/x日本 "),
         ("cat a/b", file("a\u{3000}b"), "cat a/a\\\u{3000}b "),
     ] {
-        if !expected.is_empty() {
-            assert_eq!(after(line, &entry).as_deref(), Some(expected), "{line}");
-        }
+        assert_eq!(after(line, &entry).as_deref(), Some(expected), "{line}");
     }
 
     // What is deleted is what was typed, with its quotes.

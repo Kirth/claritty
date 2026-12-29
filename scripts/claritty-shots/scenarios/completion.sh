@@ -125,6 +125,13 @@ pause
 type_text '/cat ./s'
 pause
 shot program                           # 16
-key Escape
 key ctrl+c
 key q
+wait_for_prompt
+if command -v vim > /dev/null; then
+  start_in_term 'vim -u NONE README.md'
+  sleep_ms 1500
+  type_text 'icat ./s'
+  pause
+  shot vim-program                     # 17
+fi

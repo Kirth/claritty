@@ -224,15 +224,14 @@ fn moving() {
     // Enter runs what is there until the user chose something.
     assert!(!f.key(NamedKey::Enter, NONE).0);
 
-    let mut f2 = Fixture::new();
-    f2.type_text("cat s");
-    let f = &mut f2;
+    let mut f = Fixture::new();
+    f.type_text("cat s");
     assert!(f.key(NamedKey::ArrowDown, NONE).0);
     assert!(f.key(NamedKey::ArrowDown, NONE).0);
     assert!(f.key(NamedKey::ArrowDown, NONE).0);
-    assert_eq!(selected(f), 2);
+    assert_eq!(selected(&f), 2);
     assert!(f.key(NamedKey::Tab, ModifiersState::SHIFT).0);
-    assert_eq!(selected(f), 0);
+    assert_eq!(selected(&f), 0);
     assert!(f.key(NamedKey::Tab, ModifiersState::SHIFT).0);
     assert!(f.key(NamedKey::ArrowUp, NONE).0);
     // The next one is for the history of the shell.
@@ -274,9 +273,6 @@ fn escape_is_for_the_word() {
 
 #[test]
 fn nothing_is_taken_before_the_shell_caught_up() {
-    let mut f = Fixture::new();
-    f.type_text("cat s");
-    f.send("r");
     for key in [NamedKey::Tab, NamedKey::ArrowDown, NamedKey::Enter] {
         let mut f = Fixture::new();
         f.type_text("cat s");
@@ -285,6 +281,9 @@ fn nothing_is_taken_before_the_shell_caught_up() {
     }
 
     // The shell made something else of it, which counts after a while.
+    let mut f = Fixture::new();
+    f.type_text("cat s");
+    f.send("r");
     f.print("xc");
     f.print("\x08\x08rc");
     f.wait(100);
