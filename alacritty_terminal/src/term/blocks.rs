@@ -88,6 +88,10 @@ use crate::term::scopes::{Integration, MAX_OPEN_SCOPES, Name, Scope, Scopes, Sur
 use crate::term::{Term, TermMode};
 use crate::vte::ansi::Handler;
 
+mod typed;
+
+pub use typed::TypedLine;
+
 /// Longest command line kept, in bytes.
 pub const MAX_COMMAND_BYTES: usize = 32 * 1024;
 
@@ -359,6 +363,9 @@ pub(super) struct Active {
     /// Where a right prompt started whose end was not marked yet.
     right_prompt_start: Option<Point>,
 
+    /// The line being typed, if the shell reports it.
+    reported: typed::Reported,
+
     /// Whether the mark of the prompt was cleared off the screen.
     prompt_erased: bool,
 
@@ -570,6 +577,7 @@ impl Blocks {
             behind_input: None,
             right_prompt: None,
             right_prompt_start: None,
+            reported: None,
             prompt_erased: false,
             has_context: false,
             started: None,
@@ -1428,6 +1436,7 @@ impl<T: EventListener> Term<T> {
             ShellMark::RightPromptEnd => self.right_prompt_end(),
             ShellMark::OutputStart { command, alias } => self.output_start(command, alias),
             ShellMark::Alias { alias } => self.set_alias(&alias),
+            ShellMark::Line(line) => self.line_reported(line),
             ShellMark::Guard(question) => self.guard_question(question),
             ShellMark::GuardLate { is_held } => self.guard_late(is_held),
         }

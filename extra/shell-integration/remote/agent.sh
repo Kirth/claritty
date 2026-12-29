@@ -12,6 +12,7 @@
 #
 #   stat PATH...                    an answer for each
 #   list DIR                        number of entries, at most 1001
+#   dir MAX DIR                     what is in there, see _entries
 #   ident PATH                      what is there, see _id
 #   read MAX PATH                   ident, the contents, and ident again
 #   stage TOKEN WHERE SIZE LIKE PATH    ok, then takes SIZE bytes into a new file, and answers with its ident
@@ -141,6 +142,24 @@ _do_list() {
     _d "$1"
     [ -d "$D" ] && [ -r "$D" ] || { _no denied; return; }
     _ok "$(($($_ls -- "$D" | head -n 1001 | wc -l)))"
+}
+
+# The number of entries of $D, and a line for each: mode, size, time and name, then `/`, as only that cannot
+# be in a name. Links count as what they lead to. If there are more than $1, the last ones are described.
+_entries() (
+    _m=$1; cd "$D" || exit; set +f; set -- .[!.]* ..?* *
+    echo $#
+    [ $# -le "$_m" ] || shift $(($# - _m))
+    if [ $_stat = stat ]; then stat -L -c '%f %s %Y %n/' -- "$@"; exit; fi
+    for _a; do
+        if [ -d "$_a" ]; then _k=4000; elif [ -e "$_a" ]; then _k=8000; else continue; fi
+        printf '%s - - %s/\n' $_k "$_a"
+    done
+)
+_do_dir() {
+    _d "$2"
+    [ -d "$D" ] && [ -r "$D" ] && [ -x "$D" ] || { _no denied; return; }
+    _ok "$(_entries "$1")"
 }
 
 # The directory of $1 into B.
@@ -320,7 +339,7 @@ while IFS= read -r _line; do
     set -- $_line
     _v=$1; [ $# = 0 ] || shift
     case $_v in
-        stat | list | ident | read | stage | commit | drop) _do_$_v "$@" ;;
+        stat | list | dir | ident | read | stage | commit | drop) _do_$_v "$@" ;;
         ping) _ok '' ;;
         *) _no verb ;;
     esac

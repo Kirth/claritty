@@ -332,6 +332,23 @@ function _claritty_keep_prompt {
     fi
 }
 
+# Line editor hook that tells the terminal what is in front of the cursor, for completing paths. Without
+# a line there is nothing to complete.
+function _claritty_report_line {
+    builtin emulate -L zsh
+    builtin local REPLY line=$LBUFFER mark=$'\e]133;P;k=line'
+    if [[ -n $PREBUFFER || $RBUFFER == [^[:space:]]* ]] || (( ${#line} > 2048 )); then
+        line=$'\n'
+    fi
+    [[ $line != "$_claritty_line" ]] || return 0
+    _claritty_line=$line
+    if [[ $line != *$'\n'* ]]; then
+        _claritty_encode "$line"
+        (( ${#REPLY} > 2048 )) || mark+=";line=$REPLY"
+    fi
+    builtin print -rn -- "$mark"$'\a'
+}
+
 # In place of `reset-prompt`, which themes call once they changed the prompt. No hook would run after
 # that until the next key.
 function _claritty_reset_prompt {
@@ -358,11 +375,18 @@ function _claritty_load_hook_widgets {
 
 # Make sure the hooks of the line editor are there. Others may replace them at any time.
 function _claritty_install_widgets {
-    (( _claritty_managed )) || [[ -n $_claritty_context ]] || return 0
+    builtin typeset -g _claritty_line=
     _claritty_load_hook_widgets || return 0
     builtin emulate -L zsh
     if [[ -n $_claritty_context && ${widgets[clear-screen]-} == builtin ]]; then
         builtin zle -N clear-screen _claritty_clear_screen
+    fi
+    if [[ ${widgets[zle-line-pre-redraw]-} != user:azhw:* || -z ${_claritty_reports_line-} ]]; then
+        builtin typeset -g _claritty_reports_line=1
+        add-zle-hook-widget line-pre-redraw _claritty_report_line 2>/dev/null
+        # Lost along with it.
+        (( ! _claritty_managed )) \
+            || add-zle-hook-widget line-pre-redraw _claritty_keep_prompt 2>/dev/null
     fi
     (( _claritty_managed )) || return 0
     if [[ ${widgets[reset-prompt]-} == builtin ]]; then
@@ -374,11 +398,9 @@ function _claritty_install_widgets {
         functions[prompt_pure_reset_prompt]="(( ! _claritty_managed )) || PS1=\$_claritty_ps1 RPS1=
             ${functions[prompt_pure_reset_prompt]}"
     fi
-    builtin local hook
-    for hook in line-finish line-pre-redraw; do
-        [[ ${widgets[zle-$hook]-} != user:azhw:* ]] || continue
-        add-zle-hook-widget $hook _claritty_keep_prompt 2>/dev/null
-    done
+    if [[ ${widgets[zle-line-finish]-} != user:azhw:* ]]; then
+        add-zle-hook-widget line-finish _claritty_keep_prompt 2>/dev/null
+    fi
 }
 
 # Line editor hook for a single prompt, used when _claritty_precmd was not the last precmd hook.

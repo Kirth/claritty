@@ -7,7 +7,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::process::Command;
 
 use super::super::agent::{
-    Agent, DIRECTORY, Error, How, Ident, Presence, REGULAR, TYPE, random_token,
+    Agent, DIRECTORY, Error, How, Ident, MAX_ENTRIES, Presence, REGULAR, TYPE, random_token,
 };
 use super::{HASHES, Host, bytes, shells};
 
@@ -214,6 +214,66 @@ fn directories_with_many_entries() {
     }
     assert_eq!(agent.count(&dir).unwrap(), 1001);
     assert_eq!(reason(agent.count(&bytes(&host.path("7")))), "denied");
+}
+
+#[test]
+fn entries() {
+    for_all(|shell, host| {
+        let mut agent = host.connect();
+        let dir = bytes(&host.path(""));
+        assert_eq!(agent.entries(&dir).unwrap(), (Vec::new(), false), "{shell}");
+
+        host.write("a b", "12345");
+        host.write(".hidden", "");
+        host.write("..odd", "1");
+        host.write("-n", "12");
+        host.write("*", "123");
+        host.write("日本 \\ $x 'y'", "1");
+        host.write("a\nb", "");
+        fs::write(host.dir.path().join("files").join(OsStr::from_bytes(b"\xff")), "").unwrap();
+        fs::create_dir(host.path("dir")).unwrap();
+        symlink("dir", host.path("link")).unwrap();
+        symlink("nowhere", host.path("broken")).unwrap();
+
+        for has_stat in [true, false] {
+            if !has_stat {
+                host.remove_tools(&["stat"]);
+                agent = host.connect();
+            }
+            assert_eq!(agent.hello.has_stat, has_stat, "{shell}");
+            let (mut found, is_more) = agent.entries(&dir).unwrap();
+            found.sort_by(|a, b| a.name.cmp(&b.name));
+            let names: Vec<_> =
+                found.iter().map(|e| (&*e.name, e.is_directory, e.size.unwrap_or(99))).collect();
+            let size = |size| if has_stat { size } else { 99 };
+            let expected = [
+                ("*", false, size(3)),
+                ("-n", false, size(2)),
+                ("..odd", false, size(1)),
+                (".hidden", false, size(0)),
+                ("a b", false, size(5)),
+                ("dir", true, 99),
+                ("link", true, 99),
+                ("日本 \\ $x 'y'", false, size(1)),
+            ];
+            assert_eq!(names, expected, "{shell}");
+            assert!(found.iter().all(|entry| entry.modified.is_some() == has_stat), "{shell}");
+            assert!(!is_more, "{shell}");
+        }
+        assert_eq!(reason(agent.entries(&bytes(&host.path("a b")))), "denied", "{shell}");
+        agent.ping().unwrap();
+    });
+}
+
+#[test]
+fn too_many_entries() {
+    let host = Host::new();
+    let mut agent = host.connect();
+    for i in 0..MAX_ENTRIES + 10 {
+        host.write(&format!("{i}-{}", "x".repeat(200)), "");
+    }
+    let (entries, is_more) = agent.entries(&bytes(&host.path(""))).unwrap();
+    assert_eq!((entries.len(), is_more), (MAX_ENTRIES, true));
 }
 
 /// The permissions stay, and the file that was there before is not written into.

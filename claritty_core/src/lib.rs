@@ -24,6 +24,7 @@
 //! | `OSC 133 ; P ; k=c ST`                     | The line of the cursor is a context row.        |
 //! | `OSC 133 ; P ; k=e ; env=FACTS ST`         | What the shell knows about its environment.     |
 //! | `OSC 133 ; P ; k=scope ; WHAT=FACTS ST`    | A shell inside of another, see [`scope`].       |
+//! | `OSC 133 ; P ; k=line [; line=LINE] ST`   | The command line up to the cursor, as typed.    |
 //! | `OSC 133 ; P ; k=guard ; n=N ; line=LINE   | May `LINE` run, or is a confirmation needed?    |
 //! | [; alias_url=EXPANSION] ST`                |                                                 |
 //!
@@ -53,6 +54,11 @@
 //! time Enter is pressed. If there is none in time the shell decides, and says so with
 //! `k=guard ; late=held` or `late=run`.
 //!
+//! `k=line` is sent before the line editor draws, whenever `LINE` is not what it was. It is
+//! percent-encoded, and at most [`MAX_LINE_BYTES`](completion::MAX_LINE_BYTES) long. Without it there
+//! is nothing to [complete](completion): the cursor is inside of a word, or the line is part of a longer
+//! command. Shells that do not send this have their line read from the screen.
+//!
 //! Unknown `key=value` options after the mark letter must be ignored, so the format can grow.
 //!
 //! The OSC parser hands over parameters already split on `;`, which is what the `parse_*`
@@ -63,6 +69,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+pub mod completion;
 mod glob;
 pub mod production;
 pub mod scope;
@@ -119,6 +126,9 @@ pub enum ShellMark {
 
     /// `P ; k=scope`: something about a shell started from a shell.
     Scope(ScopeMark),
+
+    /// `P ; k=line`: the line being typed up to the cursor, unless it is of no use.
+    Line(Option<String>),
 
     /// `P ; k=guard`: may this command run?
     Guard(GuardQuestion),
@@ -475,6 +485,9 @@ pub fn parse_shell_mark(params: &[&[u8]]) -> Option<ShellMark> {
         b"P" if options.contains(&&b"k=scope"[..]) => {
             ScopeMark::parse(options).map(ShellMark::Scope)
         },
+        b"P" if options.contains(&&b"k=line"[..]) => Some(ShellMark::Line(
+            decode(b"line=").filter(|line| line.len() <= completion::MAX_LINE_BYTES),
+        )),
         b"P" if options.contains(&&b"k=guard"[..]) => {
             if let Some(late) = options.iter().find_map(|option| option.strip_prefix(b"late=")) {
                 return Some(ShellMark::GuardLate { is_held: late == b"held" });

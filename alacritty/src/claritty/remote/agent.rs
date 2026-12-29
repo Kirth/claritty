@@ -13,6 +13,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as Base64;
 use flate2::{Compression, GzBuilder};
 
+use claritty_core::completion::{Entry, is_typeable};
+
 use super::transport::{Pipe, Stopper, Transport};
 
 const AGENT: &str = include_str!("../../../../extra/shell-integration/remote/agent.sh");
@@ -34,6 +36,12 @@ const MAX_NOISE: usize = 64 * 1024;
 /// Longest line and longest answer that is no file.
 const MAX_LINE: usize = 1024;
 const MAX_ANSWER: u64 = 64 * 1024;
+
+/// Longest description of a directory, which is enough for [`MAX_ENTRIES`] with long names.
+const MAX_LISTING: u64 = 1024 * 1024;
+
+/// Most entries of a directory that are described.
+pub const MAX_ENTRIES: usize = 2000;
 
 /// Most paths in a single request.
 pub const MAX_PATHS: usize = 32;
@@ -288,8 +296,12 @@ impl Agent {
     }
 
     fn text(&mut self) -> Result<Vec<u8>> {
+        self.text_up_to(MAX_ANSWER)
+    }
+
+    fn text_up_to(&mut self, max: u64) -> Result<Vec<u8>> {
         let length = self.answer()?;
-        if length > MAX_ANSWER {
+        if length > max {
             return Err(Error::nonsense());
         }
         let mut text = Vec::new();
@@ -327,6 +339,14 @@ impl Agent {
         self.ask(&format!("list {}", path_word(directory)?))?;
         let text = self.text()?;
         std::str::from_utf8(&text).ok().and_then(|n| n.parse().ok()).ok_or_else(Error::nonsense)
+    }
+
+    /// What is in a directory, hidden files included, and whether there is more.
+    ///
+    /// Names that cannot be typed are left out, and so are links that lead nowhere.
+    pub fn entries(&mut self, directory: &[u8]) -> Result<(Vec<Entry>, bool)> {
+        self.ask(&format!("dir {MAX_ENTRIES} {}", path_word(directory)?))?;
+        parse_entries(&self.text_up_to(MAX_LISTING)?).ok_or_else(Error::nonsense)
     }
 
     pub fn ident(&mut self, path: &[u8]) -> Result<Ident> {
@@ -413,6 +433,37 @@ impl Agent {
         self.ask(&format!("drop {token} {}", path_word(path)?))?;
         self.text().map(drop)
     }
+}
+
+/// The answer to `dir`.
+fn parse_entries(text: &[u8]) -> Option<(Vec<Entry>, bool)> {
+    let line_end = text.iter().position(|byte| *byte == b'\n').unwrap_or(text.len());
+    let (count, mut rest) = text.split_at(line_end);
+    let count: usize = std::str::from_utf8(count).ok()?.trim().parse().ok()?;
+    rest = rest.get(1..).unwrap_or_default();
+
+    let mut entries = Vec::new();
+    while !rest.is_empty() {
+        // The line break behind the last one got lost.
+        let end = rest.windows(2).position(|bytes| bytes == b"/\n");
+        let end = end.or(rest.ends_with(b"/").then_some(rest.len() - 1))?;
+        let record = &rest[..end];
+        rest = rest.get(end + 2..).unwrap_or_default();
+
+        let mut fields = record.splitn(4, |byte| *byte == b' ');
+        let mut next = || std::str::from_utf8(fields.next()?).ok();
+        let mode = u32::from_str_radix(next()?, 16).ok()?;
+        let (size, modified) = (next()?.parse().ok(), next()?.parse().ok());
+        // This is what is not text.
+        let Some(name) = next().filter(|name| is_typeable(name)) else { continue };
+        entries.push(Entry {
+            name: name.into(),
+            is_directory: mode & TYPE == DIRECTORY,
+            size: size.filter(|_| mode & TYPE == REGULAR),
+            modified,
+        });
+    }
+    (entries.len() <= MAX_ENTRIES).then_some((entries, count > MAX_ENTRIES))
 }
 
 /// What to say about a connection that could not be made.
