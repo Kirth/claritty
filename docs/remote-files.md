@@ -22,7 +22,8 @@ directory. There is no connection for those.
 
 ## The connection for files
 
-The first time the pointer rests on a path, or when you open its menu, Claritty starts another `ssh` the
+The first time the pointer rests on a path, when you open its menu, or when you [type a path](completion.md)
+over there, Claritty starts another `ssh` the
 same way you got there:
 
 ```

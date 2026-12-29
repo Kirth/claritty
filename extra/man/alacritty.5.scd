@@ -1395,6 +1395,42 @@ hold _Shift_ to use links.
 		*[links]*++
 editor = _"myeditor --line {line} {path}"_
 
+# COMPLETION
+
+This section documents the *[completion]* table of the configuration file.
+
+While a path is typed at a prompt, a list shows what is in that directory. This needs
+the shell integration. It opens for words with a _/_ in them or that start with _~_,
+and for the arguments of commands that take files. Names that start with what was
+typed come first, then those that were used last.
+
+_Tab_ (_AcceptPath_) types the highlighted entry, _Down_ and _Shift|Tab_ highlight the
+next one, and _Up_ the one before. _Enter_ runs what is on the line, unless one of
+these keys was pressed: then it types the entry. _Escape_ closes the list until
+another word is typed. All other keys go to the shell.
+
+In shells on other machines the list needs the same connection as links, see
+_links.remote_files_, and may start it.
+
+*paths* = _true_ | _false_
+
+	Show files and directories while a path is typed. With _false_ no key has another
+	meaning than without this feature.
+
+	Default: _true_
+
+*delay* = _<integer>_
+
+	Milliseconds without typing before the list opens.
+
+	Default: _100_
+
+*max_rows* = _<integer>_
+
+	Most rows to show at the same time, from 1 to 50.
+
+	Default: _8_
+
 # STATUS BAR
 
 This section documents the *[status_bar]* table of the configuration file.
@@ -1754,6 +1790,10 @@ _https://docs.rs/winit/latest/winit/keyboard/enum.Key.html#variant.Dead_
 		*ToggleRemoteNotice*
 			Answer a question about a file from another machine with the
 			keyboard, or stop doing that, see *LINKS*.
+		*AcceptPath*
+			Type the highlighted entry of the list of paths, see *COMPLETION*.
+			While there is no list the key does what it does without this
+			binding.
 		*NotifyWhenDone*
 			Send a notification when the running command finishes, or do not
 			after all.

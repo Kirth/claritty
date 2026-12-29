@@ -66,6 +66,10 @@ configuration. See *alacritty*(5) for full configuration format documentation.
 :  _"Shift"_
 :  _"~Alt"_
 :  _"ScrollToBottom"_
+|  _"Tab"_
+:[
+:  _"~Vi|~Search"_
+:  _"AcceptPath"_
 
 ## Vi Mode
 

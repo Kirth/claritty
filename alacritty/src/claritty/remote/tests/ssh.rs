@@ -62,6 +62,10 @@ fn edit(there: &There) {
     assert_eq!(found[0].as_ref().unwrap().own.size, 3);
     assert!(found[1].is_some() && found[2].is_none());
     assert_eq!(agent.count(sub.as_bytes()).unwrap(), 2);
+    let (mut entries, is_more) = agent.entries(base.as_bytes()).unwrap();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let names: Vec<_> = entries.iter().map(|entry| (&*entry.name, entry.is_directory)).collect();
+    assert_eq!((&names[..], is_more), (&[("a.txt", false), ("sub", true)][..], false));
 
     let local = TempDir::new().unwrap();
     let directory = local.path().join("a");

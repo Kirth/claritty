@@ -29,9 +29,7 @@ use crate::claritty::overlay::history::elide_end;
 use crate::claritty::overlay::links::{
     MARGIN, SMALL, format_age, format_size, is_local, paint_frame, place_below, remote_part,
 };
-use crate::claritty::overlay::{
-    FrameInfo, GridPress, KeyPress, OverlayAction, OverlayLayer, OverlayWaker,
-};
+use crate::claritty::overlay::{FrameInfo, KeyPress, OverlayAction, OverlayLayer, OverlayWaker};
 use crate::claritty::remote::files::Files;
 use crate::claritty::remote::route::Route;
 use crate::config::UiConfig;
@@ -452,19 +450,16 @@ impl OverlayLayer for CompletionLayer {
         was_visible
     }
 
-    fn on_grid_press(&mut self, _: &GridPress, _: &mut Vec<OverlayAction>) -> bool {
-        self.close();
-        false
-    }
-
     fn wake_after(&self) -> Option<Duration> {
         self.wake
     }
 
     fn config_changed(&mut self, config: &UiConfig) {
-        self.config = config.completion.clone();
         self.database = database(config);
-        self.close();
+        if self.config != config.completion {
+            self.config = config.completion.clone();
+            self.close();
+        }
     }
 
     fn attach(&mut self, waker: &OverlayWaker) {

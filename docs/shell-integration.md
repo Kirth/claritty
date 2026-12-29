@@ -18,6 +18,7 @@ every prompt and command:
 | `OSC 133 ; P ; k=e ; env=FACTS`         | What is active in the environment                |
 | `OSC 133 ; P ; k=c`                     | The cursor is on an empty row for the context    |
 | `OSC 133 ; P ; k=scope ; ...`           | A shell inside of this one, see [scopes](scopes.md) |
+| `OSC 133 ; P ; k=line ; line=LINE`      | What is typed up to the cursor, for [completing paths](completion.md). Only zsh |
 | `OSC 133 ; P ; k=guard ; ...`           | May this command run in [production](production.md)? |
 
 If the first word of the command is an alias, `C` also has the option `alias_url=EXPANSION`: what

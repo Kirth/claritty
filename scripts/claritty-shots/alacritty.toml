@@ -54,6 +54,10 @@ managed = false
 [scopes]
 indent = 0.0
 
+# It would open whenever a scenario types a path and waits. The completion* scenarios turn it on.
+[completion]
+paths = false
+
 [mouse]
 hide_when_typing = false
 
