@@ -18,7 +18,7 @@ use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::tty::{Options as PtyOptions, Shell};
 
-use crate::claritty::overlay::{BlocksConfig, Links, OverlayConfig, StatusBarConfig};
+use crate::claritty::overlay::{BlocksConfig, Completion, Links, OverlayConfig, StatusBarConfig};
 use crate::claritty::production::ProductionConfig;
 use crate::claritty::recorder::HistoryConfig;
 use crate::claritty::remote::files::Settings as RemoteSettings;
@@ -114,6 +114,9 @@ pub struct UiConfig {
 
     /// Clickable paths in the output of commands.
     pub links: Links,
+
+    /// Lists of files and directories while typing.
+    pub completion: Completion,
 
     /// Claritty's status bar.
     pub status_bar: StatusBarConfig,

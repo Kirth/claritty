@@ -283,10 +283,10 @@ fn oscs(output: &[u8]) -> Vec<Osc> {
     found
 }
 
-/// The marks but for the environment and the scope, which come with every prompt.
+/// The marks but for the environment and the scope, which come with every prompt, and what is typed there.
 fn marks(output: &[u8]) -> Vec<ShellMark> {
     let mark = |osc| match osc {
-        Osc::Mark(ShellMark::Environment(_) | ShellMark::Scope(_)) => None,
+        Osc::Mark(ShellMark::Environment(_) | ShellMark::Scope(_) | ShellMark::Line(_)) => None,
         Osc::Mark(mark) => Some(mark),
         Osc::Directory(_) => None,
     };

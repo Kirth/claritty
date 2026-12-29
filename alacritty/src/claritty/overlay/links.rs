@@ -78,8 +78,10 @@ mod row;
 
 pub(super) use card::format_age;
 pub use config::{Links, MenuButton};
+pub(super) use entity::is_deceptive;
 pub(super) use menu::{MARGIN, SMALL, paint_frame};
-pub(super) use menu::{abbreviate_home, format_size};
+pub(super) use menu::{abbreviate_home, format_size, place as place_below};
+pub(super) use remote::remote_part;
 
 use crate::claritty::remote::channel::Status;
 use card::Card;

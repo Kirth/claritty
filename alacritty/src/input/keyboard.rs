@@ -248,6 +248,10 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         // Trigger matching key bindings.
         for i in 0..self.ctx.config().key_bindings().len() {
             let binding = &self.ctx.config().key_bindings()[i];
+            // There is no list, or it would have taken the key.
+            if binding.action == Action::AcceptPath {
+                continue;
+            }
             if let Some(action) = binding_action(binding) {
                 action.execute(&mut self.ctx);
             }

@@ -7,6 +7,7 @@ use winit::event::{
     DeviceId, ElementState, Ime, KeyEvent, MouseButton, Touch, TouchPhase, WindowEvent,
 };
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::{Dimensions, Row};
@@ -15,8 +16,9 @@ use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{ClipboardType, viewport_to_point};
 
 use crate::claritty::overlay::frame::cell_at_physical;
-use crate::claritty::overlay::{GridPress, Overlay, PointerState, Runtime};
+use crate::claritty::overlay::{GridPress, KeyPress, Overlay, PointerState, Runtime};
 use crate::claritty::row_offsets::RowOffsets;
+use crate::config::Action;
 use crate::display::SizeInfo;
 use crate::event::{ClickState, Mouse};
 use crate::input::{ActionContext, CLICK_THRESHOLD, Processor};
@@ -191,6 +193,13 @@ fn route_event<T: EventListener, A: ActionContext<T>>(
         return true;
     }
 
+    if let WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. } = event
+        && offer_key(processor, key)
+    {
+        processor.ctx.mark_dirty();
+        return true;
+    }
+
     let overlay = &mut processor.ctx.display().overlay;
     let visible = overlay.is_visible();
     let owns_input = !overlay.captured_keys.is_empty()
@@ -295,6 +304,36 @@ enum Route {
     Swallow,
     /// Consumed, already handled by the overlay.
     Handled,
+}
+
+/// Offer a key to layers that do not own the keyboard, unless one does.
+fn offer_key<T: EventListener, A: ActionContext<T>>(
+    processor: &mut Processor<T, A>,
+    key: &KeyEvent,
+) -> bool {
+    if key.state == ElementState::Released
+        || is_modifier(&key.logical_key)
+        || processor.ctx.display().hint_state.active()
+        || processor.ctx.display().overlay.keyboard_owner().is_some()
+    {
+        return false;
+    }
+    let press = KeyPress {
+        key: &key.logical_key,
+        text: key.text_with_all_modifiers(),
+        modifiers: processor.ctx.modifiers().state(),
+        is_repeat: key.repeat,
+        is_accept: processor.is_bound_to(key, &Action::AcceptPath),
+    };
+    let overlay = &mut processor.ctx.display().overlay;
+    let (consumed, actions) = overlay.key_press(&press);
+    if consumed {
+        overlay.capture_key(key, None);
+    }
+    for action in actions {
+        super::carry_out(&mut processor.ctx, action);
+    }
+    consumed
 }
 
 fn keyboard<T: EventListener, A: ActionContext<T>>(

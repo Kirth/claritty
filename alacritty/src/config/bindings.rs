@@ -271,6 +271,9 @@ pub enum Action {
     /// Give the keyboard to a question about a file from another machine, or take it back.
     ToggleRemoteNotice,
 
+    /// Take the highlighted entry of the path list. Without a list the key keeps its meaning.
+    AcceptPath,
+
     /// Show or hide the Claritty status bar.
     ToggleStatusBar,
 
@@ -553,6 +556,7 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         "{",      ModifiersState::SHIFT,    +BindingMode::VI, ~BindingMode::SEARCH; ViMotion::ParagraphUp;
         "}",      ModifiersState::SHIFT,    +BindingMode::VI, ~BindingMode::SEARCH; ViMotion::ParagraphDown;
         Enter,                              +BindingMode::VI, +BindingMode::SEARCH; SearchAction::SearchConfirm;
+        Tab,                                ~BindingMode::VI, ~BindingMode::SEARCH; Action::AcceptPath;
         // Plain search.
         Escape,                             +BindingMode::SEARCH; SearchAction::SearchCancel;
         "c",      ModifiersState::CONTROL,  +BindingMode::SEARCH; SearchAction::SearchCancel;

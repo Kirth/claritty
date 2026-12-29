@@ -32,6 +32,8 @@ pub struct Word {
     pub directory: String,
     /// The command only takes directories.
     pub directories_only: bool,
+    /// The command goes to the directory.
+    pub changes_directory: bool,
 
     /// Where the name behind the last `/` starts in `raw`.
     name_start: usize,
@@ -114,6 +116,7 @@ impl Word {
             base,
             directory,
             directories_only: matches!(takes, Some(Takes::Directory | Takes::Directories)),
+            changes_directory: takes == Some(Takes::Directory),
             name_start,
             name,
             lacks_slash,

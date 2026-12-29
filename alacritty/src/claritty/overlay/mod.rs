@@ -192,7 +192,7 @@ use glutin::display::{GetGlDisplay, GlDisplay};
 use log::{error, info, trace};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{Modifiers, MouseButton};
-use winit::keyboard::{ModifiersState, PhysicalKey};
+use winit::keyboard::{Key, ModifiersState, PhysicalKey};
 use winit::window::CursorIcon;
 
 use crossfont::Size as FontSize;
@@ -200,6 +200,7 @@ use crossfont::Size as FontSize;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::Point;
+use alacritty_terminal::term::guard::GuardKey;
 use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 
 use crate::claritty::remote::files::Files;
@@ -214,6 +215,7 @@ use crate::input::{ActionContext, Processor};
 use crate::scheduler::{Scheduler, TimerId, Topic};
 
 mod blocks;
+mod completion;
 mod context;
 mod damage;
 mod demo;
@@ -230,6 +232,7 @@ mod status_bar;
 mod theme;
 
 pub use blocks::{BlocksConfig, BlocksLayer, copy_last_output, jump_to_prompt};
+pub use completion::Completion;
 pub use demo::DemoLayer;
 pub use frame::FrameInfo;
 pub use history::HistoryLayer;
@@ -240,6 +243,7 @@ pub use notices::NoticesLayer;
 pub use status_bar::{BarPosition, StatusBarConfig, StatusBarLayer, notify};
 pub use theme::{OverlayConfig, Theme};
 
+use completion::CompletionLayer;
 use context::ContextLayer;
 use damage::{PxRect, ShapeDamage};
 use gl_state::SavedGlState;
@@ -270,6 +274,7 @@ fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
         Box::new(ContextLayer::new(config)),
         Box::new(ProductionLayer::default()),
         Box::new(LinksLayer::new(config, files.clone())),
+        Box::new(CompletionLayer::new(config, files.clone())),
         Box::new(StatusBarLayer::new(config)),
         Box::new(NoticesLayer::new(files)),
         Box::new(HistoryLayer::new(config)),
@@ -390,6 +395,14 @@ pub trait OverlayLayer: Any {
         false
     }
 
+    /// A key was pressed or repeats, and no layer owns the keyboard. Return `true` to consume it.
+    ///
+    /// Offered to every layer, hidden ones included, topmost first, before key bindings and the
+    /// terminal. The `actions` are carried out right away, so before the next key.
+    fn on_key(&mut self, _key: &KeyPress<'_>, _actions: &mut Vec<OverlayAction>) -> bool {
+        false
+    }
+
     /// The terminal got a key press or a turn of the mouse wheel, whatever it does with it. Return
     /// `true` to draw a frame.
     ///
@@ -468,6 +481,18 @@ pub struct GridPress {
     pub covered: bool,
 }
 
+/// A key, see [`OverlayLayer::on_key`].
+#[derive(Debug, Clone, Copy)]
+pub struct KeyPress<'a> {
+    pub key: &'a Key,
+    /// What it types, with Shift and the like.
+    pub text: Option<&'a str>,
+    pub modifiers: ModifiersState,
+    pub is_repeat: bool,
+    /// It is bound to [`Action::AcceptPath`].
+    pub is_accept: bool,
+}
+
 /// Redraws the window from any thread, for layers that wait for work done in the background.
 ///
 /// Store the result where the layer finds it (a channel, a mutex), then call [`Self::wake`]. The
@@ -501,6 +526,10 @@ pub enum OverlayAction {
     /// - Without it they are indistinguishable from the Enter and Tab keys, so each run of them
     ///   becomes one space. Nothing runs, but a multi-line script is no longer the same script.
     Paste(String),
+
+    /// Press Backspace a number of times and type text, if the command line still is `line` up to the
+    /// cursor. There must be no control characters in the text.
+    Type { line: String, delete: usize, text: String },
 
     /// Put text on the system clipboard.
     CopyToClipboard(String),
@@ -713,6 +742,13 @@ impl Overlay {
             }
         }
         false
+    }
+
+    /// Offer a key to all layers, returns whether one consumed it and what it wants done.
+    fn key_press(&mut self, key: &KeyPress<'_>) -> (bool, Vec<OverlayAction>) {
+        let earlier = mem::take(&mut self.pending);
+        let consumed = self.offer_top_down(|layer, actions| layer.on_key(key, actions));
+        (consumed, mem::replace(&mut self.pending, earlier))
     }
 
     /// Offer a mouse press on the grid to all layers.
@@ -1198,27 +1234,53 @@ pub fn process_pending<T: EventListener, A: ActionContext<T>>(processor: &mut Pr
 
     let ctx = &mut processor.ctx;
     for action in actions {
-        match action {
-            OverlayAction::WriteToPty(bytes) => write_to_shell(ctx, bytes),
-            OverlayAction::Paste(text) => {
-                let bracketed = ctx.terminal().mode().contains(TermMode::BRACKETED_PASTE);
-                write_to_shell(ctx, paste_bytes(&text, bracketed));
-            },
-            OverlayAction::CopyToClipboard(text) => {
-                ctx.clipboard_mut().store(ClipboardType::Clipboard, text)
-            },
-            OverlayAction::Scroll(scroll) => ctx.scroll(scroll),
-            OverlayAction::Spawn { program, args } => ctx.spawn_daemon(&program, args.as_slice()),
-            OverlayAction::ToggleHistory => {
-                if let Some(history) = ctx.display().overlay.layer_mut::<HistoryLayer>() {
-                    history.toggle();
-                }
-            },
-            // Handled while running the layers.
-            OverlayAction::Close => (),
-        }
-        ctx.mark_dirty();
+        carry_out(ctx, action);
     }
+}
+
+fn carry_out<T: EventListener, A: ActionContext<T>>(ctx: &mut A, action: OverlayAction) {
+    match action {
+        OverlayAction::WriteToPty(bytes) => write_to_shell(ctx, bytes),
+        OverlayAction::Paste(text) => {
+            let bracketed = ctx.terminal().mode().contains(TermMode::BRACKETED_PASTE);
+            write_to_shell(ctx, paste_bytes(&text, bracketed));
+        },
+        OverlayAction::Type { line, delete, text } => type_text(ctx, &line, delete, &text),
+        OverlayAction::CopyToClipboard(text) => {
+            ctx.clipboard_mut().store(ClipboardType::Clipboard, text)
+        },
+        OverlayAction::Scroll(scroll) => ctx.scroll(scroll),
+        OverlayAction::Spawn { program, args } => ctx.spawn_daemon(&program, args.as_slice()),
+        OverlayAction::ToggleHistory => {
+            if let Some(history) = ctx.display().overlay.layer_mut::<HistoryLayer>() {
+                history.toggle();
+            }
+        },
+        // Handled while running the layers.
+        OverlayAction::Close => (),
+    }
+    ctx.mark_dirty();
+}
+
+/// Do [`OverlayAction::Type`], the way the keys would.
+fn type_text<T: EventListener, A: ActionContext<T>>(
+    ctx: &mut A,
+    line: &str,
+    delete: usize,
+    text: &str,
+) {
+    let is_there = ctx.terminal().typed_line().is_some_and(|typed| typed.text == line);
+    if !is_there || text.chars().any(char::is_control) {
+        return;
+    }
+    ctx.on_terminal_input_start();
+    for _ in 0..delete {
+        ctx.terminal_mut().guard_key(GuardKey::Backspace);
+    }
+    ctx.terminal_mut().guard_key(GuardKey::Text(text));
+    let mut bytes = vec![b'\x7f'; delete];
+    bytes.extend_from_slice(text.as_bytes());
+    ctx.write_to_pty(bytes);
 }
 
 fn write_to_shell<T: EventListener, A: ActionContext<T>>(ctx: &mut A, bytes: Vec<u8>) {

@@ -437,6 +437,8 @@ impl<T: EventListener> Execute<T> for Action {
                     ctx.mark_dirty();
                 }
             },
+            // The list looks at its keys itself.
+            Action::AcceptPath => (),
             Action::ToggleStatusBar => {
                 if let Some(bar) = ctx.display().overlay.layer_mut::<StatusBarLayer>() {
                     bar.toggle();
