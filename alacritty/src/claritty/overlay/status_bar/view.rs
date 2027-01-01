@@ -10,6 +10,7 @@ use egui::{
 
 use crate::claritty::overlay::icons::Icon;
 use crate::claritty::overlay::status_bar::model::{Bar, Click, Content, Model, Segment, Tone};
+use crate::claritty::overlay::theme::mix;
 use crate::claritty::overlay::{FrameInfo, Theme};
 
 /// Size of text relative to the font of the terminal.
@@ -179,7 +180,9 @@ pub fn show(
 
             let is_production = model.production.is_some();
             if is_production {
-                painter.rect_filled(area, 0., frame.theme.red().gamma_multiply(0.22));
+                // Opaque, so that an image behind the terminal does not change the color.
+                let theme = &frame.theme;
+                painter.rect_filled(area, 0., mix(theme.surface(0.), theme.red(), 0.22));
             }
 
             let bar = model.fit(|bar| look.bar_width(&painter, bar) <= area.width());

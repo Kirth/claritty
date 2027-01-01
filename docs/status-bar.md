@@ -57,6 +57,9 @@ bindings = [
 ]
 ```
 
+The bar has no background of its own: an image set with `window.background_image` shows behind it. In
+[production](production.md) it is red and opaque.
+
 ## Not enough room
 
 These are left out one after the other until the rest fits: clock, recording,
