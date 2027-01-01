@@ -74,6 +74,7 @@ mod glob;
 pub mod kube;
 pub mod production;
 pub mod scope;
+pub mod table;
 
 pub use glob::glob;
 pub use scope::{
