@@ -1,4 +1,5 @@
 use std::fmt::{self, Formatter};
+use std::path::PathBuf;
 
 use log::{error, warn};
 use serde::de::{self, MapAccess, Visitor};
@@ -45,6 +46,9 @@ pub struct WindowConfig {
     /// Background opacity from 0.0 to 1.0.
     pub opacity: Percentage,
 
+    /// Image behind the text.
+    pub background_image: BackgroundImage,
+
     /// Request blur behind the window.
     pub blur: bool,
 
@@ -76,6 +80,7 @@ impl Default for WindowConfig {
             // Room for the stripes and guides of blocks at the left edge.
             padding: Delta { x: 14, y: 6 },
             opacity: Default::default(),
+            background_image: Default::default(),
             position: Default::default(),
             identity: Default::default(),
             dimensions: Default::default(),
@@ -153,6 +158,85 @@ impl WindowConfig {
 
     pub fn theme(&self) -> Option<WinitTheme> {
         self.decorations_theme_variant.map(WinitTheme::from)
+    }
+}
+
+/// Image behind the text.
+#[derive(ConfigDeserialize, Serialize, Debug, Clone, PartialEq)]
+pub struct BackgroundImage {
+    /// Image file as it was configured, see [`UiConfig::background_image_path`].
+    ///
+    /// [`UiConfig::background_image_path`]: crate::config::UiConfig::background_image_path
+    pub path: Option<PathBuf>,
+
+    /// How much the image covers the background color, from 0.0 to 1.0.
+    pub opacity: Percentage,
+
+    /// How the image is scaled to the window.
+    pub fit: ImageFit,
+
+    /// Part of the window the image is aligned with.
+    pub anchor: ImageAnchor,
+}
+
+impl Default for BackgroundImage {
+    fn default() -> Self {
+        Self {
+            opacity: Percentage::new(0.35),
+            path: Default::default(),
+            fit: Default::default(),
+            anchor: Default::default(),
+        }
+    }
+}
+
+#[derive(ConfigDeserialize, Serialize, Default, Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ImageFit {
+    /// Fill the window, cutting off what does not fit.
+    #[default]
+    Cover,
+
+    /// Show all of the image, with the background color next to it.
+    Contain,
+
+    /// Fill the window without keeping the aspect ratio.
+    Stretch,
+
+    /// Repeat the image in its own size.
+    Tile,
+
+    /// Show the image once in its own size.
+    Center,
+}
+
+#[derive(ConfigDeserialize, Serialize, Default, Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ImageAnchor {
+    #[default]
+    Center,
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl ImageAnchor {
+    /// How much of the free space is left of the image and above it.
+    pub fn fractions(self) -> (f32, f32) {
+        match self {
+            Self::TopLeft => (0., 0.),
+            Self::Top => (0.5, 0.),
+            Self::TopRight => (1., 0.),
+            Self::Left => (0., 0.5),
+            Self::Center => (0.5, 0.5),
+            Self::Right => (1., 0.5),
+            Self::BottomLeft => (0., 1.),
+            Self::Bottom => (0.5, 1.),
+            Self::BottomRight => (1., 1.),
+        }
     }
 }
 
@@ -323,5 +407,62 @@ impl From<WindowLevel> for WinitWindowLevel {
             WindowLevel::Normal => WinitWindowLevel::Normal,
             WindowLevel::AlwaysOnTop => WinitWindowLevel::AlwaysOnTop,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn background_image(config: &str) -> BackgroundImage {
+        WindowConfig::deserialize(toml::from_str::<toml::Value>(config).unwrap())
+            .unwrap()
+            .background_image
+    }
+
+    #[test]
+    fn background_image_is_off_by_default() {
+        let image = background_image("opacity = 0.5");
+        assert_eq!(image, BackgroundImage::default());
+        assert_eq!(image.path, None);
+        assert_eq!(image.opacity, Percentage::new(0.35));
+        assert_eq!(image.fit, ImageFit::Cover);
+        assert_eq!(image.anchor, ImageAnchor::Center);
+    }
+
+    #[test]
+    fn background_image_options() {
+        let image = background_image(
+            r#"
+            [background_image]
+            path = "~/waves.png"
+            opacity = 7
+            fit = "Contain"
+            anchor = "BottomRight"
+            "#,
+        );
+        assert_eq!(
+            image,
+            BackgroundImage {
+                path: Some("~/waves.png".into()),
+                opacity: Percentage::new(1.),
+                fit: ImageFit::Contain,
+                anchor: ImageAnchor::BottomRight,
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_background_image_options_are_ignored() {
+        let image = background_image(
+            r#"
+            [background_image]
+            path = "waves.png"
+            fit = "Bigger"
+            anchor = 3
+            "#,
+        );
+        let path = Some("waves.png".into());
+        assert_eq!(image, BackgroundImage { path, ..Default::default() });
     }
 }

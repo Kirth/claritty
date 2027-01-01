@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fmt::{self, Formatter};
 use std::mem;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use log::{error, warn};
@@ -35,6 +35,7 @@ use crate::config::debug::Debug;
 use crate::config::font::Font;
 use crate::config::general::General;
 use crate::config::mouse::Mouse;
+use crate::config::normalize_import;
 use crate::config::scrolling::Scrolling;
 use crate::config::selection::Selection;
 use crate::config::terminal::Terminal;
@@ -193,6 +194,20 @@ impl UiConfig {
     #[inline]
     pub fn window_opacity(&self) -> f32 {
         self.window.opacity.as_f32()
+    }
+
+    /// File of the image behind the text.
+    ///
+    /// Relative paths start at the directory of the main configuration file, also if an imported one
+    /// has the option.
+    pub fn background_image_path(&self) -> Option<PathBuf> {
+        let path = self.window.background_image.path.as_ref()?;
+        // Files with "None" have no path here, but options changed through IPC keep what they say.
+        if path.as_os_str().is_empty() || path.as_os_str().eq_ignore_ascii_case("none") {
+            return None;
+        }
+        let config_path = self.config_paths.first().map_or(Path::new(""), PathBuf::as_path);
+        Some(normalize_import(config_path, path))
     }
 
     #[inline]
@@ -746,6 +761,29 @@ mod tests {
     use alacritty_terminal::term::test::mock_term;
 
     use crate::display::hint::visible_regex_match_iter;
+
+    #[test]
+    fn background_image_path_is_relative_to_the_config() {
+        let mut config = UiConfig::default();
+        assert_eq!(config.background_image_path(), None);
+
+        let mut path = |path: &str| {
+            config.window.background_image.path = Some(path.into());
+            config.background_image_path()
+        };
+        assert_eq!(path(""), None);
+        assert_eq!(path("None"), None);
+        assert_eq!(path("waves.png"), Some("waves.png".into()));
+        assert_eq!(path("~/waves.png"), home::home_dir().map(|home| home.join("waves.png")));
+
+        config.config_paths = vec!["/etc/demo/main.toml".into(), "/other/import.toml".into()];
+        let mut path = |path: &str| {
+            config.window.background_image.path = Some(path.into());
+            config.background_image_path()
+        };
+        assert_eq!(path("images/waves.png"), Some("/etc/demo/images/waves.png".into()));
+        assert_eq!(path("/images/waves.png"), Some("/images/waves.png".into()));
+    }
 
     #[test]
     fn positive_url_parsing_regex_test() {

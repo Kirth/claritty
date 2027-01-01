@@ -161,6 +161,62 @@ This section documents the *[window]* table of the configuration file.
 
 	Default: _1.0_
 
+*background_image* = { path = _"<string>"_, opacity = _<float>_, fit = _"<fit>"_, anchor = _"<anchor>"_ }
+
+	Image behind the text, drawn by Claritty itself. It covers the whole window,
+	including padding and status bar. Cells with their own background color cover
+	the image, as they do with a translucent window. If *opacity* of the window is
+	below _1.0_, image and background color are translucent together.
+
+	*path* = _"<string>"_
+
+		PNG or JPEG file. Paths are relative to the directory of the main
+		configuration file, and _~/_ is the home directory. Without this there is no
+		image.
+
+		The file is loaded in the background. It is loaded again if it changed when
+		the configuration is reloaded. Files can have up to 64 MiB and 100 million
+		pixels. Images with a side of more than 8192 pixels, or more than the GPU
+		supports, are scaled down. The orientation in Exif data is ignored.
+
+		Default: _"None"_
+
+	*opacity* = _<float>_
+
+		How much the image covers the background color, from _0.0_ to _1.0_.
+
+		Default: _0.35_
+
+	*fit* = _"Cover"_ | _"Contain"_ | _"Stretch"_ | _"Tile"_ | _"Center"_
+
+		*Cover*
+			Scale the image to fill the window, and cut off what does not fit.
+		*Contain*
+			Scale the image to show all of it, with the background color next to it.
+		*Stretch*
+			Scale the image to the window without keeping its aspect ratio.
+		*Tile*
+			Repeat the image from the top left corner, without scaling it.
+		*Center*
+			Show the image once, without scaling it.
+
+		A pixel of an image that is not scaled is a physical pixel of the screen.
+
+		Default: _"Cover"_
+
+	*anchor* = _"Center"_ | _"TopLeft"_ | _"Top"_ | _"TopRight"_ | _"Left"_ | _"Right"_ | _"BottomLeft"_ | _"Bottom"_ | _"BottomRight"_
+
+		Part of the window the image is aligned with if it has another size. With
+		_Cover_ this is the part of the image that stays visible. Not used for
+		_Stretch_ and _Tile_.
+
+		Default: _"Center"_
+
+	Example:
+		*[window.background_image]*++
+path = _"~/Pictures/waves.png"_++
+opacity = _0.35_
+
 *blur* = _true_ | _false_ # _(works on macOS/KDE Wayland)_
 
 	Request compositor to blur content behind transparent windows.

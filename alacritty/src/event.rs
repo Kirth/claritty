@@ -54,6 +54,7 @@ use crate::clipboard::Clipboard;
 use crate::config::ui_config::{HintAction, HintInternalAction};
 use crate::config::{self, UiConfig};
 use crate::daemon::spawn_daemon;
+use crate::display::background_image::Loaded;
 use crate::display::color::Rgb;
 use crate::display::hint::HintMatch;
 use crate::display::window::{ImeInhibitor, Window};
@@ -595,6 +596,7 @@ pub enum EventType {
     Shutdown,
     Frame,
     OverlayRepaint,
+    BackgroundImage(Loaded),
 }
 
 impl From<TerminalEvent> for EventType {
@@ -1919,6 +1921,11 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
             WinitEvent::UserEvent(Event { payload, .. }) => match payload {
                 EventType::SearchNext => self.ctx.goto_match(None),
                 EventType::OverlayRepaint => *self.ctx.dirty = true,
+                EventType::BackgroundImage(loaded) => {
+                    if self.ctx.display.background_image_loaded(loaded) {
+                        *self.ctx.dirty = true;
+                    }
+                },
                 EventType::Scroll(scroll) => self.ctx.scroll(scroll),
                 EventType::BlinkCursor => {
                     // Only change state when timeout isn't reached, since we could get

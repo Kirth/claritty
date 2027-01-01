@@ -15,7 +15,7 @@ use glutin::error::ErrorKind;
 use glutin::prelude::*;
 use glutin::surface::{Surface, SwapInterval, WindowSurface};
 
-use log::{debug, info, trace};
+use log::{debug, info, trace, warn};
 use parking_lot::MutexGuard;
 use serde::{Deserialize, Serialize};
 use winit::dpi::PhysicalSize;
@@ -44,6 +44,7 @@ use crate::config::font::Font;
 use crate::config::window::Dimensions;
 #[cfg(not(windows))]
 use crate::config::window::StartupMode;
+use crate::display::background_image::{BackgroundImageLoader, Loaded};
 use crate::display::bell::VisualBell;
 use crate::display::color::{List, Rgb};
 use crate::display::content::{RenderableContent, RenderableCursor};
@@ -52,13 +53,15 @@ use crate::display::damage::{DamageTracker, damage_y_to_viewport_y};
 use crate::display::hint::{HintMatch, HintState};
 use crate::display::meter::Meter;
 use crate::display::window::Window;
-use crate::event::{Event, EventType, Mouse, SearchState};
+use crate::event::{Event, EventProxy, EventType, Mouse, SearchState};
+use crate::logging::LOG_TARGET_CONFIG;
 use crate::message_bar::{MessageBuffer, MessageType};
 use crate::renderer::rects::{RenderLine, RenderLines, RenderRect};
 use crate::renderer::{self, GlyphCache, Renderer, platform};
 use crate::scheduler::{Scheduler, TimerId, Topic};
 use crate::string::{ShortenDirection, StrShortener};
 
+pub mod background_image;
 pub mod color;
 pub mod content;
 pub mod cursor;
@@ -469,6 +472,9 @@ pub struct Display {
     /// Overlay link underlined in the last frame.
     overlay_link: Option<(CellRange, Flags)>,
 
+    /// Gets the image behind the text.
+    background_image: BackgroundImageLoader,
+
     // Mouse point position when highlighting hints.
     hint_mouse_point: Option<Point>,
 
@@ -620,6 +626,7 @@ impl Display {
             window,
             overlay: Overlay::new(config),
             overlay_link: Default::default(),
+            background_image: Default::default(),
             pending_renderer_update: Default::default(),
             vi_highlighted_hint_age: Default::default(),
             highlighted_hint_age: Default::default(),
@@ -692,6 +699,7 @@ impl Display {
         self.renderer.resize(&self.size_info);
 
         self.reset_glyph_cache();
+        self.background_image.reload();
         self.damage_tracker.frame().mark_fully_damaged();
 
         debug!("Recovered window {:?} from gpu reset", self.window.id());
@@ -951,7 +959,18 @@ impl Display {
         // Make sure this window's OpenGL context is active.
         self.make_current();
 
+        if let Some(image) = self.background_image.take_changed()
+            && let Err(err) = self.renderer.set_background_image(image.as_deref())
+        {
+            warn!(target: LOG_TARGET_CONFIG, "Unable to show background image: {err}");
+        }
+
         self.renderer.clear(background_color, config.window_opacity());
+        self.renderer.draw_background_image(
+            &size_info,
+            &config.window.background_image,
+            config.window_opacity(),
+        );
         self.renderer.set_row_offsets(&self.row_offsets);
         let mut lines = RenderLines::new();
 
@@ -1176,8 +1195,26 @@ impl Display {
         self.damage_tracker.swap_damage();
     }
 
+    /// Start loading the image behind the text. The window shows without it until that is done.
+    pub fn load_background_image(&mut self, event_proxy: EventProxy, config: &UiConfig) {
+        let max_size = self.renderer.max_texture_size();
+        self.background_image.attach(event_proxy, max_size);
+        self.background_image.update_config(config);
+    }
+
+    /// Take the image behind the text from the thread that loaded it, `true` if this changes
+    /// what is on the screen.
+    pub fn background_image_loaded(&mut self, loaded: Loaded) -> bool {
+        let is_changed = self.background_image.finish(loaded);
+        if is_changed {
+            self.damage_tracker.frame().mark_fully_damaged();
+        }
+        is_changed
+    }
+
     /// Update to a new configuration.
     pub fn update_config(&mut self, config: &UiConfig) {
+        self.background_image.update_config(config);
         self.damage_tracker.debug = config.debug.highlight_damage;
         self.visual_bell.update_config(&config.bell);
         self.colors = List::from(&config.colors);

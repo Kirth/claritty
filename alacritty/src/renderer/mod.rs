@@ -17,13 +17,16 @@ use alacritty_terminal::term::cell::Flags;
 
 use crate::claritty::row_offsets::RowOffsets;
 use crate::config::debug::RendererPreference;
+use crate::config::window::BackgroundImage;
 use crate::display::SizeInfo;
 use crate::display::color::Rgb;
 use crate::display::content::RenderableCell;
 use crate::gl;
+use crate::renderer::image::{Image, ImageRenderer};
 use crate::renderer::rects::{RectRenderer, RenderRect};
 use crate::renderer::shader::ShaderError;
 
+pub mod image;
 pub mod platform;
 pub mod rects;
 mod shader;
@@ -90,8 +93,11 @@ enum TextRendererProvider {
 pub struct Renderer {
     text_renderer: TextRendererProvider,
     rect_renderer: RectRenderer,
+    /// Only there while there is an image behind the terminal.
+    image_renderer: Option<ImageRenderer>,
     row_offsets: RowOffsets,
     robustness: bool,
+    is_gles_context: bool,
 }
 
 /// Wrapper around gl::GetString with error checking and reporting.
@@ -173,7 +179,14 @@ impl Renderer {
             }
         }
 
-        Ok(Self { text_renderer, rect_renderer, row_offsets: RowOffsets::NONE, robustness })
+        Ok(Self {
+            text_renderer,
+            rect_renderer,
+            image_renderer: None,
+            row_offsets: RowOffsets::NONE,
+            robustness,
+            is_gles_context,
+        })
     }
 
     /// Set where the rows are for all text that is drawn from now on.
@@ -287,6 +300,57 @@ impl Renderer {
             );
             gl::Clear(gl::COLOR_BUFFER_BIT);
         }
+    }
+
+    /// Largest width and height of textures.
+    pub fn max_texture_size(&self) -> u32 {
+        let mut size = 0;
+        unsafe { gl::GetIntegerv(gl::MAX_TEXTURE_SIZE, &mut size) };
+        size.max(0) as u32
+    }
+
+    /// Replace the image behind the terminal.
+    pub fn set_background_image(&mut self, image: Option<&Image>) -> Result<(), Error> {
+        // Free the memory of the old one first.
+        self.image_renderer = None;
+
+        if let Some(image) = image {
+            let shader_version = match &self.text_renderer {
+                TextRendererProvider::Gles2(_) => ShaderVersion::Gles2,
+                TextRendererProvider::Glsl3(_) => ShaderVersion::Glsl3,
+            };
+
+            // GLES2 alone has them only for powers of two.
+            let mipmaps = gl::GenerateMipmap::is_loaded()
+                && (!self.is_gles_context || GlExtensions::contains("GL_OES_texture_npot"));
+
+            self.image_renderer = Some(ImageRenderer::new(shader_version, image, mipmaps)?);
+        }
+
+        Ok(())
+    }
+
+    /// Draw the image behind the terminal, if there is one, over the cleared window.
+    pub fn draw_background_image(
+        &mut self,
+        size_info: &SizeInfo,
+        config: &BackgroundImage,
+        window_opacity: f32,
+    ) {
+        let Some(image_renderer) = &mut self.image_renderer else { return };
+
+        unsafe {
+            // Remove padding from viewport.
+            gl::Viewport(0, 0, size_info.width() as i32, size_info.height() as i32);
+        }
+
+        image_renderer.draw(size_info, config, window_opacity);
+
+        // Activate regular state again.
+        unsafe {
+            gl::BlendFunc(gl::SRC1_COLOR, gl::ONE_MINUS_SRC1_COLOR);
+        }
+        self.set_viewport(size_info);
     }
 
     /// Get the context reset status.

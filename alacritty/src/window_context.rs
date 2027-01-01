@@ -191,6 +191,7 @@ impl WindowContext {
 
         let event_proxy = EventProxy::new(proxy, display.window.id());
         display.overlay.attach(event_proxy.clone());
+        display.load_background_image(event_proxy.clone(), &config);
 
         // Create the terminal.
         //
