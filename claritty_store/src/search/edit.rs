@@ -67,6 +67,17 @@ pub fn set_filter(
     }
 }
 
+/// A value for a filter that only matches `text`, as far as its case matters.
+pub fn quoted(text: &str) -> String {
+    let is_plain =
+        !matches!(text, "" | ".") && !text.contains(|c| is_blank(c) || ",\"*?".contains(c));
+    if is_plain {
+        return text.into();
+    }
+    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +103,23 @@ mod tests {
         ] {
             assert_eq!(set(before, Key::Exit, Some("exit:fail")), after);
             assert_eq!(set(after, Key::Exit, None), before);
+        }
+    }
+
+    #[test]
+    fn quoted_values_mean_themselves() {
+        use crate::pattern::Pattern;
+        use crate::query::{BranchFilter, Values};
+
+        assert_eq!(quoted("feat/x-1"), "feat/x-1");
+        for text in
+            ["main", ".", "a b", "a,b", "v*?", "say \"hi\"", r"back\slash", r"a \ b", "it's"]
+        {
+            let parsed = parse(&format!("x branch:{} y", quoted(text)), &Context::default());
+            assert_eq!(parsed.diagnostics, [], "{text}");
+            let expected = BranchFilter::Like(Pattern::literal(text));
+            assert_eq!(parsed.query.branch, Values::only(expected), "{text}");
+            assert_eq!(parsed.query.words.len(), 2);
         }
     }
 

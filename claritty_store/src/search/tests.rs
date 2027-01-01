@@ -218,6 +218,13 @@ fn directories_anywhere() {
         let parsed = query(&format!("dir:{anywhere}"));
         assert!(parsed.cwd.is_empty(), "{anywhere}");
     }
+    for (exact, path) in [("=.", "/home/k/proj"), ("=~", "/home/k"), ("=/Srv/", "/Srv")] {
+        let filter = CwdFilter::Exact(path.into());
+        assert_eq!(query(&format!("dir:{exact}")).cwd, Values::only(filter), "{exact}");
+    }
+    assert!(finds("=~/src", "/home/k/src") && !finds("=~/src", "/home/k/src/x"));
+    assert!(finds("=src/", "/a/src") && !finds("=src/", "/a/src/x"));
+    assert!(finds("\"=src\"", "/a/=src") && finds("=", "/a/="));
     assert!(read("dir:*").uses(Key::Dir));
     assert_eq!(read("dir:foo/../..").tokens[0].state, TokenState::Invalid);
 }
@@ -246,6 +253,21 @@ fn times_and_durations() {
     assert_eq!(query("since:2023-11-01T10:00").since, at(1_698_829_200));
     assert_eq!(query("since:yesterday").since, at(1_699_830_000));
 
+    let time = |from, to: Option<u64>| {
+        let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+        TimeRange { from: at(from), to: to.map(at) }
+    };
+    assert_eq!(query("time:1h").time, Values::only(time(1_700_000_000 - 3600, None)));
+    assert_eq!(query("time:30d").time, Values::only(time(1_700_000_000 - 30 * 86_400, None)));
+    assert_eq!(query("time:today").time, Values::only(time(1_699_916_400, None)));
+    let day = time(1_698_793_200, Some(1_698_879_600));
+    assert_eq!(query("time:2023-11-01").time, Values::only(day));
+    let days = time(1_698_793_200, Some(1_698_966_000));
+    assert_eq!(query("time:2023-11-01..2023-11-02").time, Values::only(days));
+    assert_eq!(query("time:2023-11-01,1h").time.include.len(), 2);
+    let excluded = query("-time:2023-11-01").time;
+    assert_eq!((excluded.include, excluded.exclude), (vec![], vec![day]));
+
     let took = |comparison, millis| {
         Values::only(DurationFilter { comparison, duration: Duration::from_millis(millis) })
     };
@@ -268,6 +290,10 @@ fn output() {
 fn problems_are_reported_and_left_out() {
     for wrong in [
         "since:banana",
+        "time:banana",
+        "time:2023-11-02..2023-11-01",
+        "time:2023-11-02T10:00",
+        "-time:*",
         "before:2x",
         "took:fast",
         "took:30s",
@@ -303,8 +329,20 @@ fn problems_are_reported_and_left_out() {
     }
 }
 
+/// What the list of keys says is right.
+#[test]
+fn keys_have_examples() {
+    for key in Key::ALL {
+        let (example, meaning) = key.help();
+        let parsed = query(example);
+        assert!(parsed != Query::default() && read(example).uses(key), "{example}");
+        assert!((1..55).contains(&meaning.len()), "{meaning}");
+    }
+}
+
 #[test]
 fn half_typed_filters() {
+    assert_eq!(read("time:2023-11-01..").tokens[0].state, TokenState::Incomplete);
     for key in Key::ALL {
         for text in [format!("{}:", key.name()), format!("-{}:", key.name())] {
             let parsed = read(&text);

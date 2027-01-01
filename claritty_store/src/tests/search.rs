@@ -213,12 +213,50 @@ fn exit_times_and_durations() {
     assert_eq!(find("-since:2h"), [1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(find("before:1h -before:3h"), [7, 8]);
 
+    assert_eq!(find("time:2h"), [8, 9]);
+    assert_eq!(find("-time:2h"), [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(find("time:today"), ALL);
+    assert_eq!(find("time:1970-01-01"), ALL);
+    assert_eq!(find("time:1970-01-01..1970-01-03"), ALL);
+    assert_eq!(find("-time:1970-01-01"), [] as [i64; 0]);
+    assert_eq!(find("-time:1970-01-02..1970-01-03"), ALL);
+    assert_eq!(find("time:1970-01-02"), [] as [i64; 0]);
+    assert_eq!(find("time:1970-01-02,1h"), [9]);
+    assert_eq!(find("time:1970-01-02,1970-01-01"), ALL);
+    assert_eq!(find("time:5h -time:2h exit:>0"), [7]);
+    assert_eq!(find("time:5h before:4h"), [5]);
+
     assert_eq!(find("took:>30s"), [3, 4, 5]);
     assert_eq!(find("took:<1s"), [2, 7, 9]);
     assert_eq!(find("took:>=90s"), [4]);
     assert_eq!(find("took:<=1000ms"), [2, 6, 7, 9]);
     assert_eq!(find("took:<1s,>1m"), [2, 4, 7, 9]);
     assert_eq!(find("-took:<1s -took:>30s"), [1, 6, 8]);
+}
+
+#[test]
+fn directories_without_those_below() {
+    let (_dir, store) = store(true);
+    assert_eq!(find(&store, "dir:."), [1, 2, 9]);
+    assert_eq!(find(&store, "dir:=."), [1, 9]);
+    assert_eq!(find(&store, "dir:=/srv/foo1"), [4]);
+    assert_eq!(find(&store, "-dir:=."), but(&[1, 9]));
+}
+
+#[test]
+fn hosts_and_branches_to_choose_from() {
+    let (_dir, store) = store(true);
+    let hosts = store.hosts(10).unwrap();
+    let expected = ["angar", "worker-2", "ANGAR", "worker-1", "controller-2.lan", "controller-1"];
+    assert_eq!(hosts, expected);
+    assert_eq!(store.hosts(2).unwrap(), expected[..2]);
+
+    let branches = |directory: &str| store.branches(directory.as_ref(), 10).unwrap();
+    assert_eq!(branches("/home/k/proj"), ["feat/a", "main"]);
+    assert_eq!(branches("/home/k"), ["feat/b/c", "feat/a", "main"]);
+    assert_eq!(branches("/"), ["Feat/X", "it's", "main", "feat/b/c", "feat/a"]);
+    assert!(branches("/home/k/pro").is_empty());
+    assert_eq!(store.branches("/".as_ref(), 1).unwrap(), ["Feat/X"]);
 }
 
 #[test]

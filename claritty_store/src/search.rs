@@ -25,14 +25,15 @@ use claritty_core::ScopeKind;
 use crate::flags::CommandFlag;
 use crate::pattern::Pattern;
 use crate::query::{
-    BranchFilter, Comparison, CwdFilter, DurationFilter, ExitFilter, HostFilter, Query, Values,
+    BranchFilter, Comparison, CwdFilter, DurationFilter, ExitFilter, HostFilter, Query, TimeRange,
+    Values,
 };
 
 mod directory;
 mod edit;
 mod time;
 
-pub use edit::set_filter;
+pub use edit::{quoted, set_filter};
 
 /// Words and values in one search at most.
 const MAX_TERMS: usize = 256;
@@ -80,6 +81,7 @@ pub enum Key {
     Via,
     As,
     Is,
+    Time,
     Since,
     Before,
     Took,
@@ -87,7 +89,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Exit,
         Self::Dir,
         Self::Host,
@@ -96,6 +98,7 @@ impl Key {
         Self::Via,
         Self::As,
         Self::Is,
+        Self::Time,
         Self::Since,
         Self::Before,
         Self::Took,
@@ -113,6 +116,7 @@ impl Key {
             Self::Via => "via",
             Self::As => "as",
             Self::Is => "is",
+            Self::Time => "time",
             Self::Since => "since",
             Self::Before => "before",
             Self::Took => "took",
@@ -124,16 +128,36 @@ impl Key {
     fn examples(self) -> &'static str {
         match self {
             Self::Exit => "fail, ok, 101 or >0",
-            Self::Dir => "., ~/src, /srv, name* or name*/",
+            Self::Dir => "., =., ~/src, /srv, name* or name*/",
             Self::Host => ". or a name like web-*",
             Self::Branch => ". or a name like feat/*",
             Self::In => "ssh, nix, kube, docker, sudo, su or shell",
             Self::Via => "a host like jump-*",
             Self::As => "a user like root",
             Self::Is => "prod, confirmed or unguarded",
+            Self::Time => "1h, today, 7d, 2026-12-24 or 2026-12-01..2026-12-24",
             Self::Since | Self::Before => "2d, 3h, today, yesterday or 2026-12-01",
             Self::Took => ">30s, <1s or >=2m",
             Self::Out => "text in the output",
+        }
+    }
+
+    /// A search with this key and what it finds, for a list of all keys.
+    pub fn help(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Exit => ("exit:fail", "how it ended, also exit:ok exit:101 exit:1,2 exit:>0"),
+            Self::Dir => ("dir:~/src", "and below; dir:. is here, dir:=. only here, dir:* all"),
+            Self::Host => ("host:web-*", "on these hosts; host:. is this one"),
+            Self::Branch => ("branch:feat/*", "on these git branches; branch:. is the current one"),
+            Self::In => ("in:ssh", "shells of a kind, also nix kube docker sudo su shell"),
+            Self::Via => ("via:jump-*", "on a host that was reached through this one"),
+            Self::As => ("as:root", "as this user"),
+            Self::Is => ("is:prod", "in production, also confirmed unguarded uncertain"),
+            Self::Time => ("time:today", "when, also 1h 7d 2026-12-24 2026-12-01..2026-12-24"),
+            Self::Since => ("since:2d", "from then on, also yesterday 2026-12-01T09:30"),
+            Self::Before => ("before:1h", "up to then, takes the same as since:"),
+            Self::Took => ("took:>30s", "how long it ran, in ms s m h"),
+            Self::Out => ("out:panicked", "in the output, also out:\"no such file\" out:err*42"),
         }
     }
 }
@@ -315,6 +339,7 @@ enum Filter {
     Via(Pattern),
     User(Pattern),
     Flag(CommandFlag),
+    Time(TimeRange),
     Since(SystemTime),
     Before(SystemTime),
     Took(DurationFilter),
@@ -383,7 +408,7 @@ impl Parser<'_> {
                 Key::Via => query.via.include.clear(),
                 Key::As => query.user.include.clear(),
                 Key::Out => query.output.include.clear(),
-                Key::Exit | Key::Is | Key::Since | Key::Before | Key::Took => (),
+                Key::Exit | Key::Is | Key::Time | Key::Since | Key::Before | Key::Took => (),
             }
         }
         self.parsed
@@ -493,6 +518,7 @@ impl Parser<'_> {
                 let flag = CommandFlag::from_name(&text.plain().to_lowercase());
                 Some(Filter::Flag(flag.ok_or(Problem::Unknown)?))
             },
+            Key::Time => Some(Filter::Time(time::range(&text.plain(), context)?)),
             Key::Since => Some(Filter::Since(time::point(&text.plain(), context)?)),
             Key::Before => Some(Filter::Before(time::point(&text.plain(), context)?)),
             Key::Took => Some(Filter::Took(duration_filter(&text.plain())?)),
@@ -571,6 +597,7 @@ impl Parser<'_> {
             Filter::Via(pattern) => push(&mut query.via, pattern, negated),
             Filter::User(pattern) => push(&mut query.user, pattern, negated),
             Filter::Flag(flag) => push(&mut query.flag, flag, negated),
+            Filter::Time(range) => push(&mut query.time, range, negated),
             Filter::Since(time) => push(&mut query.since, time, negated),
             Filter::Before(time) => push(&mut query.before, time, negated),
             Filter::Took(filter) => push(&mut query.took, filter, negated),

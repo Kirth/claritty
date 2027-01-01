@@ -100,6 +100,14 @@ pub struct DurationFilter {
     pub duration: Duration,
 }
 
+/// Filter on when a command started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeRange {
+    pub from: SystemTime,
+    /// The first moment after the range, `None` if it has no end.
+    pub to: Option<SystemTime>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Comparison {
     Less,
@@ -148,6 +156,9 @@ pub struct Query {
 
     /// Whether it ran in production, and the like.
     pub flag: Values<CommandFlag>,
+
+    /// Commands that started within a time.
+    pub time: Values<TimeRange>,
 
     /// Commands that started at or after a time.
     pub since: Values<SystemTime>,
@@ -215,6 +226,10 @@ impl Query {
             CommandFlag::Confirmed => "was risky and confirmed".into(),
             CommandFlag::Unguarded => "was risky and ran without a question".into(),
             CommandFlag::Uncertain => "ran in a scope that is uncertain".into(),
+        });
+        values(&mut lines, "started", &self.time, |TimeRange { from, to }| match to {
+            Some(to) => format!("from {} until {}", format_time(*from), format_time(*to)),
+            None => format!("at or after {}", format_time(*from)),
         });
         values(&mut lines, "started at or after", &self.since, |time| format_time(*time));
         values(&mut lines, "started before", &self.before, |time| format_time(*time));

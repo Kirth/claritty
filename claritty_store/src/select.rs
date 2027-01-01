@@ -24,7 +24,7 @@ use crate::output_index::{OutputIndex, indexed_above};
 use crate::pattern::{Pattern, Scope};
 use crate::query::{
     BranchFilter, CwdFilter, DurationFilter, ExitFilter, Found, HostFilter, Query, SearchNote,
-    Values, to_millis,
+    TimeRange, Values, to_millis,
 };
 use crate::recorder::same_host;
 use crate::scopes;
@@ -496,7 +496,7 @@ impl Store {
     }
 
     /// Different values of an indexed column which meet a condition.
-    fn matching_names(
+    pub(crate) fn matching_names(
         &self,
         column: &'static str,
         matches: impl Fn(&str) -> bool,
@@ -626,6 +626,44 @@ fn value_conditions(query: &Query, statement: &mut Statement) {
     if let Some(to) = to {
         statement.clause("started_at < ?");
         statement.arg(to_millis(*to));
+    }
+    time_conditions(&query.time, statement);
+}
+
+/// Conditions on the time, in a form that is a range of the index as far as possible.
+fn time_conditions(time: &Values<TimeRange>, statement: &mut Statement) {
+    if let [_, _, ..] = time.include[..] {
+        // From the first to the last of them, and then one of them.
+        statement.clause("started_at >= ?");
+        statement.arg(time.include.iter().map(|range| to_millis(range.from)).min().unwrap_or(0));
+        if let Some(ends) = time.include.iter().map(|range| range.to).collect::<Option<Vec<_>>>() {
+            statement.clause("started_at < ?");
+            statement.arg(ends.into_iter().map(to_millis).max().unwrap_or(0));
+        }
+    }
+    if !time.include.is_empty() {
+        let mut any = Vec::new();
+        for TimeRange { from, to } in &time.include {
+            statement.arg(to_millis(*from));
+            any.push(match to {
+                Some(to) => {
+                    statement.arg(to_millis(*to));
+                    "(started_at >= ? AND started_at < ?)"
+                },
+                None => "started_at >= ?",
+            });
+        }
+        statement.clause(format!("({})", any.join(" OR ")));
+    }
+    for TimeRange { from, to } in &time.exclude {
+        statement.arg(to_millis(*from));
+        match to {
+            Some(to) => {
+                statement.arg(to_millis(*to));
+                statement.clause("(started_at < ? OR started_at >= ?)");
+            },
+            None => statement.clause("started_at < ?"),
+        }
     }
 }
 

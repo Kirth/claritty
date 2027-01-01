@@ -316,6 +316,21 @@ fn time_queries(path: &Path, dir: &Path) -> Result<()> {
         "-host:controller-*",
         "branch:feat/*",
         "since:2d exit:fail",
+        "time:1h",
+        "time:today",
+        "time:7d",
+        "time:30d exit:fail",
+        "-time:1h",
+        "-time:30d",
+        "-time:2026-01-01..2026-01-02",
+        "time:2026-01-01..2026-01-02,1h",
+        "time:30d cargo test",
+        "dir:. time:7d",
+        "dir:=.",
+        "branch:overlay time:7d",
+        "branch:feat/* time:30d exit:fail",
+        "-branch:master",
+        "dir:. branch:feat/* time:30d",
         "exit:1,2",
         "took:>30s",
         "took:>10h",
@@ -348,6 +363,18 @@ fn time_queries(path: &Path, dir: &Path) -> Result<()> {
     let start = Instant::now();
     let count = store.count()?;
     println!("{:<32} {:>8.1} ms  {count} rows", "count", ms(start));
+
+    for _ in 0..2 {
+        let start = Instant::now();
+        let hosts = store.hosts(8)?.len();
+        println!("{:<32} {:>8.1} ms  {hosts} results", "hosts to choose from", ms(start));
+        for dir in [dir, Path::new("/")] {
+            let start = Instant::now();
+            let branches = store.branches(dir, 8)?.len();
+            let what = format!("branches in {}", dir.display());
+            println!("{what:<32} {:>8.1} ms  {branches} results", ms(start));
+        }
+    }
 
     for search in searches {
         let parsed = parse(search, &context);

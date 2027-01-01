@@ -2,7 +2,7 @@
 //!
 //! A path that starts at `/`, `~`, `.` or `..` is that directory and everything below it. Anything
 //! else matches the last components of a directory, wherever it is; with a slash at the end also
-//! everything below such a directory.
+//! everything below such a directory. With `=` in front it is only the directory itself.
 
 use std::path::PathBuf;
 
@@ -18,12 +18,16 @@ pub fn filter(text: &Text, context: &Context) -> Condition<CwdFilter> {
         return Ok(None);
     }
 
+    let (chars, is_exact) = match text.chars.split_first() {
+        Some((('=', false), chars)) if !chars.is_empty() => (chars, true),
+        _ => (&*text.chars, false),
+    };
     let mut components: Vec<Component> =
-        text.chars.split(|(c, _)| *c == '/').filter(|component| !component.is_empty()).collect();
+        chars.split(|(c, _)| *c == '/').filter(|component| !component.is_empty()).collect();
     let is = |component: Option<&Component>, name: &str| {
         component.is_some_and(|chars| chars.iter().map(|(c, _)| *c).eq(name.chars()))
     };
-    let absolute = text.chars.first().is_some_and(|(c, _)| *c == '/');
+    let absolute = chars.first().is_some_and(|(c, _)| *c == '/');
     let mut base = if absolute {
         Some(PathBuf::from("/"))
     } else if is(components.first(), "~") {
@@ -50,20 +54,21 @@ pub fn filter(text: &Text, context: &Context) -> Condition<CwdFilter> {
         }
     }
 
-    let chars = || typed.iter().flat_map(|component| component.iter());
-    let wildcards = chars().any(|(c, literal)| !literal && matches!(c, '*' | '?'));
-    let ignore_case = !chars().any(|(c, _)| c.is_uppercase());
-    let has_case = chars().any(|(c, _)| c.is_lowercase());
+    let typed_chars = || typed.iter().flat_map(|component| component.iter());
+    let wildcards = typed_chars().any(|(c, literal)| !literal && matches!(c, '*' | '?'));
+    let ignore_case = !typed_chars().any(|(c, _)| c.is_uppercase());
+    let has_case = typed_chars().any(|(c, _)| c.is_lowercase());
 
     let anchored = base.is_some();
-    let below = anchored || text.chars.last().is_some_and(|(c, _)| *c == '/');
+    let below = !is_exact && (anchored || chars.last().is_some_and(|(c, _)| *c == '/'));
     let mut regex = String::from(r"(?s)\A");
     match base {
         Some(mut base) if !wildcards && !(ignore_case && has_case) => {
             for component in typed {
                 base.push(component.iter().map(|(c, _)| c).collect::<String>());
             }
-            return Ok(Some(CwdFilter::Prefix(base)));
+            let filter = if is_exact { CwdFilter::Exact } else { CwdFilter::Prefix };
+            return Ok(Some(filter(base)));
         },
         Some(base) => {
             regex.push_str(&regex::escape(base.to_string_lossy().trim_end_matches('/')));
