@@ -1,5 +1,7 @@
 //! What commands do with their arguments.
 
+use std::ops::Range;
+
 /// What a command takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Takes {
@@ -168,6 +170,59 @@ pub fn command(words: &[String]) -> Result<Option<(&str, &[String])>, Unclear> {
             return Ok(Some((base_name(word), rest)));
         }
     }
+}
+
+/// Where the command is in a line, behind assignments and words like `sudo`. This is for showing
+/// it: what is not understood counts as a command.
+pub fn command_word(line: &str) -> Option<Range<usize>> {
+    let mut options: &[&str] = &[];
+    let mut is_value = false;
+    for range in words(line) {
+        let word = &line[range.clone()];
+        if std::mem::take(&mut is_value) || is_assignment(word) {
+            continue;
+        } else if word.starts_with('-') {
+            is_value = options.contains(&word);
+        } else if let Some(values) = find(PREFIXES, base_name(word)) {
+            options = values;
+        } else {
+            return Some(range);
+        }
+    }
+    None
+}
+
+/// The words of a line with their quotes, as far as needed.
+fn words(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        start += line[start..].find(|c: char| !c.is_whitespace())?;
+        let mut quote = None;
+        let mut is_escaped = false;
+        let end = line[start..].find(|c: char| {
+            if std::mem::take(&mut is_escaped) {
+                return false;
+            }
+            match (quote, c) {
+                (Some(open), c) if c == open => quote = None,
+                (Some('\''), _) => (),
+                (_, '\\') => is_escaped = true,
+                (None, '\'' | '"') => quote = Some(c),
+                (None, c) => return c.is_whitespace() || ";|&".contains(c),
+                _ => (),
+            }
+            false
+        });
+        // What separates commands is not a word, but may be all there is.
+        let end = match end {
+            Some(0) => start + 1,
+            Some(length) => start + length,
+            None => line.len(),
+        };
+        let range = start..end;
+        start = end;
+        Some(range)
+    })
 }
 
 /// `NAME=VALUE`.

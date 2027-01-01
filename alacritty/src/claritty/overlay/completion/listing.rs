@@ -299,6 +299,7 @@ fn read_directory(directory: &Path) -> io::Result<Listing> {
         let entry = Entry {
             name,
             is_directory: metadata.as_ref().is_some_and(|metadata| metadata.is_dir()),
+            is_link: entry.file_type().is_ok_and(|kind| kind.is_symlink()),
             size: metadata.filter(|metadata| metadata.is_file()).map(|metadata| metadata.len()),
             modified: modified.map(|time| millis(time) / 1000),
         };
@@ -346,6 +347,9 @@ mod tests {
                 ("link", true, None)
             ]
         );
+        let links = listing.entries.iter().filter(|entry| entry.is_link).map(|entry| &*entry.name);
+        #[cfg(unix)]
+        assert_eq!(links.collect::<Vec<_>>(), ["broken", "link"]);
         assert!(!listing.is_partial);
         assert!(listing.entries.iter().all(|entry| entry.modified.is_some()));
         assert!(read_directory(&dir.path().join("a b")).is_err());

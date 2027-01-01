@@ -16,6 +16,7 @@ mod line;
 #[cfg(test)]
 mod tests;
 
+pub use commands::command_word;
 pub use line::{Base, Quote, Word};
 
 /// Longest command line looked at, in bytes.
@@ -27,6 +28,8 @@ pub struct Entry {
     pub name: String,
     /// Links count as what they lead to.
     pub is_directory: bool,
+    /// It is a link, as far as that is known.
+    pub is_link: bool,
     /// Size in bytes, if it is known and means something.
     pub size: Option<u64>,
     /// Seconds since 1970, if known.

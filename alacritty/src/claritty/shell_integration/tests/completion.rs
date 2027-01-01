@@ -28,7 +28,7 @@ const NAMES: [&str; 17] = [
 ];
 
 fn file(name: &str) -> Entry {
-    Entry { name: name.into(), is_directory: false, size: None, modified: None }
+    Entry { name: name.into(), is_directory: false, is_link: false, size: None, modified: None }
 }
 
 /// The line as the terminal sees it, once it is what it should be.

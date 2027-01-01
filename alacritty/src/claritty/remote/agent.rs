@@ -459,6 +459,8 @@ fn parse_entries(text: &[u8]) -> Option<(Vec<Entry>, bool)> {
         entries.push(Entry {
             name: name.into(),
             is_directory: mode & TYPE == DIRECTORY,
+            // Only what it leads to is known.
+            is_link: false,
             size: size.filter(|_| mode & TYPE == REGULAR),
             modified,
         });

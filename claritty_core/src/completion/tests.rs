@@ -5,11 +5,11 @@ fn parse(line: &str) -> Word {
 }
 
 fn file(name: &str) -> Entry {
-    Entry { name: name.into(), is_directory: false, size: Some(1), modified: None }
+    Entry { name: name.into(), is_directory: false, is_link: false, size: Some(1), modified: None }
 }
 
 fn directory(name: &str) -> Entry {
-    Entry { name: name.into(), is_directory: true, size: None, modified: None }
+    Entry { name: name.into(), is_directory: true, is_link: false, size: None, modified: None }
 }
 
 /// The base, the directory and the name.
@@ -311,5 +311,32 @@ fn insertions_are_understood() {
             assert_eq!(next.directory, format!("{}{name}/", word.directory), "{line}");
             assert_eq!((next.name(), next.base), ("", word.base), "{line}");
         }
+    }
+}
+
+#[test]
+fn words_that_are_commands() {
+    for (line, expected) in [
+        ("git status --short", Some("git")),
+        ("  ls", Some("ls")),
+        ("ls;pwd", Some("ls")),
+        ("sudo -u me systemctl restart x", Some("systemctl")),
+        ("sudo -E make", Some("make")),
+        ("A=1 B='x y' env C=\"a b\" ./run.sh -v", Some("./run.sh")),
+        ("/usr/bin/sudo ls", Some("ls")),
+        ("time nice -n 5 cargo test", Some("cargo")),
+        ("'my tool' x", Some("'my tool'")),
+        (r"my\ tool x", Some(r"my\ tool")),
+        ("for i in 1 2", Some("for")),
+        ("日本 x", Some("日本")),
+        ("| x", Some("|")),
+        ("A=1", None),
+        ("sudo", None),
+        ("'open", Some("'open")),
+        ("x\\", Some("x\\")),
+        (" ", None),
+        ("", None),
+    ] {
+        assert_eq!(command_word(line).map(|range| &line[range]), expected, "{line}");
     }
 }
