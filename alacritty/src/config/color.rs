@@ -5,7 +5,7 @@ use alacritty_config_derive::ConfigDeserialize;
 
 use crate::display::color::{CellRgb, Rgb};
 
-#[derive(ConfigDeserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(ConfigDeserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct Colors {
     pub primary: PrimaryColors,
     pub cursor: InvertedCellColors,
@@ -21,6 +21,31 @@ pub struct Colors {
     pub transparent_background_colors: bool,
     pub draw_bold_text_with_bright_colors: bool,
     footer_bar: BarColors,
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        // Claritty's palette, as in its mockups.
+        Self {
+            cursor: InvertedCellColors {
+                background: CellRgb::Rgb(Rgb::new(0xfd, 0x9c, 0x82)),
+                ..Default::default()
+            },
+            primary: Default::default(),
+            vi_mode_cursor: Default::default(),
+            selection: Default::default(),
+            normal: Default::default(),
+            bright: Default::default(),
+            dim: Default::default(),
+            indexed_colors: Default::default(),
+            search: Default::default(),
+            line_indicator: Default::default(),
+            hints: Default::default(),
+            transparent_background_colors: Default::default(),
+            draw_bold_text_with_bright_colors: Default::default(),
+            footer_bar: Default::default(),
+        }
+    }
 }
 
 impl Colors {
@@ -178,8 +203,8 @@ pub struct PrimaryColors {
 impl Default for PrimaryColors {
     fn default() -> Self {
         PrimaryColors {
-            background: Rgb::new(0x14, 0x1a, 0x24),
-            foreground: Rgb::new(0xc8, 0xd0, 0xdc),
+            background: Rgb::new(0x0c, 0x02, 0x11),
+            foreground: Rgb::new(0xf7, 0xf3, 0xdf),
             bright_foreground: Default::default(),
             dim_foreground: Default::default(),
         }
@@ -201,14 +226,14 @@ pub struct NormalColors {
 impl Default for NormalColors {
     fn default() -> Self {
         NormalColors {
-            black: Rgb::new(0x1c, 0x24, 0x31),
-            red: Rgb::new(0xe8, 0x71, 0x6f),
-            green: Rgb::new(0x86, 0xc4, 0x7e),
-            yellow: Rgb::new(0xe3, 0xb2, 0x5a),
-            blue: Rgb::new(0x7f, 0xb0, 0xf0),
-            magenta: Rgb::new(0xb4, 0x97, 0xe0),
-            cyan: Rgb::new(0x56, 0xc7, 0xc2),
-            white: Rgb::new(0xc8, 0xd0, 0xdc),
+            black: Rgb::new(0x2a, 0x1b, 0x36),
+            red: Rgb::new(0xfb, 0x6c, 0x7e),
+            green: Rgb::new(0x75, 0xf8, 0xc6),
+            yellow: Rgb::new(0xf9, 0xe8, 0x94),
+            blue: Rgb::new(0x8f, 0xa6, 0xff),
+            magenta: Rgb::new(0xb3, 0x8d, 0xef),
+            cyan: Rgb::new(0x7f, 0xd8, 0xf0),
+            white: Rgb::new(0xf7, 0xf3, 0xdf),
         }
     }
 }
@@ -227,16 +252,15 @@ pub struct BrightColors {
 
 impl Default for BrightColors {
     fn default() -> Self {
-        // Claritty's palette, as in its mockups.
         BrightColors {
-            black: Rgb::new(0x6f, 0x7b, 0x8e),
-            red: Rgb::new(0xf0, 0x8b, 0x89),
-            green: Rgb::new(0xa0, 0xd6, 0x99),
-            yellow: Rgb::new(0xef, 0xc5, 0x7a),
-            blue: Rgb::new(0x8f, 0xb8, 0xf5),
-            magenta: Rgb::new(0xc8, 0xb0, 0xee),
-            cyan: Rgb::new(0x7f, 0xd9, 0xd4),
-            white: Rgb::new(0xe6, 0xeb, 0xf2),
+            black: Rgb::new(0x8b, 0x77, 0x98),
+            red: Rgb::new(0xff, 0x9c, 0xb8),
+            green: Rgb::new(0xa6, 0xff, 0xdd),
+            yellow: Rgb::new(0xff, 0xf3, 0xb8),
+            blue: Rgb::new(0xb3, 0xc2, 0xff),
+            magenta: Rgb::new(0xd2, 0xb3, 0xff),
+            cyan: Rgb::new(0xad, 0xe9, 0xfa),
+            white: Rgb::new(0xff, 0xff, 0xff),
         }
     }
 }
@@ -257,14 +281,14 @@ impl Default for DimColors {
     fn default() -> Self {
         // The normal colors at two thirds of their brightness.
         DimColors {
-            black: Rgb::new(0x13, 0x18, 0x20),
-            red: Rgb::new(0x9b, 0x4b, 0x4a),
-            green: Rgb::new(0x59, 0x83, 0x54),
-            yellow: Rgb::new(0x97, 0x77, 0x3c),
-            blue: Rgb::new(0x55, 0x75, 0xa0),
-            magenta: Rgb::new(0x78, 0x65, 0x95),
-            cyan: Rgb::new(0x39, 0x85, 0x81),
-            white: Rgb::new(0x85, 0x8b, 0x93),
+            black: Rgb::new(0x1c, 0x12, 0x24),
+            red: Rgb::new(0xa7, 0x48, 0x54),
+            green: Rgb::new(0x4e, 0xa5, 0x84),
+            yellow: Rgb::new(0xa6, 0x9b, 0x63),
+            blue: Rgb::new(0x5f, 0x6f, 0xaa),
+            magenta: Rgb::new(0x77, 0x5e, 0x9f),
+            cyan: Rgb::new(0x55, 0x90, 0xa0),
+            white: Rgb::new(0xa5, 0xa2, 0x95),
         }
     }
 }
