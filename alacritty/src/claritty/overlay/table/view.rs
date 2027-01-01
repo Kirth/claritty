@@ -31,7 +31,7 @@ const MAX_CELL: usize = 1000;
 const MIN_ROWS: f32 = 3.;
 
 /// Height of the panel that it has if there is space, whatever the table is like, in rows.
-const MIN_HEIGHT: f32 = 12.;
+const MIN_HEIGHT: f32 = 10.;
 
 /// How long a notice shows instead of the number of rows.
 const NOTICE: Duration = Duration::from_secs(2);
@@ -314,7 +314,7 @@ impl Panel {
         if self.reader.is_cut {
             return Some(format!("Only the first {} lines of the output", MAX_LINES - 1));
         }
-        let frozen = "The start of the output left the scrollback, so new rows are not added";
+        let frozen = "The start of the output is gone, so new rows are not added";
         self.reader.is_frozen.then(|| frozen.into())
     }
 
@@ -645,6 +645,8 @@ fn header_ui(
     left: f32,
 ) -> Option<(usize, bool)> {
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let names = rect.shrink2(vec2(metrics.pad - 1., 0.));
+    let name_painter = painter.with_clip_rect(names);
     let mut clicked = None;
     for (index, (column, place)) in table.columns.iter().zip(&places.columns).enumerate() {
         let x = |cell: f32| left + cell * metrics.char;
@@ -678,14 +680,14 @@ fn header_ui(
         } else {
             (place.start as f32, place.start as f32 + name_width + 0.5)
         };
-        painter.galley(pos2(x(name_at), rect.center().y - name.size().y / 2.), name, color);
+        name_painter.galley(pos2(x(name_at), rect.center().y - name.size().y / 2.), name, color);
         if let Some(key) = key {
             let icon = if panel.sort[key].is_descending { Icon::ArrowDown } else { Icon::ArrowUp };
             let size = vec2(metrics.char * 1.5, metrics.line * 0.85);
             let corner = pos2(x(arrow_at), rect.center().y - size.y / 2.);
             // Those that only decide between equals are less important.
             let color = if key == 0 { theme.accent } else { theme.dim() };
-            icon.paint(&painter, Rect::from_min_size(corner, size), color);
+            icon.paint(&name_painter, Rect::from_min_size(corner, size), color);
         }
     }
     clicked
@@ -705,15 +707,18 @@ fn row_ui(
     rect: Rect,
     chosen: Option<usize>,
 ) {
+    // Not over the bar of the selected row, and what is at the edge of the panel.
+    let inner = rect.shrink2(vec2(metrics.pad - metrics.inset - 1., 0.));
+    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(inner));
     let line = &answer.lines[row.line as usize];
     let found = answer.filter.highlights(&line.line, row);
     let show = |cells: Range<usize>, at: usize, is_dim: bool| {
         let cells = cells.start..cells.end.min(cells.start + MAX_CELL);
         let bytes = line.line.bytes(cells);
         let job = cell_job(metrics, theme, line, bytes, &found, is_dim);
-        let galley = ui.painter().layout_job(job);
+        let galley = painter.layout_job(job);
         let pos = pos2(left + at as f32 * metrics.char, rect.center().y - galley.size().y / 2.);
-        ui.painter().galley(pos, galley, theme.foreground);
+        painter.galley(pos, galley, theme.foreground);
     };
     if row.is_stray() {
         if let Some(cells) = line.line.trim(0..usize::MAX) {
@@ -721,7 +726,7 @@ fn row_ui(
         }
         return;
     }
-    let visible = ui.clip_rect().x_range();
+    let visible = painter.clip_rect().x_range();
     for (index, (column, place)) in table.columns.iter().zip(&places.columns).enumerate() {
         let x = |cell: usize| left + cell as f32 * metrics.char;
         if x(place.end) < visible.min || x(place.start) > visible.max {

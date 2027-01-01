@@ -396,6 +396,28 @@ fn cleared_output_closes_it() {
 }
 
 #[test]
+fn output_without_its_start() {
+    let mut fixture = Fixture::new(60., 6.);
+    fixture.terminal.set_options(Config { scrolling_history: 10, ..Config::default() });
+    // The command clears the screen first.
+    fixture.start("x", &format!("\x1b[H\x1b[2J\x1b[3J{PODS}"));
+    assert!(fixture.open());
+    for i in 0..8 {
+        fixture.print(&format!("new-{i}     1/1     Running            {i}s\r\n"));
+        fixture.settle();
+    }
+    assert_eq!(fixture.names().len(), 11);
+    assert!(!fixture.panel().reader.is_frozen);
+
+    // Now the header leaves the scrollback.
+    fixture.print(&"x\r\n".repeat(20));
+    fixture.settle();
+    assert!(fixture.panel().reader.is_frozen);
+    assert_eq!(fixture.names().len(), 11);
+    assert_eq!(find_block(&fixture.terminal, None), None);
+}
+
+#[test]
 fn it_can_be_turned_off() {
     let mut config = UiConfig::default();
     config.blocks.table = false;

@@ -243,9 +243,6 @@ pub fn sample<T>(terminal: &Term<T>, block: BlockId) -> Vec<Table> {
         return Vec::new();
     }
     let Some((lines, output)) = output(terminal, block) else { return Vec::new() };
-    if lines.truncated {
-        return Vec::new();
-    }
     let mut sample = Vec::new();
     let mut row = output;
     while row <= lines.end && sample.len() < SAMPLE {
@@ -347,8 +344,12 @@ impl Reader {
             return Change::None;
         }
         let Some((lines, output)) = output(terminal, self.block) else { return Change::Gone };
-        // What was read stays as it is.
-        if lines.truncated && !self.lines.is_empty() {
+        // Without its start, rows are not where they were. What was read stays as it is. The start is
+        // also said to be missing after a program cleared the screen, when it is still in place.
+        let is_gone = |first: &OutputLine| {
+            read_line(terminal, None, &lines, output, output).0.line != first.line
+        };
+        if lines.truncated && !is_resized && self.lines.first().is_some_and(is_gone) {
             (self.is_frozen, self.progress) = (true, Progress::Done);
             return Change::None;
         }
