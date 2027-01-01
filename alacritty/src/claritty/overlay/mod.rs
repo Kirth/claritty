@@ -202,6 +202,7 @@ use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::term::guard::GuardKey;
 use alacritty_terminal::term::{ClipboardType, Term, TermMode};
+use claritty_core::BlockId;
 
 use crate::claritty::remote::files::Files;
 use crate::claritty::row_offsets::RowOffsets;
@@ -231,6 +232,7 @@ mod notices;
 mod parts;
 mod production;
 mod status_bar;
+mod table;
 mod theme;
 
 pub use blocks::{BlocksConfig, BlocksLayer, copy_last_output, jump_to_prompt};
@@ -243,6 +245,7 @@ pub use links::Links;
 pub use map::{MapMode, jump_to_failed};
 pub use notices::NoticesLayer;
 pub use status_bar::{BarPosition, StatusBarConfig, StatusBarLayer, notify};
+pub use table::toggle_table_panel;
 pub use theme::{OverlayConfig, Theme};
 
 use completion::CompletionLayer;
@@ -255,6 +258,7 @@ use links::LinksLayer;
 use links::kube::marks::MarksLayer;
 use map::MapLayer;
 use production::ProductionLayer;
+use table::{RowRequest, TableLayer};
 
 /// Repaint delays above this are treated as "no repaint needed".
 const MAX_REPAINT_DELAY: Duration = Duration::from_secs(60 * 60);
@@ -281,6 +285,7 @@ fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
         Box::new(CompletionLayer::new(config, files.clone())),
         Box::new(StatusBarLayer::new(config)),
         Box::new(NoticesLayer::new(files)),
+        Box::new(TableLayer::new(config)),
         Box::new(HistoryLayer::new(config)),
     ];
     if config.debug.overlay_demo {
@@ -547,6 +552,15 @@ pub enum OverlayAction {
 
     /// Open the history palette, or close it.
     ToggleHistory,
+
+    /// Show the table a command printed in a panel, see [`table`].
+    OpenTable(BlockId),
+
+    /// Do something with a link in a row of output, or open its menu.
+    UseRow(RowRequest),
+
+    /// There was none for an earlier [`Self::UseRow`].
+    NothingInRow { is_menu: bool },
 
     /// Hide the layer that emitted this, through [`OverlayLayer::close`].
     ///
@@ -1244,6 +1258,14 @@ pub fn process_pending<T: EventListener, A: ActionContext<T>>(processor: &mut Pr
 }
 
 fn carry_out<T: EventListener, A: ActionContext<T>>(ctx: &mut A, action: OverlayAction) {
+    // The prompt is behind the panel.
+    if matches!(
+        action,
+        OverlayAction::WriteToPty(_) | OverlayAction::Paste(_) | OverlayAction::Type { .. }
+    ) && let Some(table) = ctx.display().overlay.layer_mut::<TableLayer>()
+    {
+        table.close();
+    }
     match action {
         OverlayAction::WriteToPty(bytes) => write_to_shell(ctx, bytes),
         OverlayAction::Paste(text) => {
@@ -1259,6 +1281,22 @@ fn carry_out<T: EventListener, A: ActionContext<T>>(ctx: &mut A, action: Overlay
         OverlayAction::ToggleHistory => {
             if let Some(history) = ctx.display().overlay.layer_mut::<HistoryLayer>() {
                 history.toggle();
+            }
+        },
+        OverlayAction::OpenTable(block) => {
+            if let Some(table) = ctx.display().overlay.layer_mut::<TableLayer>() {
+                table.open(block, 0);
+            }
+        },
+        OverlayAction::UseRow(request) => {
+            if let Some(links) = ctx.display().overlay.layer_mut::<LinksLayer>() {
+                links.use_row(request);
+            }
+        },
+        OverlayAction::NothingInRow { is_menu } => {
+            let table = ctx.display().overlay.layer_mut::<TableLayer>();
+            if let Some(text) = table.and_then(|table| table.nothing_in_row(is_menu)) {
+                ctx.clipboard_mut().store(ClipboardType::Clipboard, text);
             }
         },
         // Handled while running the layers.

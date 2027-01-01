@@ -312,6 +312,10 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
+pub fn area_id() -> Id {
+    Id::unique("links-menu")
+}
+
 /// Draw the menu and handle its input, returns the item that was chosen.
 ///
 /// `first` and `last` are the parts of the link on its first and last row.
@@ -374,7 +378,7 @@ pub fn show<T: Choice>(
     let size = vec2(width, header_height + items_height + footer_height + 2. * PADDING);
     let position = place(first, last, size, screen);
 
-    egui::Area::new(Id::unique("links-menu"))
+    egui::Area::new(area_id())
         .order(egui::Order::Foreground)
         .fixed_pos(position)
         .constrain(false)

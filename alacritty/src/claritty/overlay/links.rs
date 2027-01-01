@@ -79,6 +79,7 @@ mod remote;
 pub(super) mod resolve;
 mod root;
 mod row;
+mod rows;
 
 pub(super) use card::format_age;
 pub use config::{Links, MenuButton};
@@ -100,6 +101,7 @@ use reader::Reader;
 use remote::{Access, Origin, RemotePrompt};
 use resolve::{Kind, Query, Resolver, Target};
 use row::Row;
+use rows::Asked;
 
 /// An answer that takes longer than this after the pointer stopped is no reason to show a card:
 /// more likely the text just appeared below the pointer.
@@ -142,6 +144,10 @@ pub struct LinksLayer {
     /// The pointer is on the name of a directory drawn by another layer, as of the last frame.
     on_chip: bool,
     menu: Option<Menu>,
+    /// A row another layer shows that something should be done with.
+    asked: Option<Asked>,
+    /// For the next `ui`.
+    ready: Vec<OverlayAction>,
 
     /// When the pointer moved to where it is now, link or not. `None` once the user did
     /// something else.
@@ -209,6 +215,8 @@ struct Remote {
 struct Menu {
     link: Link,
     selected: usize,
+    /// Where another layer shows the link.
+    anchor: Option<Rect>,
 }
 
 impl LinksLayer {
@@ -234,6 +242,8 @@ impl LinksLayer {
             unresolved: false,
             on_chip: false,
             menu: None,
+            asked: None,
+            ready: Vec::new(),
             arrived: None,
             looked_at: None,
             card: None,
@@ -263,6 +273,16 @@ impl LinksLayer {
     /// Find the link under the pointer. Bounded by the size of a few rows.
     fn find_link<T>(&mut self, terminal: &Term<T>, frame: &FrameInfo) -> Option<Link> {
         let pointer = frame.pointer.filter(|_| self.is_tracking())?;
+        self.find_link_at(terminal, frame, pointer)
+    }
+
+    /// The same for any cell.
+    fn find_link_at<T>(
+        &mut self,
+        terminal: &Term<T>,
+        frame: &FrameInfo,
+        pointer: Point<usize>,
+    ) -> Option<Link> {
         if let Some(directory) = &frame.chip_directory {
             return self.find_directory(terminal, frame, pointer.line, directory);
         }
@@ -407,7 +427,7 @@ impl LinksLayer {
             access.channel.refresh(epoch);
             // Passing over it is no reason to connect.
             let due = self.arrived.map(|arrived| arrived + self.config.hover_delay());
-            let is_resting = due.is_some_and(|due| due <= Instant::now());
+            let is_resting = self.asked.is_some() || due.is_some_and(|due| due <= Instant::now());
             self.rest_wait = due.filter(|_| is_likely && !is_resting);
             match access.channel.look(&access.query, is_likely && is_resting) {
                 Some(Some(found)) => {
@@ -595,7 +615,7 @@ impl LinksLayer {
         let previous = std::mem::replace(&mut self.looked_at, looked_at);
         self.check_arrival(previous, link.as_ref());
         self.hover = link;
-        if self.hover.is_some() || self.menu.is_some() {
+        if self.hover.is_some() || self.menu.is_some() || self.asked.is_some() {
             let home = self.home.as_deref().map(Path::new);
             self.place = Place::of(terminal, self.local_host.as_deref(), home);
             self.remote_place = Place::of_remote(terminal);
@@ -609,13 +629,14 @@ impl LinksLayer {
             // The shell may have moved on while the menu is open.
             *old = origin;
         }
+        self.look_at_row(terminal, frame);
         if let Some(menu) = &mut self.menu {
             menu.look();
         }
         self.update_card();
         self.update_resource_card(terminal);
 
-        if frame.pointer.is_none() {
+        if frame.pointer.is_none() && self.asked.is_none() {
             self.resolver.cancel();
             self.live.cancel();
         }
@@ -719,6 +740,7 @@ impl LinksLayer {
         self.unresolved = false;
         self.on_chip = false;
         self.menu = None;
+        self.forget_row();
         self.dismiss_card();
     }
 
@@ -886,7 +908,7 @@ impl LinksLayer {
         {
             let _ = access.channel.look(&access.query, true);
         }
-        self.menu = Some(Menu { link, selected: 0 });
+        self.menu = Some(Menu { link, selected: 0, anchor: None });
     }
 }
 
@@ -896,15 +918,21 @@ impl OverlayLayer for LinksLayer {
     }
 
     fn visible(&self) -> bool {
-        self.menu.is_some() || self.card.is_some() || self.resource_card.is_some() || self.show_card
+        self.menu.is_some()
+            || self.card.is_some()
+            || self.resource_card.is_some()
+            || self.show_card
+            || !self.ready.is_empty()
     }
 
     fn wake_after(&self) -> Option<Duration> {
-        let due = [self.card_wait, self.rest_wait].into_iter().flatten().min();
+        let due = [self.card_wait, self.rest_wait, self.row_deadline()].into_iter().flatten().min();
         due.map(|due| due.saturating_duration_since(Instant::now()))
     }
 
     fn ui(&mut self, ctx: &egui::Context, frame: &FrameInfo, actions: &mut Vec<OverlayAction>) {
+        actions.append(&mut self.ready);
+        self.dismiss_outside(ctx);
         if self.menu.is_none()
             && let Some((card, link)) = self.resource_card.as_ref().zip(self.hover.as_ref())
         {
@@ -945,7 +973,7 @@ impl OverlayLayer for LinksLayer {
             Some(remote) => self.runs_there(&remote.origin),
             None => self.runs_commands(),
         };
-        let Some(Menu { link, selected }) = &mut self.menu else {
+        let Some(Menu { link, selected, anchor }) = &mut self.menu else {
             if let Some((link, details)) = self.hover.as_ref().zip(self.card.as_ref()) {
                 let path = &link.target.path;
                 let card = Card::new(path, details, self.home.as_deref(), SystemTime::now());
@@ -978,7 +1006,8 @@ impl OverlayLayer for LinksLayer {
         let items: Vec<_> =
             items.into_iter().map(|item| (item, item.label(target, *position, runs))).collect();
 
-        if let Some(item) = menu::show(ctx, frame, link.rects(frame), header, &items, selected) {
+        let rects = anchor.map_or_else(|| link.rects(frame), |anchor| (anchor, anchor));
+        if let Some(item) = menu::show(ctx, frame, rects, header, &items, selected) {
             let link = link.clone();
             self.carry_out(item, &link, actions);
             actions.push(OverlayAction::Close);
@@ -1081,6 +1110,10 @@ impl OverlayLayer for LinksLayer {
     }
 
     fn link(&self) -> Option<&CellRange> {
+        // Another layer covers the text.
+        if self.menu.as_ref().is_some_and(|menu| menu.anchor.is_some()) {
+            return None;
+        }
         let link = self.menu.as_ref().map(|menu| &menu.link).or(self.hover.as_ref());
         link.map(|link| &link.visible)
     }

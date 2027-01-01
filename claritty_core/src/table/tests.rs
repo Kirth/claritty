@@ -125,12 +125,6 @@ fn lines(text: &str) -> Vec<Line> {
         .collect()
 }
 
-impl AsRef<Line> for Line {
-    fn as_ref(&self) -> &Line {
-        self
-    }
-}
-
 /// The only table in a text.
 fn table(text: &str) -> (Vec<Line>, Table) {
     let lines = lines(text);

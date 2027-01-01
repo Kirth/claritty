@@ -14,6 +14,12 @@ pub struct Line {
     width: u32,
 }
 
+impl AsRef<Line> for Line {
+    fn as_ref(&self) -> &Line {
+        self
+    }
+}
+
 impl Line {
     /// Text whose characters all take one cell.
     pub fn plain(text: &str) -> Self {
@@ -103,7 +109,7 @@ impl Line {
     }
 
     /// The part of a range of cells between blanks at its ends, `None` if there is nothing else.
-    pub(super) fn trim(&self, cells: Range<usize>) -> Option<Range<usize>> {
+    pub fn trim(&self, cells: Range<usize>) -> Option<Range<usize>> {
         let end = cells.end.min(self.width());
         let bytes = self.bytes(cells.start.min(end)..end);
         let text = &self.text[bytes.clone()];
@@ -146,7 +152,7 @@ impl Line {
     }
 
     /// The words, as cells.
-    pub(super) fn words(&self) -> Vec<Range<usize>> {
+    pub fn words(&self) -> Vec<Range<usize>> {
         self.runs(|c| !is_blank(c))
     }
 }

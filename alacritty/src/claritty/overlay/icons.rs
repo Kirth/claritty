@@ -18,6 +18,10 @@ pub enum Icon {
     Dot,
     /// A prompt with a cursor.
     Prompt,
+    /// Rows and columns.
+    Table,
+    ArrowUp,
+    ArrowDown,
     /// The mark of Claritty.
     Triangle,
 }
@@ -31,6 +35,8 @@ impl Icon {
             Self::Check => 0.65,
             Self::File | Self::Link => 0.9,
             Self::Cross => 0.65,
+            Self::Table => 0.9,
+            Self::ArrowUp | Self::ArrowDown => 0.6,
             Self::Dot => 0.5,
         };
         vec2((width * line_height).round(), line_height)
@@ -120,6 +126,20 @@ impl Icon {
                 line(vec![at(-0.38, -0.22), at(-0.14, 0.), at(-0.38, 0.22)]);
                 line(vec![at(-0.02, 0.27), at(0.38, 0.27)]);
             },
+            Self::Table => {
+                let (left, right, top, bottom) = (-0.36, 0.36, -0.3, 0.3);
+                let corners = [(left, top), (right, top), (right, bottom), (left, bottom)];
+                let corners = corners.map(|(x, y)| at(x, y)).into();
+                painter.add(PathShape::closed_line(corners, stroke));
+                line(vec![at(left, -0.1), at(right, -0.1)]);
+                line(vec![at(left, 0.1), at(right, 0.1)]);
+                line(vec![at(-0.08, top), at(-0.08, bottom)]);
+            },
+            Self::ArrowUp | Self::ArrowDown => {
+                let up = if self == Self::ArrowUp { 1. } else { -1. };
+                line(vec![at(0., 0.26 * up), at(0., -0.26 * up)]);
+                line(vec![at(-0.18, -0.07 * up), at(0., -0.26 * up), at(0.18, -0.07 * up)]);
+            },
             Self::Triangle => {
                 let (top, left, right) = (at(0., -0.36), at(-0.42, 0.33), at(0.42, 0.33));
                 let blend = |at: Pos2| {
@@ -165,7 +185,7 @@ fn arc(points: &mut Vec<Pos2>, center: Pos2, radius: f32, from: f32, to: f32) {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 9] = [
+    const ALL: [Icon; 12] = [
         Icon::Folder,
         Icon::File,
         Icon::Link,
@@ -174,6 +194,9 @@ mod tests {
         Icon::Cross,
         Icon::Dot,
         Icon::Prompt,
+        Icon::Table,
+        Icon::ArrowUp,
+        Icon::ArrowDown,
         Icon::Triangle,
     ];
 

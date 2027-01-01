@@ -16,6 +16,8 @@ use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use claritty_core::scope::is_remote_command;
 
 use crate::claritty::overlay::Theme;
+use crate::claritty::overlay::table::RowRequest;
+use crate::claritty::overlay::table::source::row_text;
 use crate::display::SizeInfo;
 
 const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
@@ -1386,4 +1388,78 @@ fn resources_on_other_machines() {
     assert_eq!(subject.origin.unwrap().label(), "me@jump-1");
     let actions = fixture.double_click(line, 3, ModifiersState::empty()).unwrap();
     assert!(is_command(&actions, "kubectl describe pod 'web-7d9f'", true), "{actions:?}");
+/// What the panel for tables asks about a row of the last command, counted from its output.
+fn request(fixture: &Fixture, row: usize, columns: &[usize], is_menu: bool) -> RowRequest {
+    let block = fixture.terminal.last_finished_block().unwrap();
+    let (_, text) = row_text(&fixture.terminal, block, row).unwrap();
+    RowRequest {
+        block,
+        row,
+        text,
+        cells: columns.iter().map(|column| (row, *column)).collect(),
+        rect: Rect::from_min_size(egui::pos2(10., 20.), egui::vec2(100., 20.)),
+        is_menu,
+    }
+}
+
+/// Frames until there is an answer, without a pointer on the terminal.
+fn answer(fixture: &mut Fixture) {
+    for _ in 0..200 {
+        let frame = fixture.frame(None);
+        fixture.layer.update(&fixture.terminal, &frame);
+        if fixture.layer.asked.is_none() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("no answer");
+}
+
+#[test]
+fn links_in_rows_of_a_table() {
+    let mut fixture = Fixture::new();
+    let sub = fixture.dir.path().join("sub");
+    fixture.run_command("x", None, "NAME    SIZE\r\nnope    1\r\na.txt   3\r\nsub     4\r\n");
+    // None of it is on the screen anymore.
+    fixture.print(&"\r\n".repeat(30));
+    fixture.print(PROMPT);
+
+    // The second cell is the first one with a link.
+    let menu = request(&fixture, 3, &[8, 0], true);
+    fixture.layer.use_row(menu.clone());
+    answer(&mut fixture);
+    let open = fixture.layer.menu.as_ref().unwrap();
+    assert_eq!(open.link.target.path, sub.to_str().unwrap());
+    assert_eq!(open.anchor, Some(menu.rect));
+    assert!(fixture.layer.ready.is_empty());
+    // There is nothing to underline, and it stays.
+    assert_eq!(fixture.layer.link(), None);
+    let frame = fixture.frame(None);
+    fixture.layer.update(&fixture.terminal, &frame);
+    assert!(fixture.layer.menu.is_some());
+
+    // The same as a double click.
+    fixture.layer.use_row(request(&fixture, 3, &[0], false));
+    assert!(fixture.layer.menu.is_none());
+    answer(&mut fixture);
+    let pasted = |action: &OverlayAction| matches!(action, OverlayAction::Paste(text) if text.starts_with("cd "));
+    assert!(pasted(&fixture.layer.ready[0]), "{:?}", fixture.layer.ready);
+    fixture.layer.ready.clear();
+
+    // Without any, or if the text is another one by now.
+    let mut moved = request(&fixture, 2, &[0], true);
+    moved.text = "other".into();
+    for asked in [request(&fixture, 1, &[0, 8], true), moved] {
+        fixture.layer.use_row(asked);
+        answer(&mut fixture);
+        assert!(matches!(fixture.layer.ready[..], [OverlayAction::NothingInRow { is_menu: true }]));
+        fixture.layer.ready.clear();
+    }
+
+    let mut config = UiConfig::default();
+    config.links.enabled = false;
+    fixture.layer.config_changed(&config);
+    fixture.layer.use_row(request(&fixture, 3, &[0], false));
+    answer(&mut fixture);
+    assert!(matches!(fixture.layer.ready[..], [OverlayAction::NothingInRow { is_menu: false }]));
 }

@@ -431,6 +431,7 @@ impl<T: EventListener> Execute<T> for Action {
                     ctx.mark_dirty();
                 }
             },
+            Action::ToggleTablePanel => overlay::toggle_table_panel(ctx),
             Action::ToggleRemoteNotice => {
                 if let Some(notices) = ctx.display().overlay.layer_mut::<NoticesLayer>() {
                     notices.toggle_focus();

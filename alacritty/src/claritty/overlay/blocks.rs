@@ -38,6 +38,8 @@ use claritty_core::kube::Level;
 use claritty_core::{BlockId, BlockState, RowKind, ScopeKind, ScopeReason};
 
 use crate::claritty::overlay::links::kube::marks::{Count, Counts};
+use crate::claritty::overlay::icons::Icon;
+use crate::claritty::overlay::table::source::{sample, sample_key};
 use crate::claritty::overlay::theme::mix;
 use crate::claritty::overlay::{
     FrameInfo, GridPress, MapMode, OverlayAction, OverlayLayer, PointerState, Theme,
@@ -104,6 +106,9 @@ pub struct BlocksConfig {
     /// Show buttons while the pointer is on the row of a command.
     pub hover_actions: bool,
 
+    /// Show tables in a panel that sorts and filters them.
+    pub table: bool,
+
     /// Have the shell leave a row for the directory, branch and environment when they change.
     pub context_rows: bool,
 
@@ -122,6 +127,7 @@ impl Default for BlocksConfig {
             chips: true,
             pinned_header: true,
             hover_actions: true,
+            table: true,
             context_rows: true,
             map: MapMode::default(),
             map_width: 1,
@@ -337,6 +343,7 @@ struct View {
 /// Buttons shown while hovering a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Button {
+    Table,
     CopyOutput,
     CopyCommand,
     Rerun,
@@ -350,16 +357,21 @@ impl CommandRow {
 
 impl Button {
     /// Most important first, which is also the order they are shown in.
-    const ALL: [Self; 3] = [Self::CopyOutput, Self::CopyCommand, Self::Rerun];
+    const ALL: [Self; 4] = [Self::Table, Self::CopyOutput, Self::CopyCommand, Self::Rerun];
 
     fn label(self) -> &'static str {
         match self {
+            // It has an icon.
+            Self::Table => "",
             Self::CopyOutput => "Copy output",
             Self::CopyCommand => "Copy command",
             Self::Rerun => "Re-run",
         }
     }
 }
+
+/// See [`sample_key`].
+type TableKey = Option<(usize, usize, bool)>;
 
 #[derive(Debug, Default)]
 pub struct BlocksLayer {
@@ -369,6 +381,9 @@ pub struct BlocksLayer {
 
     /// Block whose command row the pointer was moved to.
     hovered: Option<BlockId>,
+
+    /// Whether there is a table in the output of a block, and what that depends on.
+    table: Option<(BlockId, TableKey, bool)>,
 
     /// Where the buttons were drawn in the last frame.
     buttons_rect: Option<Rect>,
@@ -411,6 +426,7 @@ impl BlocksLayer {
     fn run_button<T>(&mut self, term: &Term<T>, id: BlockId, button: Button) {
         let command = || term.block(id)?.command.clone();
         let action = match button {
+            Button::Table => Some(OverlayAction::OpenTable(id)),
             Button::CopyOutput => {
                 term.block_output_text(id).filter(|text| !text.is_empty()).map(|text| {
                     self.copied = Some((id, Instant::now()));
@@ -641,13 +657,46 @@ impl BlocksLayer {
         painter.galley(pos2(space.min.x, y), galley, theme.foreground);
     }
 
+    /// Look for a table in the output of the block whose buttons show.
+    fn find_table<T>(&mut self, term: &Term<T>) {
+        let Some(id) = self.hovered.filter(|_| self.config.table) else {
+            self.table = None;
+            return;
+        };
+        // While it prints more, one that was found stays one.
+        let known = self.table.take().filter(|(known, ..)| *known == id);
+        let key = sample_key(term, id);
+        self.table = match known {
+            Some((_, old, has_table)) if old == key || has_table && key.is_some() => {
+                Some((id, key, has_table))
+            },
+            _ => Some((id, key, !sample(term, id).is_empty())),
+        };
+    }
+
     /// Draw the buttons at the right end of `space`.
-    fn draw_buttons(&mut self, ctx: &egui::Context, look: &Look, space: Rect, id: BlockId) {
+    fn draw_buttons(
+        &mut self,
+        ctx: &egui::Context,
+        look: &Look,
+        space: Rect,
+        id: BlockId,
+        status: Status,
+    ) {
+        let has_table = self.table.is_some_and(|(block, _, has_table)| block == id && has_table);
         let painter = background_painter(ctx);
         let buttons: Vec<_> = Button::ALL
             .into_iter()
-            .filter(|button| *button != Button::Rerun || self.view.at_prompt)
-            .map(|button| (button, look.chip(&painter, button.label(), look.text, look.border)))
+            .filter(|button| match button {
+                Button::Table => has_table,
+                Button::Rerun => status.is_finished() && self.view.at_prompt,
+                Button::CopyOutput | Button::CopyCommand => status.is_finished(),
+            })
+            .map(|button| {
+                let mut chip = look.chip(&painter, button.label(), look.text, look.border);
+                chip.icon = (button == Button::Table).then_some(Icon::Table);
+                (button, chip)
+            })
             .collect();
         let widths: Vec<_> = buttons.iter().map(|(_, chip)| chip.width()).collect();
         let count = fit(&widths, space.width());
@@ -787,6 +836,7 @@ impl OverlayLayer for BlocksLayer {
                 self.hovered = None;
             }
         }
+        self.find_table(terminal);
     }
 
     fn visible(&self) -> bool {
@@ -841,7 +891,7 @@ impl OverlayLayer for BlocksLayer {
             let mut space = self.draw_row_chips(&painter, &look, frame, block, row);
             if hovered == Some(block.id) {
                 space.max.x -= CHIP_GAP;
-                self.draw_buttons(ctx, &look, space, block.id);
+                self.draw_buttons(ctx, &look, space, block.id, block.status);
                 if let Some(buttons) = self.buttons_rect {
                     space.max.x = buttons.min.x;
                 }
@@ -866,7 +916,8 @@ impl OverlayLayer for BlocksLayer {
         let Some(cell) = cell else { return false };
 
         let on_row = |block: &&Decoration| {
-            block.status.is_finished()
+            let is_running = matches!(block.status, Status::Running { .. });
+            (block.status.is_finished() || is_running && self.config.table)
                 && block.command_row.as_ref().is_some_and(|row| row.contains(cell.line))
         };
         let hovered = self.view.blocks.iter().find(on_row).map(|block| block.id);
@@ -1180,20 +1231,23 @@ impl Look {
     ) -> Chip {
         let galley =
             painter.layout_no_wrap(text.to_owned(), self.font.clone(), Color32::PLACEHOLDER);
-        Chip { galley, padding: self.chip_padding, color, border: Some(border) }
+        Chip { galley, icon: None, padding: self.chip_padding, color, border: Some(border) }
     }
 
     /// Text like the one of the terminal, where a chip could be.
     pub(super) fn plain(&self, painter: &Painter, text: &str, theme: &Theme) -> Chip {
         let font = theme.monospace.clone();
         let galley = painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
-        Chip { galley, padding: self.chip_padding, color: theme.secondary, border: None }
+        let (padding, color) = (self.chip_padding, theme.secondary);
+        Chip { galley, icon: None, padding, color, border: None }
     }
 }
 
 /// Text in a small box.
 pub(super) struct Chip {
     galley: Arc<Galley>,
+    /// Shown instead of the text.
+    icon: Option<Icon>,
     padding: f32,
     color: Color32,
     /// `None` for text without a box.
@@ -1202,13 +1256,22 @@ pub(super) struct Chip {
 
 impl Chip {
     pub(super) fn width(&self) -> f32 {
-        (self.galley.size().x + 2. * self.padding).ceil()
+        let content = match self.icon {
+            Some(icon) => icon.size(self.galley.size().y).x,
+            None => self.galley.size().x,
+        };
+        (content + 2. * self.padding).ceil()
     }
 
     pub(super) fn draw(&self, painter: &Painter, look: &Look, rect: Rect) {
         if let Some(border) = self.border {
             let stroke = Stroke::new(1., border);
             painter.rect(rect, 3., look.raised, stroke, egui::StrokeKind::Inside);
+        }
+        if let Some(icon) = self.icon {
+            let size = icon.size(self.galley.size().y);
+            icon.paint(painter, Rect::from_center_size(rect.center(), size), self.color);
+            return;
         }
         let pos = rect.center() - self.galley.size() / 2.;
         painter.galley(pos, self.galley.clone(), self.color);
@@ -1942,7 +2005,8 @@ mod tests {
             layer.run_button(&term, id, button);
         }
         assert!(matches!(&layer.ready[..], [
-            OverlayAction::CopyToClipboard(output),
+            OverlayAction::OpenTable(_),
+                OverlayAction::CopyToClipboard(output),
             OverlayAction::CopyToClipboard(command),
             OverlayAction::Paste(paste),
         ] if output == "x\ny" && command == "a b" && paste == "a b"));
@@ -1953,5 +2017,35 @@ mod tests {
         layer.view.update(&term, &layer.config, false);
         layer.run_button(&term, id, Button::Rerun);
         assert!(layer.ready.is_empty());
+    }
+
+    #[test]
+    fn tables_have_a_button() {
+        let has_table = |layer: &BlocksLayer| layer.table.is_some_and(|(.., has_table)| has_table);
+        let mut term = term(40, 20, PROMPT);
+        write(&mut term, "x\r\n\x1b]133;C;cmdline_url=x\x07NAME   AGE\r\nweb    5d\r\n");
+        let id = term.blocks().active().unwrap().id;
+        let mut layer = BlocksLayer { hovered: Some(id), ..BlocksLayer::default() };
+        layer.find_table(&term);
+        assert!(!has_table(&layer));
+
+        // It is one from the second row on, and nothing that follows changes that.
+        write(&mut term, "db     2h\r\n");
+        layer.find_table(&term);
+        assert!(has_table(&layer));
+        write(&mut term, "and\r\nthat\r\nwas\r\nall\r\n\x1b]133;D;0\x07");
+        layer.find_table(&term);
+        assert!(has_table(&layer));
+
+        layer.run_button(&term, id, Button::Table);
+        assert!(matches!(layer.ready[..], [OverlayAction::OpenTable(block)] if block == id));
+
+        layer.config.table = false;
+        layer.find_table(&term);
+        assert!(!has_table(&layer));
+        layer.config.table = true;
+        layer.hovered = None;
+        layer.find_table(&term);
+        assert!(layer.table.is_none());
     }
 }
