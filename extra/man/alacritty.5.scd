@@ -387,18 +387,18 @@ Colors are specified using their hexadecimal values with a _#_ prefix: _#RRGGBB_
 
 	*foreground* = _"<string>"_
 
-		Default: _"#c8d0dc"_
+		Default: _"#f7f3df"_
 
 	*background* = _"<string>"_
 
-		Default: _"#141a24"_
+		Default: _"#0c0211"_
 
 	*dim_foreground* = _"<string>"_
 
 		If this is not set, the color is automatically calculated based on the
 		foreground color.
 
-		Default: _"#848991"_
+		Default: _"#a3a093"_
 
 	*bright_foreground* = _"<string>"_
 
@@ -416,7 +416,7 @@ Colors are specified using their hexadecimal values with a _#_ prefix: _#RRGGBB_
 	Allowed values are hexadecimal colors like _#ff00ff_, or
 	_CellForeground_/_CellBackground_, which references the affected cell.
 
-	Default: { text = _"CellBackground"_, cursor = _"CellForeground"_ }
+	Default: { text = _"CellBackground"_, cursor = _"#fd9c82"_ }
 
 *vi_mode_cursor* = { text = _"<string>"_, cursor = _"<string>"_ }
 
@@ -478,7 +478,7 @@ Colors are specified using their hexadecimal values with a _#_ prefix: _#RRGGBB_
 	Color used for the footer bar on the bottom, used by search regex input,
 	hyperlink URI preview, etc.
 
-	Default: { foreground = _"#141a24"_, background = _"#c8d0dc"_ }
+	Default: { foreground = _"#0c0211"_, background = _"#f7f3df"_ }
 
 *selection* = { text = _"<string>"_, background = _"<string>"_ }
 
@@ -494,42 +494,42 @@ Colors are specified using their hexadecimal values with a _#_ prefix: _#RRGGBB_
 	This section documents the *[colors.normal]* table of the configuration.
 
 	*black* = _"<string>"_
-		Default: _"#1c2431"_
+		Default: _"#2a1b36"_
 	*red* = _"<string>"_
-		Default: _"#e8716f"_
+		Default: _"#fb6c7e"_
 	*green* = _"<string>"_
-		Default: _"#86c47e"_
+		Default: _"#75f8c6"_
 	*yellow* = _"<string>"_
-		Default: _"#e3b25a"_
+		Default: _"#f9e894"_
 	*blue* = _"<string>"_
-		Default: _"#7fb0f0"_
+		Default: _"#8fa6ff"_
 	*magenta* = _"<string>"_
-		Default: _"#b497e0"_
+		Default: _"#b38def"_
 	*cyan* = _"<string>"_
-		Default: _"#56c7c2"_
+		Default: _"#7fd8f0"_
 	*white* = _"<string>"_
-		Default: _"#c8d0dc"_
+		Default: _"#f7f3df"_
 
 *bright*
 
 	This section documents the *[colors.bright]* table of the configuration.
 
 	*black* = _"<string>"_
-		Default: _"#6f7b8e"_
+		Default: _"#8b7798"_
 	*red* = _"<string>"_
-		Default: _"#f08b89"_
+		Default: _"#ff9cb8"_
 	*green* = _"<string>"_
-		Default: _"#a0d699"_
+		Default: _"#a6ffdd"_
 	*yellow* = _"<string>"_
-		Default: _"#efc57a"_
+		Default: _"#fff3b8"_
 	*blue* = _"<string>"_
-		Default: _"#8fb8f5"_
+		Default: _"#b3c2ff"_
 	*magenta* = _"<string>"_
-		Default: _"#c8b0ee"_
+		Default: _"#d2b3ff"_
 	*cyan* = _"<string>"_
-		Default: _"#7fd9d4"_
+		Default: _"#ade9fa"_
 	*white* = _"<string>"_
-		Default: _"#e6ebf2"_
+		Default: _"#ffffff"_
 
 *dim*
 
@@ -539,21 +539,21 @@ Colors are specified using their hexadecimal values with a _#_ prefix: _#RRGGBB_
 	on the _normal_ colors.
 
 	*black* = _"<string>"_
-		Default: _"#131820"_
+		Default: _"#1c1224"_
 	*red* = _"<string>"_
-		Default: _"#9b4b4a"_
+		Default: _"#a74854"_
 	*green* = _"<string>"_
-		Default: _"#598354"_
+		Default: _"#4ea584"_
 	*yellow* = _"<string>"_
-		Default: _"#97773c"_
+		Default: _"#a69b63"_
 	*blue* = _"<string>"_
-		Default: _"#5575a0"_
+		Default: _"#5f6faa"_
 	*magenta* = _"<string>"_
-		Default: _"#786595"_
+		Default: _"#775e9f"_
 	*cyan* = _"<string>"_
-		Default: _"#398581"_
+		Default: _"#5590a0"_
 	*white* = _"<string>"_
-		Default: _"#858b93"_
+		Default: _"#a5a295"_
 
 *indexed_colors* = [{ index = _<integer>_, color = _"<string>"_ },]
 
@@ -1034,14 +1034,19 @@ with the commands run in the current directory or below it.
 :  Copy the command, copy its output
 |  _Delete_
 :  Remove the command from the history, after asking
+|  _Control|N_, _Control|P_
+:  Like _Down_ and _Up_
+|  _Control|F_
+:  Open the menu of a filter below the text field, as a click on it does. _Left_ and
+   _Right_ go to the other filters, _Up_, _Down_ and _Enter_ choose, _Escape_ closes it
 |  _Alt|D_
 :  Search this directory or all of them
 |  _Alt|E_, _Alt|H_, _Alt|B_, _Alt|T_
 :  Filter by exit status, this host, the current git branch, time
 |  _F1_, or _?_ in the empty text field
-:  Show the search syntax
+:  Show a cheat sheet of the search syntax and these keys
 |  _Escape_
-:  Close the palette
+:  Close what is open on top of the palette, or the palette
 
 These keys are fixed. The text cursor of the palette blinks if *cursor.style* makes
 the one of the terminal blink.
@@ -1145,6 +1150,9 @@ Filters have the form _key:value_. Both can be negated, and everything must hold
 :  on a host that was reached through this one
 |  _as:root_
 :  as this user, if they ran in a shell of another user or on another host
+|  _time:1h_, _time:today_, _time:7d_
+:  that started within this time. Also within a day, _time:2026-12-24_, or from one
+   day to another, _time:2026-12-01..2026-12-24_, both of them included
 |  _since:2d_, _since:yesterday_, _before:2026-12-01_
 :  by start time: an age in _m_, _h_, _d_ or _w_, _today_, _yesterday_, a date, or
    a local time like _2026-12-01T09:30_
@@ -1171,11 +1179,13 @@ include everything below. Others match the names of directories anywhere:
 :  called _src_ directly in one of them
 |  _dir:~/src/\*\*/test_
 :  _test_ at any depth in _~/src_. _\*_ and _?_ stay within a name, _\*\*_ does not
+|  _dir:=._, _dir:=~/src_
+:  only this directory, without those below
 |  _dir:\*_
 :  all of them
 
-The palette searches the current directory unless there is a _dir:_ filter. Its
-buttons and _Alt_ keys change the filters in the text.
+The palette searches the current directory and everything below it unless there is a
+_dir:_ filter. Its buttons and _Alt_ keys change the filters in the text.
 
 Filters with an invalid value are ignored with a message. Text with a colon that is
 not a known filter is an ordinary word.
@@ -1185,13 +1195,16 @@ not a known filter is an ordinary word.
 This section documents the *[overlay]* table of the configuration file.
 
 It is about everything Claritty draws on top of the terminal: decorations of
-command blocks, menus of links and the history palette. Their other colors are
-those of the terminal.
+command blocks, menus of links, the status bar and the history palette. Their colors
+are those of the terminal: _magenta_ for icons, directories and borders, _red_ for
+failures, a mix of _red_ and _yellow_ for the names of commands, and the color of the
+cursor for the one in text fields.
 
 *accent* = _"<string>"_ | _"None"_
 
-	Color of what is selected, active or running, and of the borders of menus.
-	With _"None"_ it is teal (_"#56c7c2"_), darker on a bright background.
+	Color of what is selected or active, and of what is running. With _"None"_ that is
+	_green_ and, as this also stands for success, _magenta_ for what is running. Both
+	are changed towards the foreground where they are hard to read.
 
 	Default: _"None"_
 
@@ -1213,14 +1226,13 @@ _CopyLastCommandOutput_ actions work independently of them.
 
 *stripe* = _"Quiet"_ | _"Full"_ | _"Failures"_ | _"Command"_ | _"None"_
 
-	What the stripes at the left edge look like. They are red for failed commands
-	and in the accent color for running ones, unless there are none.
+	What the stripes at the left edge look like. They are red for failed commands.
+	The color for running ones is described at *accent* in the *[overlay]* table.
 
 	*Quiet*
 		A thin, dim stripe for successful commands, in a mix of the background
 		with the green and blue of the terminal.
-		Running commands have a thin one in a
-		dimmed accent color.
+		Running commands have a thin one, which is dimmed too.
 	*Full*
 		Successful commands have a green stripe as wide as the others.
 	*Failures*
@@ -1269,8 +1281,8 @@ _CopyLastCommandOutput_ actions work independently of them.
 *map* = _"Auto"_ | _"Always"_ | _"Never"_
 
 	Show a map of the scrollback at the right edge, with a mark for
-	every command: red if it failed, green if it succeeded, in the accent color
-	while it runs. Where there is no room for a mark each, failed commands win.
+	every command: red if it failed, green if it succeeded, and another
+	color while it runs. Where there is no room for a mark each, failed commands win.
 	A frame shows which part is on the screen.
 
 	Click a mark to scroll to its command, rest the mouse on it to see which one

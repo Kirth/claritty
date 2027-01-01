@@ -1,7 +1,7 @@
 # Searching the command history
 
 The history palette (`Ctrl+Shift+R`) and `alacritty history` take the same queries. In the palette,
-`F1` (or `?` in the empty text field) shows a summary.
+`F1` (or `?` in the empty text field) shows a cheat sheet with all filters and keys.
 
 ## Syntax
 
@@ -23,6 +23,7 @@ and everything has to hold.
 | `is:prod`, `-is:prod` | in [production](production.md), or not; also `is:confirmed`, `is:unguarded`, and `is:uncertain` if the scope may be another one |
 | `via:jump-1`, `via:10.0.*` | on a host that was reached through this one |
 | `as:root`, `as:deploy,post*` | as this user |
+| `time:1h`, `time:today`, `time:7d`, `time:2026-12-24`, `time:2026-12-01..2026-12-24` | that started within this time: since an age or the last midnight, on a day, or from one day to another, both included; days are those of local time |
 | `since:2d`, `since:yesterday`, `since:2026-12-01`, `before:2026-12-01T09:30` | by start time; units are `m h d w`, dates are local time |
 | `took:>30s`, `took:<1s`, `took:>=2m` | by duration; units are `ms s m h` |
 | `out:panicked`, `out:"no such file"`, `out:err*42` | by recorded output; wildcards stay within a line |
@@ -71,22 +72,30 @@ are. `*` and `?` stay within a name, `**` does not.
 | `dir:*foo` | | | | yes |
 | `dir:*` | yes | yes | yes | yes |
 
+With `=` in front it is only the directory itself: `dir:=.`, `dir:=~/demo`.
+
 `dir:.` is the current directory of the terminal and everything below. The palette uses it as long
 as there is no `dir:` in the text.
 
 ## In the palette
 
-The text is all there is to a search. The buttons below it show its filters, and clicking them or
-pressing `Alt+D`, `E`, `H`, `B` or `T` changes the text:
+The text is all there is to a search. The buttons below it show its filters. Each has a menu, which
+opens with a click or with `Ctrl+F`, and what is chosen there is written into the text:
 
-- directory: this one (no filter in the text), `dir:*`
-- exit status: any, `exit:fail`, `exit:ok`
-- host: any, `host:.`
-- branch: any, `branch:.`
-- time: any, `since:1d`, `since:7d`, `since:30d`
+- `dir`: here (`dir:=.`), here and below (no filter in the text), any (`dir:*`)
+- `exit`: ok, failed, any
+- `host`: this one (`host:.`), others in the history, any
+- `branch`: the current one (`branch:.`), others on which commands ran in this directory or below, any
+- `time`: last hour (`time:1h`), today, last 7 days, last 30 days, any
 
-A filter that is none of these is shown as typed, and the button removes it. With `out:` the
-preview starts at the first match.
+In a menu `Left` and `Right` go to the other filters, `Up` and `Down` select, `Enter` applies and
+`Escape` closes it. Typing closes it as well. `Alt+D`, `E`, `H`, `B` and `T` go through the most
+common values of a filter without a menu. A filter that is none of these is shown as typed.
+
+The menus have the eight hosts and branches used last. For branches, the newest 5,000 commands of
+the directory and up to 20,000 of those below it are looked at.
+
+With `out:` the preview starts at the first match.
 
 ## On the command line
 

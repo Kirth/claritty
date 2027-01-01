@@ -21,6 +21,9 @@ that start with it are first, then those you used last: the directories of comma
 [history](history-search.md) on that machine, and what you took from the list since Claritty started. Hidden
 files are only there if you type the `.`.
 
+An icon tells directories, files and symbolic links apart. Links on other machines have the icon of what they
+lead to.
+
 ## Keys
 
 | Key                | While the list is open                                                      |
