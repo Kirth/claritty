@@ -1215,7 +1215,8 @@ This section documents the *[blocks]* table of the configuration file.
 With shell integration the terminal knows where the output of a command starts
 and ends. These options control how such command blocks are shown. The
 _PreviousPrompt_, _NextPrompt_, _PreviousFailedCommand_, _NextFailedCommand_ and
-_CopyLastCommandOutput_ actions work independently of them.
+_CopyLastCommandOutput_ actions work independently of them, and
+_ToggleTablePanel_ only depends on *table*.
 
 *enabled* = _true_ | _false_
 
@@ -1262,6 +1263,20 @@ _CopyLastCommandOutput_ actions work independently of them.
 
 	Show buttons to copy the output, copy the command and paste the command at
 	the prompt while the mouse is on the row of a finished command.
+
+	Default: _true_
+
+*table* = _true_ | _false_
+
+	Show tables in the output of commands, like that of _docker ps_ or _df_, in
+	a panel over the output. A click on the name of a column sorts the rows, and
+	typing filters them: _status:run_ looks in the columns whose name starts like
+	that, _-word_ leaves rows out.
+
+	The panel opens with the _ToggleTablePanel_ action (_Control|Shift|T_ by
+	default) for the table below the mouse, or else the last one on the screen.
+	With *hover_actions* there also is a button for it on the row of commands
+	that printed a table.
 
 	Default: _true_
 
@@ -1890,6 +1905,9 @@ _https://docs.rs/winit/latest/winit/keyboard/enum.Key.html#variant.Dead_
 			Copy the output of the last finished command to the clipboard.
 		*ToggleHistorySearch*
 			Open or close the history palette, see *HISTORY*.
+		*ToggleTablePanel*
+			Open or close the panel with the table a command printed, see
+			*BLOCKS*.
 		*ToggleStatusBar*
 			Show or hide the status bar, see *STATUS BAR*.
 		*ToggleRemoteNotice*

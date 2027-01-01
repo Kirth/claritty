@@ -412,6 +412,10 @@ configuration. See *alacritty*(5) for full configuration format documentation.
 :  _"Control|Shift"_
 :  _"~Vi|~Search"_
 :  _"ToggleHistorySearch"_
+|  _"T"_
+:  _"Control|Shift"_
+:  _"~Vi|~Search"_
+:  _"ToggleTablePanel"_
 |  _"A"_
 :  _"Control|Shift"_
 :  _"~Vi|~Search"_
@@ -566,6 +570,10 @@ configuration. See *alacritty*(5) for full configuration format documentation.
 :  _"Command|Shift"_
 :  _"~Vi|~Search"_
 :  _"ToggleHistorySearch"_
+|  _"T"_
+:  _"Command|Shift"_
+:  _"~Vi|~Search"_
+:  _"ToggleTablePanel"_
 |  _"A"_
 :  _"Command|Shift"_
 :  _"~Vi|~Search"_
