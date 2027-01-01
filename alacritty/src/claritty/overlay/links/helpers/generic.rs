@@ -293,7 +293,7 @@ mod tests {
         let text: Vec<char> = text.chars().collect();
         let index = pointer.chars().position(|c| c == '^').unwrap();
         candidates(&text, index).into_iter().find_map(|Item { range, entity, .. }| {
-            let Entity::Path { path, position, .. } = entity;
+            let Entity::Path { path, position, .. } = entity else { panic!("{entity:?}") };
             let (line, column) = position.map_or((0, 0), |p| (p.line, p.column.unwrap_or(0)));
             let link = text[range].iter().collect();
             files.contains(&path.as_str()).then_some((path, line, column, link))

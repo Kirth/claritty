@@ -29,6 +29,8 @@
 //! pointer to stay on the same link for a while, and goes away with anything the user does. After
 //! that, or if something else scrolled below the pointer, the pointer has to move first.
 //!
+//! Output of `kubectl` names no files but resources in a cluster, which are a matter of [`kube`].
+//!
 //! Paths in [scopes](alacritty_terminal::term::scopes) on other machines are a matter of [`remote`].
 //! Apart from that only paths on this machine can be checked. Shells on other hosts are recognised by
 //! the host they report, if they have the shell integration. If not, their output has no links, and
@@ -69,6 +71,7 @@ mod config;
 mod details;
 mod entity;
 mod helpers;
+pub(super) mod kube;
 pub(super) mod menu;
 pub(super) mod reader;
 mod remote;
@@ -89,6 +92,8 @@ use command::{Editor, Place};
 use details::Details;
 use entity::{Anchor, Entity, Expect, Position};
 use helpers::{Item, ListedSize, Listing, generic};
+use kube::live::{self, Live};
+use kube::{Action, Now, Session, Subject};
 use menu::{Header, Item as MenuItem};
 use reader::Reader;
 use remote::{Access, Origin, RemotePrompt};
@@ -108,6 +113,11 @@ pub struct LinksLayer {
     resolver: Resolver,
     /// Those on other machines.
     files: Files,
+    /// Asks clusters.
+    live: Live,
+    /// What `kubectl` at the prompt uses, as of the last frame with a link to a resource. `None`
+    /// once something was put there.
+    now: Option<Now>,
 
     /// The pointer as of its last event.
     pointer: PointerState,
@@ -141,6 +151,8 @@ pub struct LinksLayer {
     card: Option<Details>,
     /// The same for a link to another machine, whose card needs no details.
     show_card: bool,
+    /// And for a resource in a cluster.
+    resource_card: Option<Card>,
     /// When to look again whether to show it.
     card_wait: Option<Instant>,
     /// When the pointer has been long enough on something that could be a path on another machine.
@@ -156,6 +168,8 @@ struct Link {
     status: Option<&'static str>,
     /// Set if the path is on another machine.
     remote: Option<Remote>,
+    /// Set if it is no path at all. Then there is only the name of the target.
+    other: Option<Other>,
 
     /// Where it is, and what it says there.
     cells: RangeInclusive<Point>,
@@ -165,6 +179,14 @@ struct Link {
     visible: CellRange,
     display_offset: usize,
     columns: usize,
+}
+
+/// Something in the output that is not a path.
+#[derive(Debug, Clone, PartialEq)]
+enum Other {
+    Resource(Box<Subject>),
+    /// Something to copy.
+    Text,
 }
 
 /// What is special about a link to something on another machine.
@@ -190,8 +212,10 @@ struct Menu {
 
 impl LinksLayer {
     pub fn new(config: &UiConfig, files: Files) -> Self {
-        Self {
+        let mut layer = Self {
             files,
+            live: Live::default(),
+            now: None,
             config: config.links.clone(),
             editor: editor(config),
             local_host: local_hostname(),
@@ -213,9 +237,18 @@ impl LinksLayer {
             looked_at: None,
             card: None,
             show_card: false,
+            resource_card: None,
             card_wait: None,
             rest_wait: None,
-        }
+        };
+        layer.configure_kubectl();
+        layer
+    }
+
+    fn configure_kubectl(&mut self) {
+        self.reader = Reader::default();
+        self.reader.kubectl_names.clone_from(&self.config.kubectl_names);
+        self.live.set_cache(Duration::from_secs(self.config.kubectl_cache));
     }
 
     /// Whether there can be a link under the pointer.
@@ -284,6 +317,11 @@ impl LinksLayer {
                     base = self.reader.directory(terminal, block, base, self.home.as_deref());
                 }
                 let items = block.and_then(|block| self.reader.items(terminal, block, &row, index));
+                if let Some((block, items)) = block.zip(items.as_ref())
+                    && let Some(item) = items.iter().find(|item| is_other(item))
+                {
+                    return self.other_link(terminal, frame, block, &row, item.clone(), None);
+                }
                 items.unwrap_or_else(|| generic::candidates(&row.text, index))
             },
         };
@@ -293,15 +331,18 @@ impl LinksLayer {
         }
 
         let paths = readings.iter().map(|item| {
-            let Entity::Path { path, expect, anchor, .. } = &item.entity;
-            (path.clone(), *expect, anchor.clone())
+            let Entity::Path { path, expect, anchor, .. } = &item.entity else { return None };
+            Some((path.clone(), *expect, anchor.clone()))
         });
-        let query = Query { base, paths: paths.collect() };
+        let query = Query { base, paths: paths.collect::<Option<_>>()? };
         let answer = self.resolver.find(&query);
         self.unresolved = answer.is_none();
         let (found, target) = answer??;
         let Item { range, entity: Entity::Path { position, .. }, status, .. } =
-            readings.into_iter().nth(found)?;
+            readings.into_iter().nth(found)?
+        else {
+            return None;
+        };
         // A directory has no lines.
         let position = position.filter(|_| matches!(target.kind, Kind::File { .. }));
 
@@ -312,6 +353,7 @@ impl LinksLayer {
             position,
             status,
             remote: None,
+            other: None,
             text: row.text_in(&cells),
             cells,
             visible,
@@ -341,6 +383,9 @@ impl LinksLayer {
         } else {
             None
         };
+        if let Some(item) = items.iter().flatten().find(|item| is_other(item)) {
+            return self.other_link(terminal, frame, block, row, item.clone(), Some(origin));
+        }
 
         let is_certain = items.is_some();
         let mut readings = items.unwrap_or_else(|| generic::candidates(&row.text, index));
@@ -383,7 +428,7 @@ impl LinksLayer {
 
         let (path, is_assumed) = remote::resolve(item, base.as_deref(), home)?;
         let kind = item.listing.as_ref().map_or(Kind::Unverified, |listing| listing.kind());
-        let Entity::Path { position, .. } = item.entity;
+        let Entity::Path { position, .. } = item.entity else { return None };
         let cells = row.cells(item.range.clone());
         let visible = visible_cells(frame, &cells)?;
         Some(Link {
@@ -398,6 +443,7 @@ impl LinksLayer {
                 found: None,
                 problem,
             }),
+            other: None,
             text: row.text_in(&cells),
             cells,
             visible,
@@ -418,7 +464,7 @@ impl LinksLayer {
     ) -> Option<Link> {
         let kind = remote::kind(&found);
         let path = found.path.to_str()?.to_owned();
-        let Entity::Path { position, .. } = item.entity;
+        let Entity::Path { position, .. } = item.entity else { return None };
         let cells = row.cells(item.range);
         let visible = visible_cells(frame, &cells)?;
         Some(Link {
@@ -433,6 +479,48 @@ impl LinksLayer {
                 found: Some(found),
                 problem: None,
             }),
+            other: None,
+            text: row.text_in(&cells),
+            cells,
+            visible,
+            display_offset: frame.display_offset,
+            columns: frame.columns,
+        })
+    }
+
+    /// A link to something that is not a path, which the output of a block names.
+    fn other_link<T>(
+        &mut self,
+        terminal: &Term<T>,
+        frame: &FrameInfo,
+        block: &Block,
+        row: &Row,
+        item: Item,
+        origin: Option<Origin>,
+    ) -> Option<Link> {
+        if !item.entity.is_plausible() {
+            return None;
+        }
+        let (name, other) = match item.entity {
+            Entity::Path { .. } => return None,
+            Entity::Text(text) => (text, Other::Text),
+            Entity::Resource { resource, row } => {
+                let parsed = self.reader.parsed(terminal, block)?;
+                let command = helpers::kubectl::parse(parsed)?;
+                let session = Arc::new(Session::of(terminal, block, parsed, &command)?);
+                let name = resource.reference();
+                let subject = Subject { resource, row, session, origin };
+                (name, Other::Resource(Box::new(subject)))
+            },
+        };
+        let cells = row.cells(item.range);
+        let visible = visible_cells(frame, &cells)?;
+        Some(Link {
+            target: Target { path: name, kind: Kind::Unverified },
+            position: None,
+            status: None,
+            remote: None,
+            other: Some(other),
             text: row.text_in(&cells),
             cells,
             visible,
@@ -464,6 +552,7 @@ impl LinksLayer {
             position: None,
             status: None,
             remote: None,
+            other: None,
             text: Row::read(terminal, *cells.start()).text_in(&cells),
             cells,
             visible,
@@ -509,22 +598,25 @@ impl LinksLayer {
             let home = self.home.as_deref().map(Path::new);
             self.place = Place::of(terminal, self.local_host.as_deref(), home);
             self.remote_place = Place::of_remote(terminal);
+            self.now = Some(Now::of(terminal));
         }
         if let Some(menu) = &mut self.menu
-            && let Some(remote) = &mut menu.link.remote
             && let Some(block) = terminal.block_at(menu.link.cells.start().line)
+            && let Some(old) = menu.link.origin_mut()
             && let Some(origin) = terminal.block(block).and_then(|b| Origin::of(terminal, b))
         {
             // The shell may have moved on while the menu is open.
-            remote.origin = origin;
+            *old = origin;
         }
         if let Some(menu) = &mut self.menu {
             menu.look();
         }
         self.update_card();
+        self.update_resource_card(terminal);
 
         if frame.pointer.is_none() {
             self.resolver.cancel();
+            self.live.cancel();
         }
     }
 
@@ -566,6 +658,9 @@ impl LinksLayer {
     fn update_card(&mut self) {
         (self.card, self.card_wait, self.show_card) = (None, None, false);
         let Some((due, link)) = self.card_due().zip(self.hover.as_ref()) else { return };
+        if link.other.is_some() {
+            return;
+        }
 
         if link.remote.is_some() {
             self.show_card = Instant::now() >= due;
@@ -583,10 +678,39 @@ impl LinksLayer {
         }
     }
 
+    /// Show the card of a resource if it is time, and ask the cluster a bit later.
+    fn update_resource_card<T>(&mut self, terminal: &Term<T>) {
+        self.resource_card = None;
+        let Some(arrived) = self.arrived else { return };
+        let Some((due, link)) = self.card_due().zip(self.hover.as_ref()) else { return };
+        let Some(Other::Resource(subject)) = &link.other else { return };
+        let now = Instant::now();
+        if now < due {
+            self.card_wait = Some(due);
+            return;
+        }
+        let ask = due.max(arrived + live::DWELL);
+        let answer = if !self.config.kubectl_live {
+            live::Answer::Nothing
+        } else if now < ask {
+            self.card_wait = Some(ask);
+            live::Answer::Loading
+        } else {
+            let block = terminal.block_at(link.cells.start().line);
+            let block = block.and_then(|id| terminal.block(id));
+            let channel = subject.origin.as_ref().zip(block);
+            let channel = channel.map(|(_, block)| remote::channel(&self.files, terminal, block));
+            self.live.look(subject, channel, arrived)
+        };
+        self.resource_card = Some(subject.card(&answer));
+    }
+
     /// The user turned to something else. Returns whether there was a card.
     fn dismiss_card(&mut self) -> bool {
         (self.arrived, self.card_wait) = (None, None);
-        self.card.take().is_some() | std::mem::take(&mut self.show_card)
+        self.card.take().is_some()
+            | self.resource_card.take().is_some()
+            | std::mem::take(&mut self.show_card)
     }
 
     fn hide(&mut self) {
@@ -599,6 +723,20 @@ impl LinksLayer {
 
     /// Do what comes first in the menu of a link. Show the menu if that is not possible now.
     fn activate(&mut self, link: Link, actions: &mut Vec<OverlayAction>) {
+        match &link.other {
+            Some(Other::Text) => return self.open_menu(link),
+            Some(Other::Resource(subject)) => {
+                let at_prompt = self.is_at_prompt_of(subject);
+                if at_prompt && subject.problem(self.now.as_ref()).is_none() {
+                    self.dismiss_card();
+                    self.carry_out_for(subject, Action::Describe, actions);
+                } else {
+                    self.open_menu(link);
+                }
+                return;
+            },
+            None => (),
+        }
         if let Some(remote) = &link.remote {
             let items = remote.items(&link.target, link.position);
             // Only what it does with a prompt says what it is.
@@ -635,6 +773,33 @@ impl LinksLayer {
     fn runs_there(&self, origin: &Origin) -> bool {
         let is_empty = matches!(origin.prompt, RemotePrompt::Showing { is_empty: true });
         self.config.execute && is_empty && !self.typed
+    }
+
+    /// Whether the prompt that is showing is where a command for a resource can go.
+    fn is_at_prompt_of(&self, subject: &Subject) -> bool {
+        subject.origin.as_ref().map_or(self.at_prompt, Origin::at_prompt)
+    }
+
+    /// Whether commands for it that only look at something run right away.
+    fn runs_for(&self, subject: &Subject) -> bool {
+        subject.origin.as_ref().map_or(self.runs_commands(), |origin| self.runs_there(origin))
+    }
+
+    /// Do something with a resource.
+    fn carry_out_for(
+        &mut self,
+        subject: &Subject,
+        action: Action,
+        actions: &mut Vec<OverlayAction>,
+    ) {
+        let runs = self.runs_for(subject);
+        // The shell may have changed since the last frame.
+        let now = self.now.as_ref().filter(|_| !self.typed);
+        if subject.carry_out(action, now, runs, actions) {
+            self.typed = true;
+            self.prompt_empty = false;
+            self.now = None;
+        }
     }
 
     /// Do what an item of the menu says.
@@ -730,7 +895,7 @@ impl OverlayLayer for LinksLayer {
     }
 
     fn visible(&self) -> bool {
-        self.menu.is_some() || self.card.is_some() || self.show_card
+        self.menu.is_some() || self.card.is_some() || self.resource_card.is_some() || self.show_card
     }
 
     fn wake_after(&self) -> Option<Duration> {
@@ -739,6 +904,32 @@ impl OverlayLayer for LinksLayer {
     }
 
     fn ui(&mut self, ctx: &egui::Context, frame: &FrameInfo, actions: &mut Vec<OverlayAction>) {
+        if self.menu.is_none()
+            && let Some((card, link)) = self.resource_card.as_ref().zip(self.hover.as_ref())
+        {
+            card.clone().show(ctx, frame, link.rects(frame));
+            return;
+        }
+        if let Some(Menu { link, .. }) = &self.menu
+            && let Some(Other::Resource(subject)) = &link.other
+        {
+            let (subject, rects) = (subject.clone(), link.rects(frame));
+            let runs = self.runs_for(&subject);
+            let now = self.now.as_ref();
+            let at_prompt = self.is_at_prompt_of(&subject) && subject.problem(now).is_none();
+            let items: Vec<_> = subject
+                .actions(at_prompt)
+                .into_iter()
+                .map(|action| (action, action.label(runs)))
+                .collect();
+            let header = subject.header(now);
+            let Some(Menu { selected, .. }) = &mut self.menu else { return };
+            if let Some(action) = menu::show(ctx, frame, rects, header, &items, selected) {
+                self.carry_out_for(&subject, action, actions);
+                actions.push(OverlayAction::Close);
+            }
+            return;
+        }
         if self.menu.is_none()
             && self.show_card
             && let Some(link) = &self.hover
@@ -774,10 +965,13 @@ impl OverlayLayer for LinksLayer {
             },
             None => {
                 let entries = self.resolver.entries(target.path.as_ref());
-                (
-                    Header::new(target, *position, entries, self.home.as_deref()),
-                    MenuItem::for_target(target, *position, self.at_prompt),
-                )
+                let mut header = Header::new(target, *position, entries, self.home.as_deref());
+                let mut items = MenuItem::for_target(target, *position, self.at_prompt);
+                if link.other.is_some() {
+                    header.facts = "text".into();
+                    items = vec![MenuItem::CopyText];
+                }
+                (header, items)
             },
         };
         let items: Vec<_> =
@@ -833,6 +1027,8 @@ impl OverlayLayer for LinksLayer {
         let Some(link) = self.link_at(press) else { return false };
         match (press.button, press.clicks) {
             (MouseButton::Right, _) => self.open_menu(link),
+            // That selects it.
+            (MouseButton::Left, 2) if matches!(link.other, Some(Other::Text)) => return false,
             // With `Ctrl` the first click did it already.
             (MouseButton::Left, 2) if !self.is_direct(press) => self.activate(link, actions),
             _ => return false,
@@ -896,6 +1092,7 @@ impl OverlayLayer for LinksLayer {
 
     fn config_changed(&mut self, config: &UiConfig) {
         self.config = config.links.clone();
+        self.configure_kubectl();
         self.editor = editor(config);
         if !self.config.enabled {
             self.hide();
@@ -906,6 +1103,7 @@ impl OverlayLayer for LinksLayer {
 
     fn attach(&mut self, waker: &OverlayWaker) {
         self.resolver.attach(waker);
+        self.live.attach(waker);
     }
 }
 
@@ -933,6 +1131,22 @@ impl Menu {
         let selected = after.iter().position(|item| Some(item) == selected);
         self.selected = selected.unwrap_or(after.len().saturating_sub(1));
     }
+}
+
+impl Link {
+    /// Where the shell on another machine is that printed it.
+    fn origin_mut(&mut self) -> Option<&mut Origin> {
+        match (&mut self.remote, &mut self.other) {
+            (Some(remote), _) => Some(&mut remote.origin),
+            (None, Some(Other::Resource(subject))) => subject.origin.as_mut(),
+            _ => None,
+        }
+    }
+}
+
+/// Whether an item is not a path.
+fn is_other(item: &Item) -> bool {
+    !matches!(item.entity, Entity::Path { .. })
 }
 
 impl Remote {

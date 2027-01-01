@@ -1,5 +1,7 @@
 //! Reading captured output in tests.
 
+use claritty_core::kube::Namespace;
+
 use super::{
     BlockContext, Helper, Item, LineAbove, LinesAbove, Paragraph, ParsedCommand, RowsView,
 };
@@ -100,7 +102,18 @@ pub fn flat(helper: &dyn Helper, command: &str, output: &str) -> Vec<String> {
 }
 
 pub fn show(item: &Item) -> String {
-    let Entity::Path { path, position, expect, anchor } = &item.entity;
+    let (path, position, expect, anchor) = match &item.entity {
+        Entity::Path { path, position, expect, anchor } => (path, position, expect, anchor),
+        Entity::Resource { resource, .. } => {
+            let namespace = match &resource.namespace {
+                Namespace::Cluster => "*",
+                Namespace::Named(namespace) => namespace,
+                Namespace::Context => "",
+            };
+            return format!("{namespace}:{}", resource.reference());
+        },
+        Entity::Text(text) => return text.clone(),
+    };
     let mut shown = match anchor {
         Anchor::Directory => path.clone(),
         Anchor::Above(root, start) => {

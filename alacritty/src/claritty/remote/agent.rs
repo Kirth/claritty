@@ -229,6 +229,18 @@ fn path_word(path: &[u8]) -> Result<String> {
     Ok(word(path))
 }
 
+/// Something to ask a cluster from the other machine. See [`Agent::kubectl`].
+#[derive(Debug, Clone)]
+pub struct KubeQuery {
+    /// `kubectl` or `oc`.
+    pub program: &'static str,
+    /// Value of `KUBECONFIG`.
+    pub config: Option<String>,
+    pub arguments: Vec<String>,
+    /// Most bytes of output.
+    pub max: u64,
+}
+
 /// An agent that answered.
 #[derive(Debug)]
 pub struct Agent {
@@ -311,6 +323,27 @@ impl Agent {
         };
         self.pipe.read_bytes(length, &mut take).map_err(Error::Broken)?;
         Ok(text)
+    }
+
+    /// What `kubectl` prints.
+    pub fn kubectl(&mut self, query: &KubeQuery) -> Result<Vec<u8>> {
+        let config = query.config.as_deref().unwrap_or("-");
+        let mut request = format!("kubectl {} {} {}", query.max, query.program, word(config.as_bytes()));
+        for argument in &query.arguments {
+            // An empty one would not be a word.
+            if argument.is_empty() || argument.contains('\0') {
+                return Err(Error::Refused("verb".into()));
+            }
+            request += &format!(" {}", word(argument.as_bytes()));
+        }
+        self.ask(&request)?;
+        let mut output = self.text_up_to(query.max + 16)?;
+        // Warnings come in front of it.
+        if !output.starts_with(b"{") {
+            let start = output.windows(2).position(|window| window == b"\n{");
+            output.drain(..start.map_or(0, |start| start + 1));
+        }
+        Ok(output)
     }
 
     #[cfg(test)]

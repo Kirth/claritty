@@ -212,7 +212,7 @@ pub fn describe(channel: &Result<Channel, String>) -> Option<String> {
 /// What to ask the machine about paths that a helper found. Has as many candidates as there are items.
 pub fn query(items: &[Item], base: Option<&Path>, home: Option<&str>) -> Option<Query> {
     let candidates = items.iter().map(|item| {
-        let Entity::Path { path, expect, anchor, .. } = &item.entity;
+        let Entity::Path { path, expect, anchor, .. } = &item.entity else { return None };
         let (path, above) = match anchor {
             Anchor::Above(root, start) if !path.starts_with('/') => {
                 let entry = match root {
@@ -240,7 +240,7 @@ pub fn query(items: &[Item], base: Option<&Path>, home: Option<&str>) -> Option<
 
 /// Whether text that no helper read could be a path, so that it is worth a connection to find out.
 pub fn looks_like_path(item: &Item) -> bool {
-    let Entity::Path { path, .. } = &item.entity;
+    let Entity::Path { path, .. } = &item.entity else { return false };
     path.contains('/') || is_place_in_source(item)
 }
 
@@ -308,7 +308,7 @@ fn printable(text: &str) -> String {
 /// For paths that start at the top of a repository or workspace this takes the directory of the
 /// command for that, which the second value tells.
 pub fn resolve(item: &Item, base: Option<&Path>, home: Option<&str>) -> Option<(String, bool)> {
-    let Entity::Path { path, anchor, .. } = &item.entity;
+    let Entity::Path { path, anchor, .. } = &item.entity else { return None };
     let (absolute, is_assumed) = match anchor {
         Anchor::Directory => (absolute(path, base, home)?, false),
         Anchor::Above(..) if path.starts_with('/') => (path.into(), false),
@@ -328,7 +328,7 @@ pub fn absolute(path: &str, base: Option<&Path>, home: Option<&str>) -> Option<P
 /// Whether text that no helper read is a path for certain: a place in a file with a line and
 /// column, as compilers print it.
 pub fn is_place_in_source(item: &Item) -> bool {
-    let Entity::Path { path, position, .. } = &item.entity;
+    let Entity::Path { path, position, .. } = &item.entity else { return false };
     let name = path.rsplit('/').next().unwrap_or_default();
     // Times are written the same way.
     let extension = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty());

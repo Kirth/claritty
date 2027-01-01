@@ -1201,3 +1201,189 @@ fn verified_links_on_other_machines() {
     }
     panic!("not opened: {:?}", files.notices());
 }
+
+const PODS: &str = "\
+NAME       READY   STATUS    AGE\r\n\
+web-7d9f   1/1     Running   3d\r\n\
+web-8c2a   0/1     Error     3d\r\n";
+
+impl Fixture {
+    /// What the shell says about `kubectl` from the next prompt on.
+    fn set_context(&mut self, facts: &str) {
+        self.print(&format!("\x1b]133;P;k=e;env=home=/home/me&{facts}\x07"));
+    }
+
+    fn subject(&mut self, line: usize, column: usize) -> Subject {
+        match self.hover_there(line, column).expect("no link").other {
+            Some(Other::Resource(subject)) => *subject,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Command line for something to do with the resource under the pointer.
+    fn command_for(&mut self, line: usize, column: usize, action: Action) -> String {
+        let subject = self.subject(line, column);
+        subject.command(action, self.layer.now.as_ref()).unwrap()
+    }
+}
+
+#[test]
+fn resources() {
+    let mut fixture = Fixture::new();
+    fixture.set_context("kube=dev&kube_ns=shop");
+    fixture.run_command("ku get pods", Some("kubectl"), PODS);
+    fixture.print(PROMPT);
+    let none = ModifiersState::empty();
+
+    assert_eq!(fixture.hover_there(2, 12), None);
+    let subject = fixture.subject(2, 3);
+    assert_eq!(
+        (subject.resource.reference(), subject.namespace()),
+        ("pod/web-7d9f".into(), Some("shop"))
+    );
+    let actions = fixture.double_click(2, 3, none).unwrap();
+    assert!(is_command(&actions, "kubectl describe pod 'web-7d9f'", true), "{actions:?}");
+    // Before the shell reacted nothing runs, and nothing is taken for granted.
+    let subject = fixture.layer.hover.clone().unwrap();
+    let mut actions = Vec::new();
+    fixture.layer.activate(subject, &mut actions);
+    let expected = "kubectl describe pod 'web-7d9f' --context 'dev' -n 'shop'";
+    assert!(is_command(&actions, expected, false), "{actions:?}");
+
+    // What changes something is never run.
+    use Action::*;
+    let subject = fixture.subject(3, 3);
+    let now = fixture.layer.now.clone();
+    for action in subject.actions(true) {
+        let mut actions = Vec::new();
+        subject.carry_out(action, now.as_ref(), true, &mut actions);
+        let looks = [Describe, Logs, PreviousLogs, FollowLogs, Yaml, Events].contains(&action);
+        let runs = actions.iter().any(|action| matches!(action, OverlayAction::WriteToPty(_)));
+        assert_eq!(runs, looks, "{action:?}");
+        assert_eq!(action.label(true).ends_with('…'), action.needs_prompt() && !looks);
+    }
+    let commands = [
+        (Logs, "logs 'web-8c2a'"),
+        (PreviousLogs, "logs --previous 'web-8c2a'"),
+        (FollowLogs, "logs -f 'web-8c2a'"),
+        (Shell, "exec -it 'web-8c2a' -- sh"),
+        (Yaml, "get pod 'web-8c2a' -o yaml"),
+        (
+            Events,
+            "get events --field-selector 'involvedObject.name=web-8c2a,involvedObject.kind=Pod'",
+        ),
+        (Delete, "delete pod 'web-8c2a'"),
+        (PortForward, "port-forward pod/'web-8c2a' "),
+    ];
+    for (action, expected) in commands {
+        assert_eq!(subject.command(action, now.as_ref()).unwrap(), format!("kubectl {expected}"));
+    }
+    // Without a prompt there is nowhere to put a command.
+    assert_eq!(subject.actions(false), [CopyName, CopyReference]);
+
+    fixture.print("echo ");
+    assert!(fixture.hover_there(2, 3).is_some());
+    let actions = fixture.double_click(2, 3, none).unwrap();
+    assert!(is_command(&actions, "kubectl describe pod 'web-7d9f'", false), "{actions:?}");
+}
+
+/// Commands go to where the output is from, not to where the prompt is by now.
+#[test]
+fn resources_in_other_contexts() {
+    let run = |before: &str, command: &str, after: &str| {
+        let mut fixture = Fixture::new();
+        fixture.set_context(before);
+        fixture.run_command(command, None, PODS);
+        fixture.set_context(after);
+        fixture.print(PROMPT);
+        // The command can take two rows.
+        let line = (1..5).find(|line| fixture.hover_there(*line, 3).is_some()).unwrap();
+        let command = fixture.command_for(line, 3, Action::Describe);
+        command.strip_prefix("kubectl describe pod 'web-7d9f'").unwrap().to_owned()
+    };
+    let same = "kube=dev&kube_ns=shop";
+    assert_eq!(run(same, "kubectl get po", same), "");
+    assert_eq!(run(same, "kubectl get po -n shop", same), "");
+    assert_eq!(run(same, "kubectl get po -n web", same), " -n 'web'");
+    assert_eq!(run(same, "kubectl get po", "kube=dev&kube_ns=x"), " -n 'shop'");
+    assert_eq!(run("kube=dev", "kubectl get po", "kube=dev&kube_ns=x"), " -n 'default'");
+    assert_eq!(run(same, "kubectl get po", "kube=prod"), " --context 'dev' -n 'shop'");
+    assert_eq!(run(same, "kubectl get po --context prod", same), " --context 'prod'");
+    assert_eq!(run(same, "kubectl get po --context prod", "kube=prod"), "");
+    assert_eq!(run("", "kubectl get po", ""), "");
+    assert_eq!(run("", "kubectl get po -n web", ""), " -n 'web'");
+
+    let other = "kube=dev&kubeconfig=/home/me/.kube/other";
+    let expected = " --kubeconfig '/home/me/.kube/other' --context 'dev' -n 'default'";
+    assert_eq!(run(other, "kubectl get po", "kube=dev"), expected);
+    let expected = " --kubeconfig '/home/me/.kube/config' --context 'dev' -n 'default'";
+    assert_eq!(run("kube=dev", "kubectl get po", other), expected);
+    assert_eq!(run(other, "kubectl get po", other), "");
+    let expected = " --kubeconfig '/k'";
+    assert_eq!(run(same, "kubectl get po --kubeconfig /k", same), expected);
+}
+
+#[test]
+fn resources_that_cannot_be_reached() {
+    let mut fixture = Fixture::new();
+    fixture.set_context("kube=dev&kubeconfig=1");
+    fixture.run_command("kubectl get po", None, PODS);
+    fixture.set_context("kube=dev");
+    fixture.print(PROMPT);
+    let subject = fixture.subject(2, 3);
+    assert!(subject.problem(fixture.layer.now.as_ref()).is_some());
+    assert!(fixture.double_click(2, 3, ModifiersState::empty()).unwrap().is_empty());
+    assert!(fixture.layer.menu.take().is_some());
+
+    // These lead somewhere else, or are no kubectl at all.
+    for command in ["AWS_PROFILE=x kubectl get po", "sudo -u me kubectl get po", "cat pods"] {
+        fixture.print("\x1b[H\x1b[2J");
+        fixture.run_command(command, None, PODS);
+        fixture.print(PROMPT);
+        for line in 1..5 {
+            let link = fixture.hover_there(line, 3);
+            assert!(link.is_none_or(|link| link.other.is_none()), "{command}");
+        }
+    }
+    // Without an alias the configuration has the name.
+    fixture.print("\x1b[H\x1b[2J");
+    fixture.run_command("sudo ku get po", None, PODS);
+    fixture.print(PROMPT);
+    assert_eq!(fixture.command_for(2, 3, Action::Logs), "sudo ku logs 'web-7d9f'");
+}
+
+#[test]
+fn resources_by_row() {
+    let mut fixture = Fixture::new();
+    fixture.run_command("kubectl get po", None, PODS);
+    fixture.print(PROMPT);
+    let block = fixture.terminal.blocks().last_finished().unwrap();
+    let names = ["ku".to_owned()];
+    let resource = |row| {
+        let subject = kube::resource_of_row(&fixture.terminal, block, &names, row)?;
+        Some((subject.resource.name, subject.row.len()))
+    };
+    assert_eq!(resource(0), None);
+    assert_eq!(resource(1), Some(("web-7d9f".into(), 4)));
+    assert_eq!(resource(2), Some(("web-8c2a".into(), 4)));
+    assert_eq!(resource(3), None);
+
+    let mut counts = kube::marks::Counts::default();
+    counts.configure(&fixture.layer.config);
+    let count = counts.get(&fixture.terminal, block).unwrap();
+    assert_eq!(count.text, "2 pods · 1 failing");
+}
+
+#[test]
+fn resources_on_other_machines() {
+    let mut fixture = Fixture::new();
+    fixture.connect();
+    fixture.set_context("kube=dev");
+    fixture.run_there("kubectl get po", PODS);
+    fixture.print(PROMPT);
+    let line = (1..6).find(|line| fixture.hover_there(*line, 3).is_some()).unwrap();
+    let subject = fixture.subject(line, 3);
+    assert_eq!(subject.origin.unwrap().label(), "me@jump-1");
+    let actions = fixture.double_click(line, 3, ModifiersState::empty()).unwrap();
+    assert!(is_command(&actions, "kubectl describe pod 'web-7d9f'", true), "{actions:?}");
+}

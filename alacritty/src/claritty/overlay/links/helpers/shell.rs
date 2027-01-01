@@ -25,6 +25,10 @@ pub struct ParsedCommand {
     pub directories: Vec<Word>,
     /// Set if the output does not go to the terminal directly, but through filters.
     pub pipe: Option<Kept>,
+    /// Set if it ran as another user: `sudo` with its options.
+    pub sudo: Option<Vec<String>>,
+    /// The program is `kubectl`, or something the configuration says is like it.
+    pub is_kubectl: bool,
 }
 
 /// Which lines of the output filters let through. Those are not changed.
@@ -83,6 +87,7 @@ impl ParsedCommand {
     fn simple(words: Vec<Word>) -> Option<Self> {
         let mut words = words.into_iter().peekable();
         let mut variables = Vec::new();
+        let mut sudo = None;
 
         loop {
             let word = words.next()?;
@@ -96,7 +101,9 @@ impl ParsedCommand {
 
             match word.text.as_str() {
                 "sudo" | "doas" => {
+                    let used = sudo.insert(vec![word.text.clone()]);
                     while let Some(option) = words.next_if(|word| word.text.starts_with('-')) {
+                        used.push(option.text.clone());
                         match option.text.as_str() {
                             "-u" | "-g" => drop(words.next()?),
                             "-E" | "-H" | "-k" | "-n" | "-S" => (),
@@ -124,7 +131,17 @@ impl ParsedCommand {
                     let program = word.text;
                     let arguments = words.collect();
                     let directories = Vec::new();
-                    return Some(Self { variables, program, arguments, directories, pipe: None });
+                    let mut parsed = Self {
+                        variables,
+                        program,
+                        arguments,
+                        directories,
+                        pipe: None,
+                        sudo,
+                        is_kubectl: false,
+                    };
+                    parsed.is_kubectl = parsed.name() == "kubectl";
+                    return Some(parsed);
                 },
             }
             if words.peek()?.text.starts_with('-') {
@@ -143,6 +160,7 @@ impl ParsedCommand {
         }
         expanded.variables.splice(0..0, self.variables);
         expanded.arguments.extend(self.arguments);
+        expanded.sudo = self.sudo.or(expanded.sudo);
         Some(Self { directories: self.directories, pipe: self.pipe, ..expanded })
     }
 

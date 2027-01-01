@@ -25,6 +25,9 @@ const PADDING: f32 = 6.;
 /// Space beside the text of an item.
 const ITEM_PADDING: f32 = 8.;
 
+/// Height of the line between groups of items.
+const GROUP_GAP: f32 = 7.;
+
 /// Distance to the link and to the edges of the window.
 pub const MARGIN: f32 = 3.;
 
@@ -36,6 +39,17 @@ const MAX_PATH_ROWS: usize = 3;
 
 /// Narrowest and widest menu, in cells.
 const WIDTH: (f32, f32) = (34., 60.);
+
+/// Something to choose in a menu.
+pub trait Choice: Copy {
+    /// The key for it. The first one has `Enter` instead.
+    fn key(self) -> Key;
+
+    /// Whether there is a line above it.
+    fn starts_group(self) -> bool {
+        false
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
@@ -53,6 +67,8 @@ pub enum Item {
     Download,
     /// Put a copy of it into the directory of the shell on this machine.
     CopyHere,
+    /// For something that is not a path.
+    CopyText,
 }
 
 impl Item {
@@ -161,21 +177,7 @@ impl Item {
             Self::CopyAddress => "Copy as user@host:path".into(),
             Self::Download => "Download".into(),
             Self::CopyHere => "Copy to the local directory".into(),
-        }
-    }
-
-    fn key(self) -> Key {
-        match self {
-            Self::ChangeDirectory => Key::D,
-            Self::ListContents => Key::L,
-            Self::Edit => Key::E,
-            Self::Open => Key::O,
-            Self::CopyPath => Key::C,
-            Self::InsertPath => Key::I,
-            Self::EditThere => Key::E,
-            Self::CopyAddress => Key::R,
-            Self::Download => Key::W,
-            Self::CopyHere => Key::H,
+            Self::CopyText => "Copy".into(),
         }
     }
 
@@ -203,10 +205,30 @@ impl Item {
                 OverlayAction::Paste(unrecorded(edit_there(&place.name(path), position)))
             },
             // What needs the other machine is up to `LinksLayer::carry_out`.
-            Self::CopyPath | Self::CopyAddress | Self::Download | Self::CopyHere => {
-                OverlayAction::CopyToClipboard(path.clone())
-            },
+            Self::CopyPath
+            | Self::CopyAddress
+            | Self::Download
+            | Self::CopyHere
+            | Self::CopyText => OverlayAction::CopyToClipboard(path.clone()),
             Self::Open => OverlayAction::Spawn { program: OPENER.into(), args: vec![path.clone()] },
+        }
+    }
+}
+
+impl Choice for Item {
+    fn key(self) -> Key {
+        match self {
+            Self::ChangeDirectory => Key::D,
+            Self::ListContents => Key::L,
+            Self::Edit => Key::E,
+            Self::Open => Key::O,
+            Self::CopyPath => Key::C,
+            Self::InsertPath => Key::I,
+            Self::EditThere => Key::E,
+            Self::CopyAddress => Key::R,
+            Self::Download => Key::W,
+            Self::CopyHere => Key::H,
+            Self::CopyText => Key::C,
         }
     }
 }
@@ -216,6 +238,8 @@ pub struct Header {
     /// Path with the home directory abbreviated.
     pub path: String,
     pub facts: String,
+    /// Shown below the items.
+    pub footer: Option<String>,
 }
 
 impl Header {
@@ -241,7 +265,7 @@ impl Header {
                 facts += &format!(", column {column}");
             }
         }
-        Self { path: abbreviate_home(&target.path, home), facts }
+        Self { path: abbreviate_home(&target.path, home), facts, footer: None }
     }
 
     /// The same for a path on another machine, with why nothing can be done at the prompt.
@@ -291,14 +315,14 @@ pub fn format_size(bytes: u64) -> String {
 /// Draw the menu and handle its input, returns the item that was chosen.
 ///
 /// `first` and `last` are the parts of the link on its first and last row.
-pub fn show(
+pub fn show<T: Choice>(
     ctx: &egui::Context,
     frame: &FrameInfo,
     (first, last): (Rect, Rect),
     header: Header,
-    items: &[(Item, String)],
+    items: &[(T, String)],
     selected: &mut usize,
-) -> Option<Item> {
+) -> Option<T> {
     let theme = &frame.theme;
     let accent = theme.accent;
     let cell = frame.cell_size();
@@ -340,10 +364,14 @@ pub fn show(
     };
     let path = layout(header.path, theme.foreground, MAX_PATH_ROWS);
     let facts = layout(header.facts, theme.dim(), 2);
+    let footer = header.footer.map(|footer| layout(footer, theme.dim(), 1));
 
     let row_height = (cell.y * 1.25).round();
     let header_height = path.size().y + facts.size().y + 12.;
-    let size = vec2(width, header_height + items.len() as f32 * row_height + 2. * PADDING);
+    let footer_height = footer.as_ref().map_or(0., |footer| footer.size().y + GROUP_GAP);
+    let groups = items.iter().filter(|(item, _)| item.starts_group()).count();
+    let items_height = items.len() as f32 * row_height + groups as f32 * GROUP_GAP;
+    let size = vec2(width, header_height + items_height + footer_height + 2. * PADDING);
     let position = place(first, last, size, screen);
 
     egui::Area::new(Id::unique("links-menu"))
@@ -364,18 +392,23 @@ pub fn show(
             painter.galley(pos2(left, y), path, theme.foreground);
             painter.galley(pos2(left, y + path_height), facts, theme.dim());
             y = rect.top() + PADDING + header_height;
-            painter.hline(
-                rect.x_range().shrink(PADDING),
-                y - 5.,
-                Stroke::new(1., theme.surface(0.35)),
-            );
+            let separator = |y: f32| {
+                let stroke = Stroke::new(1., theme.surface(0.35));
+                painter.hline(rect.x_range().shrink(PADDING), y, stroke);
+            };
+            separator(y - 5.);
 
             // Items.
             for (i, ((item, label), key)) in items.iter().zip(&key_labels).enumerate() {
+                if item.starts_group() {
+                    separator((y + GROUP_GAP / 2.).round());
+                    y += GROUP_GAP;
+                }
                 let row = Rect::from_min_size(
-                    pos2(rect.left() + PADDING, y + i as f32 * row_height),
+                    pos2(rect.left() + PADDING, y),
                     vec2(width - 2. * PADDING, row_height),
                 );
+                y += row_height;
                 let response = ui.interact(row, Id::unique(("links-item", i)), Sense::click());
                 if response.clicked() {
                     chosen = Some(*item);
@@ -406,6 +439,9 @@ pub fn show(
                     key_color,
                 );
             }
+            if let Some(footer) = footer {
+                painter.galley(pos2(left, y + GROUP_GAP / 2.), footer, theme.dim());
+            }
         });
 
     chosen
@@ -417,7 +453,11 @@ pub fn paint_frame(painter: &Painter, rect: Rect, theme: &Theme) {
 }
 
 /// Move the selection with the keyboard, returns the item chosen with it.
-fn keyboard(ctx: &egui::Context, items: &[(Item, String)], selected: &mut usize) -> Option<Item> {
+fn keyboard<T: Choice>(
+    ctx: &egui::Context,
+    items: &[(T, String)],
+    selected: &mut usize,
+) -> Option<T> {
     let count = items.len();
     *selected = (*selected).min(count.saturating_sub(1));
 

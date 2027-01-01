@@ -21,7 +21,7 @@ use alacritty_terminal::term::blocks::Block;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::scopes::Scope;
 use claritty_core::scope::is_remote_command;
-use claritty_core::{BlockId, RowKind};
+use claritty_core::{BlockId, RowKind, kube};
 
 use super::helpers::shell::first_word;
 use super::helpers::{
@@ -44,6 +44,8 @@ const MAX_ALIAS_BLOCKS: usize = 256;
 /// Reads lines of output with helpers.
 #[derive(Default)]
 pub struct Reader {
+    /// More names for `kubectl`, for aliases the shell says nothing about.
+    pub kubectl_names: Vec<String>,
     command: Option<Command>,
     line: Option<ReadLine>,
 }
@@ -188,32 +190,113 @@ impl Reader {
         }
     }
 
+    /// The command of a block, if a helper reads its output.
+    pub fn parsed<T>(&mut self, terminal: &Term<T>, block: &Block) -> Option<&ParsedCommand> {
+        let (_, parsed) = self.command(terminal, block)?.helper.as_ref()?;
+        Some(parsed)
+    }
+
     fn command<T>(&mut self, terminal: &Term<T>, block: &Block) -> Option<&Command> {
         // It does not change once the command is running, and is not known before.
         let line = block.command.as_deref()?;
         if self.command.as_ref().is_none_or(|command| command.block != block.id) {
-            let known = |word| known_alias(terminal, block, word);
-            let alias = block.alias.as_deref().or_else(|| known(first_word(line)));
-            let parsed = ParsedCommand::new(line, alias);
-            // The alias is the one of `cd` if that comes first.
-            let own_alias = parsed
-                .as_ref()
-                .filter(|parsed| !parsed.directories.is_empty())
-                .and_then(|parsed| known(&parsed.program));
-            let parsed = match own_alias {
-                Some(alias) => parsed.and_then(|parsed| parsed.with_alias(alias)),
-                None => parsed,
-            };
+            let (parsed, is_remote) = parse(terminal, block, line, &self.kubectl_names);
             self.command = Some(Command {
                 block: block.id,
-                is_remote: is_remote_command(line)
-                    || alias.is_some_and(is_remote_command)
-                    || own_alias.is_some_and(is_remote_command),
+                is_remote,
                 helper: parsed.and_then(|parsed| Some((helpers::find(&parsed)?, parsed))),
             });
         }
         self.command.as_ref()
     }
+}
+
+/// Understand the command of a block, and tell whether it runs something on another machine.
+fn parse<T>(
+    terminal: &Term<T>,
+    block: &Block,
+    line: &str,
+    kubectl_names: &[String],
+) -> (Option<ParsedCommand>, bool) {
+    let known = |word| known_alias(terminal, block, word);
+    let alias = block.alias.as_deref().or_else(|| known(first_word(line)));
+    let parsed = ParsedCommand::new(line, alias);
+    // The alias is the one of `cd` if that comes first.
+    let own_alias = parsed
+        .as_ref()
+        .filter(|parsed| !parsed.directories.is_empty())
+        .and_then(|parsed| known(&parsed.program));
+    let mut parsed = match own_alias {
+        Some(alias) => parsed.and_then(|parsed| parsed.with_alias(alias)),
+        None => parsed,
+    };
+    if let Some(parsed) = &mut parsed {
+        parsed.is_kubectl |= kubectl_names.iter().any(|name| name == parsed.name());
+    }
+    let is_remote = is_remote_command(line)
+        || alias.is_some_and(is_remote_command)
+        || own_alias.is_some_and(is_remote_command);
+    (parsed, is_remote)
+}
+
+/// The command of a block if it is `kubectl`, with what it was asked for.
+pub fn kubectl<T>(
+    terminal: &Term<T>,
+    block: &Block,
+    names: &[String],
+) -> Option<(ParsedCommand, kube::Command)> {
+    let (parsed, is_remote) = parse(terminal, block, block.command.as_deref()?, names);
+    let parsed = parsed.filter(|_| !is_remote && !opened_remote_scope(terminal, block))?;
+    let command = helpers::kubectl::parse(&parsed)?;
+    Some((parsed, command))
+}
+
+/// What is above a line printed by `kubectl` that says how to read it.
+#[derive(Debug, Default)]
+pub struct KubectlContext {
+    pub header: Option<kube::Header>,
+    /// Name of the last field that is not indented, in the output of `describe`.
+    pub section: String,
+}
+
+pub fn kubectl_context<T>(
+    terminal: &Term<T>,
+    block: &Block,
+    command: &kube::Command,
+    row: &Row,
+) -> KubectlContext {
+    let (line, _) = row.rows();
+    let above = Above { terminal, block: block.id, line, heads: RefCell::default() };
+    let rows = RowsView::new(&row.text, &above);
+    let mut context = KubectlContext::default();
+    if command.verb == kube::Verb::Get {
+        context.header = helpers::kubectl::header(&rows);
+        return context;
+    }
+    rows.walk_up(&mut |above| {
+        let is_field = (above.cell)(0) != ' ';
+        if is_field && let Some((_, name, _)) = kube::describe::field(&(above.text)()) {
+            context.section = name;
+            return false;
+        }
+        true
+    });
+    context
+}
+
+/// What a line of a block printed by `kubectl` is about.
+pub fn kubectl_row<T>(
+    terminal: &Term<T>,
+    block: &Block,
+    command: &kube::Command,
+    row: &Row,
+) -> Option<kube::Row> {
+    let (line, _) = row.rows();
+    if !is_output(terminal, block.id, line) {
+        return None;
+    }
+    let above = Above { terminal, block: block.id, line, heads: RefCell::default() };
+    helpers::kubectl::row(command, &RowsView::new(&row.text, &above))
 }
 
 /// Whether a block is in a shell on another machine, or opened one.

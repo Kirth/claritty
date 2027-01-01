@@ -7,7 +7,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::process::Command;
 
 use super::super::agent::{
-    Agent, DIRECTORY, Error, How, Ident, MAX_ENTRIES, Presence, REGULAR, TYPE, random_token,
+    Agent, DIRECTORY, Error, How, Ident, KubeQuery, MAX_ENTRIES, Presence, REGULAR, TYPE,
+    random_token,
 };
 use super::{HASHES, Host, bytes, shells};
 
@@ -630,4 +631,95 @@ fn unpacking_fails() {
     host.remove_tools(&["gzip"]);
     let err = Agent::connect(&host.transport(), &mut |_| ()).unwrap_err();
     assert_eq!(err, "base64 or gzip is missing there");
+}
+
+/// A program in place of `kubectl` over there, which prints how it was called.
+const KUBECTL: &str = r#"#!/bin/sh
+if read -r line; then echo "input: $line"; exit 1; fi
+case $2 in
+    slow) exec sleep 30 ;;
+    broken) echo noise; echo "Unable to connect: x y" >&2; exit 1 ;;
+    huge) head -c 5000 /dev/zero; exit ;;
+esac
+echo "Warning: old" >&2
+echo '{'
+echo "KUBECONFIG=${KUBECONFIG-unset}"
+for argument; do echo "[$argument]"; done
+echo '}'
+"#;
+
+fn with_kubectl(host: &Host) {
+    let path = host.dir.path().join("bin/kubectl");
+    fs::write(&path, KUBECTL).unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o755)).unwrap();
+}
+
+fn kube_query(config: Option<&str>, arguments: &[&str]) -> KubeQuery {
+    KubeQuery {
+        program: "kubectl",
+        config: config.map(Into::into),
+        arguments: arguments.iter().map(|argument| argument.to_string()).collect(),
+        max: 4000,
+    }
+}
+
+#[test]
+fn kubectl() {
+    for_all(|shell, host| {
+        let mut agent = host.connect();
+        let query = kube_query(None, &["get", "pod", "web"]);
+        assert_eq!(reason(agent.kubectl(&query)), "program", "{shell}");
+
+        with_kubectl(&host);
+        let odd = "a b'c\"$(touch owned)`;*@";
+        let query = kube_query(None, &["get", "pod", "web", odd]);
+        let output = String::from_utf8(agent.kubectl(&query).unwrap()).unwrap();
+        let expected = format!("{{\nKUBECONFIG=unset\n[get]\n[pod]\n[web]\n[{odd}]\n}}\n");
+        assert_eq!(output, expected, "{shell}");
+
+        let home = host.dir.path().display();
+        let config = format!("{home}/.kube/a:{home}/.kube/b c");
+        let query = kube_query(Some(&config), &["get", "pod"]);
+        let output = String::from_utf8(agent.kubectl(&query).unwrap()).unwrap();
+        assert!(output.contains(&format!("KUBECONFIG={config}\n")), "{shell}: {output}");
+
+        // Files that somebody else may have written.
+        let others = ["/tmp/x".to_owned(), format!("{home}/.kube/../x"), format!("{config}:/x")];
+        for config in &others {
+            let query = kube_query(Some(config), &["get", "pod"]);
+            assert_eq!(reason(agent.kubectl(&query)), "config", "{shell}: {config}");
+        }
+        // This only reads, and no secrets.
+        for arguments in
+            [&["delete", "pod"][..], &["get", "secrets"], &["get", "secret/x"], &["get", "--raw=/"]]
+        {
+            let result = agent.kubectl(&kube_query(None, arguments));
+            assert_eq!(reason(result), "verb", "{shell}: {arguments:?}");
+        }
+        let mut other = kube_query(None, &["get", "pod"]);
+        other.program = "sh";
+        assert_eq!(reason(agent.kubectl(&other)), "program", "{shell}");
+
+        let result = agent.kubectl(&kube_query(None, &["get", "broken"]));
+        assert_eq!(reason(result), "failed Unable to connect: x y", "{shell}");
+        assert_eq!(reason(agent.kubectl(&kube_query(None, &["get", "huge"]))), "large", "{shell}");
+        // It is still of use.
+        agent.ping().unwrap();
+        assert!(!host.path("owned").exists() && !host.dir.path().join("owned").exists());
+    });
+}
+
+/// Ended after a while, also without `timeout`.
+#[test]
+fn kubectl_hangs() {
+    for (name, path) in shells() {
+        let host = Host::with_shell(&name, &path);
+        with_kubectl(&host);
+        host.remove_tools(&["timeout"]);
+        let mut agent = host.connect();
+        let start = std::time::Instant::now();
+        assert_eq!(reason(agent.kubectl(&kube_query(None, &["get", "slow"]))), "timeout", "{name}");
+        assert!(start.elapsed().as_secs() < 15, "{name}");
+        agent.ping().unwrap();
+    }
 }

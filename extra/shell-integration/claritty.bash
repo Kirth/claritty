@@ -336,7 +336,11 @@ if [[ $- == *i* && ${TERM-} != dumb && ${CLARITTY_SHELL_INTEGRATION-} != 0 && -z
         fi
         # This does not count as a change.
         report=$_claritty_report
-        [[ -z ${KUBECONFIG-} ]] || report+="${report:+&}kubeconfig=1"
+        if [[ -n ${KUBECONFIG-} ]]; then
+            _claritty_encode "$KUBECONFIG"
+            (( ${#KUBECONFIG} <= 256 && ${#report} + ${#_claritty_reply} < 1000 )) || _claritty_reply=1
+            report+="${report:+&}kubeconfig=$_claritty_reply"
+        fi
         builtin printf '\e]133;P;k=e;env=%s\a' "$report"
 
         _claritty_row=0

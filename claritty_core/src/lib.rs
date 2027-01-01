@@ -180,7 +180,8 @@ pub enum EnvironmentKey {
     KubeContext,
     /// Namespace of the Kubernetes context, if it has one.
     KubeNamespace,
-    /// `KUBECONFIG` is set, so the Kubernetes context was chosen for this shell.
+    /// `KUBECONFIG` if it is set, so the Kubernetes context was chosen for this shell. `1` if it is
+    /// too long.
     Kubeconfig,
     AwsProfile,
     /// Profile whose credentials `aws-vault` provides.

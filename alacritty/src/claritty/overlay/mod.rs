@@ -252,6 +252,7 @@ use gl_state::SavedGlState;
 use guides::GuidesLayer;
 use input::DeferredPress;
 use links::LinksLayer;
+use links::kube::marks::MarksLayer;
 use map::MapLayer;
 use production::ProductionLayer;
 
@@ -273,6 +274,7 @@ fn builtin_layers(config: &UiConfig) -> Vec<Box<dyn OverlayLayer>> {
         // Below the decorations of blocks.
         Box::new(GuidesLayer::default()),
         Box::new(BlocksLayer::new(config)),
+        Box::new(MarksLayer::new(config)),
         Box::new(ContextLayer::new(config)),
         Box::new(ProductionLayer::default()),
         Box::new(LinksLayer::new(config, files.clone())),

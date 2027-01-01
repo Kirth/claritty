@@ -14,6 +14,10 @@
 //! 4. Output of shells on other machines has no entities on this one. They belong to the machine
 //!    that the shell reported, see [`remote`](super::remote).
 
+use std::sync::Arc;
+
+use claritty_core::kube::Resource;
+
 use crate::claritty::overlay::links::root::Root;
 
 /// Longest path considered, in bytes.
@@ -34,6 +38,15 @@ pub enum Entity {
         /// Where it starts if it is relative.
         anchor: Anchor,
     },
+    /// Something in a cluster, see [`kube`](super::kube). Nothing on this machine can tell whether it
+    /// exists, so it is taken for that.
+    Resource {
+        resource: Resource,
+        /// What the output says about it, as names of columns and what is in them.
+        row: Arc<[(String, String)]>,
+    },
+    /// Something to copy, like an address.
+    Text(String),
 }
 
 /// Where relative paths start.
@@ -69,6 +82,9 @@ impl Entity {
     pub fn is_plausible(&self) -> bool {
         match self {
             Self::Path { path, .. } => is_plausible_path(path),
+            // The names were checked when it was made.
+            Self::Resource { .. } => true,
+            Self::Text(text) => !text.is_empty() && !text.chars().any(is_deceptive),
         }
     }
 }

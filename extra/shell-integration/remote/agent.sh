@@ -19,6 +19,7 @@
 #   commit HOW KEY PIN PATH MODE    puts that file in place of PATH, if that is still what KEY says. HOW is
 #                                   `rename` or `inplace`, KEY can be `none`, and MODE is only for that
 #   drop TOKEN PATH                 deletes what an earlier connection left behind
+#   kubectl MAX PROGRAM CONFIG get ARGUMENT...    what a cluster says. CONFIG is KUBECONFIG, or `-`
 #   ping
 #
 # Lines that start with #@ are places where the tests put something in.
@@ -333,13 +334,53 @@ _do_drop() {
     _ok ''
 }
 
+# Run something for 8 seconds at most. Without `timeout` this does not end what that started itself. If such
+# a program hangs as well the other side gives up on the connection.
+_limit() {
+    if timeout 1 true; then timeout 8 "$@"; return; fi
+    "$@" & _a=$!
+    { sleep 8; kill -9 $_a; } > /dev/null 2>&1 & _b=$!
+    wait $_a; _a=$?
+    kill $_b; return $_a
+}
+
+# Only ever reads, and never secrets. The files of CONFIG can name programs to run, so they have to be
+# where only the user puts some.
+_do_kubectl() {
+    _m=$1 _p=$2; _d "$3"; _c=$D; shift 3
+    case $_p in kubectl | oc) ;; *) _no program; return ;; esac
+    command -v $_p > /dev/null || { _no program; return; }
+    if [ "$_c" != - ]; then
+        IFS=:
+        for _a in $_c; do
+            case $_a in */../*) _c= ;; "${HOME:-/-}"/.kube/*) ;; *) _c= ;; esac
+        done
+        IFS=" 	$_nl"
+        [ -n "$_c" ] || { _no config; return; }
+    fi
+    _n=$#
+    while [ $_n != 0 ]; do _d "$1"; shift; set -- "$@" "$D"; _n=$((_n - 1)); done
+    case "$1 $2" in 'get secret'* | 'get -'*) _no verb; return ;; 'get '*) ;; *) _no verb; return ;; esac
+    _o=$(
+        unset KUBECONFIG
+        [ "$_c" = - ] || { KUBECONFIG=$_c; export KUBECONFIG; }
+        { _limit $_p "$@" < /dev/null 2>&1; printf '\nexit %s' $?; } | _take $((_m + 9))
+    )
+    case $_o in
+        *"${_nl}exit 0") _ok "${_o%"$_nl"*}" ;;
+        *"${_nl}exit 124" | *"${_nl}exit 137") _no timeout ;;
+        *"${_nl}exit "*) _o=${_o%"$_nl"*}; _o=${_o%"$_nl"}; _no failed "$(printf %.300s "${_o##*"$_nl"}")" ;;
+        *) _no large ;;
+    esac
+}
+
 _host=$(uname -n)
 printf '\nclaritty-agent 1 %s %s %s %s %s\n' "$1" "${_hash:-none}" $_stat $_swap "${_host:--}"
 while IFS= read -r _line; do
     set -- $_line
     _v=$1; [ $# = 0 ] || shift
     case $_v in
-        stat | list | dir | ident | read | stage | commit | drop) _do_$_v "$@" ;;
+        stat | list | dir | ident | read | stage | commit | drop | kubectl) _do_$_v "$@" ;;
         ping) _ok '' ;;
         *) _no verb ;;
     esac

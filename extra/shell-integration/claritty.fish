@@ -189,7 +189,13 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         end
         # KUBECONFIG does not count as a change.
         set -l report $__claritty_report
-        test -n "$KUBECONFIG"; and set report (string join '&' -- $report kubeconfig=1)
+        if test -n "$KUBECONFIG"
+            set -l config (string escape --style=url -- "$KUBECONFIG")
+            test (string length -- "$KUBECONFIG") -le 256
+            and test (string length -- "$report$config") -lt 1000
+            or set config 1
+            set report (string join '&' -- $report kubeconfig=$config)
+        end
         printf '\e]133;P;k=e;env=%s\a' "$report"
 
         set -g __claritty_row 0

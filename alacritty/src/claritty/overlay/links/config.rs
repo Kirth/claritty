@@ -71,6 +71,21 @@ pub struct Links {
 
     /// Directory for downloads, `~/Downloads` without it.
     pub download_dir: Option<PathBuf>,
+
+    /// Commands that are `kubectl` as well, if the shell does not say what an alias stands for.
+    pub kubectl_names: Vec<String>,
+
+    /// Mark states that need attention, and count them next to the command.
+    pub kubectl_marks: bool,
+
+    /// Restarts of a pod from which on they are marked, 0 for never.
+    pub kubectl_restarts: u32,
+
+    /// Run `kubectl get` for the resource the pointer rests on.
+    pub kubectl_live: bool,
+
+    /// Seconds for which its answer is used.
+    pub kubectl_cache: u64,
 }
 
 impl Links {
@@ -129,6 +144,11 @@ impl Default for Links {
             remote_max_size: "50MB".into(),
             remote_open: "default".into(),
             download_dir: None,
+            kubectl_names: ["k", "ku", "kubecolor", "oc"].map(Into::into).into(),
+            kubectl_marks: true,
+            kubectl_restarts: 5,
+            kubectl_live: true,
+            kubectl_cache: 6,
         }
     }
 }

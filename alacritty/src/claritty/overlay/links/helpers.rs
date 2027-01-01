@@ -21,6 +21,7 @@ mod find;
 pub mod generic;
 mod git;
 mod grep;
+pub mod kubectl;
 mod ls;
 mod options;
 pub mod shell;
@@ -32,7 +33,7 @@ pub use shell::ParsedCommand;
 
 /// All helpers for specific commands. The first one that matches is used.
 static HELPERS: &[&dyn Helper] =
-    &[&ls::Ls, &git::Git, &grep::Grep, &cargo::Cargo, &find::Find, &find::Tree];
+    &[&ls::Ls, &git::Git, &grep::Grep, &cargo::Cargo, &find::Find, &find::Tree, &kubectl::Kubectl];
 
 /// Knows how to read the output of a command.
 pub trait Helper: Sync {

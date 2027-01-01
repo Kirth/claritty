@@ -34,8 +34,10 @@ use alacritty_terminal::term::blocks::{Block, VisibleBlock};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use claritty_core::kube::Level;
 use claritty_core::{BlockId, BlockState, RowKind, ScopeKind, ScopeReason};
 
+use crate::claritty::overlay::links::kube::marks::{Count, Counts};
 use crate::claritty::overlay::theme::mix;
 use crate::claritty::overlay::{
     FrameInfo, GridPress, MapMode, OverlayAction, OverlayLayer, PointerState, Theme,
@@ -283,6 +285,9 @@ struct Decoration {
     starts: bool,
 
     command_row: Option<CommandRow>,
+
+    /// What its output adds up to.
+    count: Option<Arc<Count>>,
 }
 
 impl Decoration {
@@ -360,6 +365,7 @@ impl Button {
 pub struct BlocksLayer {
     config: BlocksConfig,
     view: View,
+    counts: Counts,
 
     /// Block whose command row the pointer was moved to.
     hovered: Option<BlockId>,
@@ -522,14 +528,31 @@ impl BlocksLayer {
         block: &Decoration,
         row: &CommandRow,
     ) -> Rect {
-        let chips = self.chips(painter, look, block.status);
+        let mut chips = self.chips(painter, look, block.status);
+        if let Some(count) = &block.count {
+            let theme = &frame.theme;
+            let (color, border) = match count.level {
+                Some(Level::Bad) => (look.bad, look.bad_border),
+                Some(Level::Warning) => (theme.readable(theme.yellow()), look.border),
+                None => (look.dim, look.border),
+            };
+            chips.insert(0, look.chip(painter, &count.text, color, border));
+        }
         let spaces = row.free.clone().map(|columns| {
             let mut rect = frame.span_rect(row.line, columns.start, columns.end);
             rect.max.x = rect.max.x.min(look.right);
             rect
         });
-        let widths: Vec<_> = chips.iter().map(Chip::width).collect();
-        let (space, count) = place_chips(&widths, spaces.map(|space| space.width()));
+        let place = |chips: &[Chip]| {
+            let widths: Vec<_> = chips.iter().map(Chip::width).collect();
+            place_chips(&widths, spaces.map(|space| space.width()))
+        };
+        let (mut space, mut count) = place(&chips);
+        // The others are more important, but shorter.
+        if block.count.is_some() && count < chips.len() {
+            chips.remove(0);
+            (space, count) = place(&chips);
+        }
         let space = spaces[space];
         let left = draw_chips(painter, look, &chips[..count], space);
         self.schedule_tick(painter.ctx(), block.status, count);
@@ -743,6 +766,12 @@ pub(super) fn wheel_scroll(
 impl OverlayLayer for BlocksLayer {
     fn prepare(&mut self, terminal: &Term<EventProxy>, frame: &FrameInfo) {
         self.view.update(terminal, &self.config, frame.search_active);
+        if self.config.chips {
+            for decoration in self.view.blocks.iter_mut().filter(|row| row.command_row.is_some()) {
+                let block = terminal.block(decoration.id);
+                decoration.count = block.and_then(|block| self.counts.get(terminal, block));
+            }
+        }
         self.watch_running();
 
         if let Some((id, button)) = self.clicked.take() {
@@ -854,6 +883,7 @@ impl OverlayLayer for BlocksLayer {
 
     fn config_changed(&mut self, config: &UiConfig) {
         self.config = config.blocks;
+        self.counts.configure(&config.links);
         self.scroll_multiplier = f32::from(config.scrolling.multiplier);
         if !self.config.hover_actions {
             self.hovered = None;
@@ -940,6 +970,7 @@ impl View {
                 last: (last - top).0 as usize,
                 starts,
                 command_row,
+                count: None,
             });
         }
     }
@@ -1567,6 +1598,7 @@ mod tests {
             last: 0,
             starts: true,
             command_row: None,
+            count: None,
         };
         let finished = |exit_code| Status::Finished { exit_code, duration: None, scope: None };
         let running = Status::Running { started_at: None };

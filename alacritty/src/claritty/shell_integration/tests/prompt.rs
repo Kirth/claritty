@@ -186,7 +186,8 @@ fn environment_is_reported() {
         enter(&mut session, &export(shell, "KUBECONFIG", &format!("{}:/missing", kube("one"))));
         assert_eq!(get(&session, Key::KubeContext).as_deref(), Some("admin@prod"), "{shell}");
         assert_eq!(get(&session, Key::KubeNamespace).as_deref(), Some("web shop"), "{shell}");
-        assert!(get(&session, Key::Kubeconfig).is_some(), "{shell}");
+        let files = format!("{}:/missing", kube("one"));
+        assert_eq!(get(&session, Key::Kubeconfig), Some(files), "{shell}");
 
         enter(&mut session, &export(shell, "KUBECONFIG", &kube("two")));
         assert_eq!(get(&session, Key::KubeContext).as_deref(), Some("b"), "{shell}");

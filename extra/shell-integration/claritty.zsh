@@ -233,7 +233,11 @@ function _claritty_report_environment {
     fi
     # This does not count as a change.
     report=$_claritty_report
-    [[ -z ${KUBECONFIG-} ]] || report+=${report:+&}kubeconfig=1
+    if [[ -n ${KUBECONFIG-} ]]; then
+        _claritty_encode "$KUBECONFIG"
+        (( ${#KUBECONFIG} <= 256 && ${#report} + ${#REPLY} < 1000 )) || REPLY=1
+        report+=${report:+&}kubeconfig=$REPLY
+    fi
     builtin print -rn -- $'\e]133;P;k=e;env='"$report"$'\a'
 
     _claritty_row=0

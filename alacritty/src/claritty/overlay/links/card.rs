@@ -33,6 +33,8 @@ pub struct Card {
     pub path: String,
     pub facts: String,
     pub rows: Vec<(&'static str, String)>,
+    /// Something that stands out, below the title.
+    pub notice: Option<String>,
 }
 
 impl Card {
@@ -73,14 +75,14 @@ impl Card {
             rows.push(("access", printable(&access.join(" · "))));
         }
 
-        Self { path: abbreviate_home(path, home), facts, rows }
+        Self { path: abbreviate_home(path, home), facts, rows, notice: None }
     }
 
     /// For a path on another machine that nobody looked at: what the output says about it.
     pub fn listed(path: &str, listing: Option<&Listing>, home: Option<&str>) -> Self {
         let path = abbreviate_home(path, home);
         let Some(listing) = listing else {
-            return Self { path, facts: "not verified".into(), rows: Vec::new() };
+            return Self { path, facts: "not verified".into(), rows: Vec::new(), notice: None };
         };
 
         let is_executable = listing.mode.chars().skip(1).any(|c| "xst".contains(c));
@@ -120,7 +122,7 @@ impl Card {
         let owner = owner.collect::<Vec<_>>().join(":");
         let access: Vec<String> = [mode, owner].into_iter().filter(|s| !s.is_empty()).collect();
         rows.push(("access", printable(&access.join(" · "))));
-        Self { path, facts, rows }
+        Self { path, facts, rows, notice: None }
     }
 
     /// Add the machine the path is on, and what is known about access to its files.
@@ -167,6 +169,8 @@ impl Card {
 
         let path = layout(self.path, theme.foreground, max_width, MAX_PATH_ROWS);
         let facts = layout(self.facts, theme.dim(), max_width, 1);
+        let amber = theme.readable(theme.yellow());
+        let notice = self.notice.map(|notice| layout(notice, amber, max_width, 2));
         let label_chars = self.rows.iter().map(|(label, _)| label.len()).max().unwrap_or_default();
         let indent = (label_chars + 2) as f32 * cell;
         let rows: Vec<_> = self
@@ -179,8 +183,9 @@ impl Card {
             .collect();
 
         let width = rows.iter().map(|(_, value)| indent + value.size().x).fold(0., f32::max);
-        let width = width.max(path.size().x).max(facts.size().x);
-        let mut height = path.size().y + facts.size().y;
+        let titles: Vec<_> = [path, facts].into_iter().chain(notice).collect();
+        let width = titles.iter().map(|title| title.size().x).fold(width, f32::max);
+        let mut height = titles.iter().map(|title| title.size().y).sum::<f32>();
         if !rows.is_empty() {
             height += 2. * SEPARATOR + rows.iter().map(|(_, value)| value.size().y).sum::<f32>();
         }
@@ -193,7 +198,7 @@ impl Card {
 
         let left = rect.left() + PADDING.x;
         let mut y = rect.top() + PADDING.y;
-        for galley in [path, facts] {
+        for galley in titles {
             let height = galley.size().y;
             painter.galley(pos2(left, y), galley, theme.foreground);
             y += height;
