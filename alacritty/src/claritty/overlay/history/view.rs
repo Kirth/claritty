@@ -7,9 +7,8 @@ use std::time::{Duration, SystemTime};
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
 use egui::text_edit::TextEditState;
 use egui::{
-    Color32, CornerRadius, CursorIcon, Event, FontId, Galley, Id, Key, Modifiers, Order, Rect,
-    ScrollArea, Sense, Shadow, Stroke, StrokeKind, TextBuffer, TextEdit, Ui, UiBuilder, Vec2, pos2,
-    vec2,
+    Color32, CornerRadius, CursorIcon, Event, Galley, Id, Key, Modifiers, Order, Rect, ScrollArea,
+    Sense, Shadow, Stroke, StrokeKind, TextBuffer, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 use claritty_core::completion::command_word;
@@ -21,8 +20,10 @@ use crate::claritty::overlay::history::palette::{Command, Motion, Palette, Resul
 use crate::claritty::overlay::history::worker::Unavailable;
 use crate::claritty::overlay::icons::Icon;
 use crate::claritty::overlay::links::place_below;
-use crate::claritty::overlay::parts::{paint_panel, paint_selected_row, spaced};
-use crate::claritty::overlay::theme::mix;
+use crate::claritty::overlay::parts::{
+    Flow, Metrics, elided, hints_ui, lay_out_hints, paint_panel, paint_selected_row, panel_radius,
+    spaced, text_field,
+};
 use crate::claritty::overlay::{FrameInfo, OverlayAction, Theme};
 
 /// Size of the panel at most, in characters and rows.
@@ -31,15 +32,6 @@ const MAX_ROWS: f32 = 34.;
 
 /// Part of the window's height the panel uses when there is enough of it.
 const HEIGHT_SHARE: f32 = 0.88;
-
-/// Size of chips and hints relative to the terminal font.
-const SMALL_FONT: f32 = 0.86;
-
-/// Size of the text field relative to the terminal font.
-const QUERY_FONT: f32 = 1.15;
-
-/// How long the cursor of the text field shows, and how long it does not, in seconds.
-const CURSOR_BLINK: f64 = 0.5;
 
 /// Rows of the list and the preview below which something else has to go.
 const MIN_LIST_ROWS: f32 = 4.;
@@ -154,59 +146,6 @@ fn help_columns() -> [Vec<HelpLine>; 2] {
     let search = search.chain([("Filters", "")]).chain(filters);
     let keys = SHORTCUTS.iter().map(|shortcut| (shortcut.keys, shortcut.meaning));
     [search.collect(), [("Keys", "")].into_iter().chain(keys).collect()]
-}
-
-/// Sizes that follow from the font.
-struct Metrics {
-    font: FontId,
-    bold: FontId,
-    small: FontId,
-    /// The one of the text field.
-    query: FontId,
-    /// Width of a character.
-    char: f32,
-    small_char: f32,
-    /// Height of a row in the list.
-    row: f32,
-    /// Height of a row of output.
-    line: f32,
-    small_line: f32,
-    query_line: f32,
-    /// Space beside the text in the panel.
-    pad: f32,
-    /// Space beside the rows of the list, which reach further than their text.
-    inset: f32,
-}
-
-impl Metrics {
-    fn new(ctx: &egui::Context, theme: &Theme) -> Self {
-        let font = theme.monospace.clone();
-        let small = FontId::new(font.size * SMALL_FONT, font.family.clone());
-        let query = FontId::new(font.size * QUERY_FONT, font.family.clone());
-        let bold = theme.bold(ctx);
-        ctx.fonts_mut(|fonts| {
-            let line = fonts.row_height(&font).ceil();
-            Self {
-                char: fonts.glyph_width(&font, 'M').max(1.),
-                small_char: fonts.glyph_width(&small, 'M').max(1.),
-                row: (line * 1.3).round(),
-                line,
-                small_line: fonts.row_height(&small).ceil(),
-                query_line: fonts.row_height(&query).ceil(),
-                pad: (line * 0.9).round(),
-                inset: (line * 0.35).round(),
-                font,
-                bold,
-                small,
-                query,
-            }
-        })
-    }
-
-    /// Height of a row in the explanation of the syntax.
-    fn help_line(&self) -> f32 {
-        (self.small_line * 1.25).round()
-    }
 }
 
 /// Heights of the parts of the panel, 0 for the ones left out.
@@ -464,7 +403,8 @@ impl Palette {
         let hint = self.hint(theme);
         let hint_height = if hint.is_some() { (metrics.small_line * 1.5).round() } else { 0. };
         let hints = hints(self);
-        let footer = lay_out_hints(ui, metrics, theme, &hints, panel.width());
+        let hint_texts: Vec<_> = hints.iter().map(|hint| (hint.key, hint.label)).collect();
+        let footer = lay_out_hints(ui, metrics, theme, &hint_texts, panel.width());
         let sections = Sections::new(
             panel.height() - query_height,
             hint_height,
@@ -531,7 +471,9 @@ impl Palette {
 
         if sections.footer > 0. && self.confirm_delete.is_none() {
             separator(ui, footer_rect.top());
-            hints_ui(ui, metrics, theme, footer_rect, &hints, &footer, &mut commands);
+            let clicked =
+                hints_ui(ui, metrics, theme, footer_rect, "history-hint", &hint_texts, &footer);
+            commands.extend(clicked.map(|index| hints[index].command));
         }
         if self.confirm_delete.is_some() {
             // Without a footer the question covers the end of the list.
@@ -691,64 +633,8 @@ impl Palette {
             };
             ui.painter().layout_job(job)
         };
-        let mut focused = false;
-        let output = ui.scope_builder(UiBuilder::new().max_rect(field), |ui| {
-            // A block is drawn instead.
-            ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
-            ui.visuals_mut().text_cursor.blink = false;
-            let output = TextEdit::singleline(&mut self.text)
-                .id(query_id())
-                .font(metrics.query.clone())
-                .text_color(theme.foreground)
-                .layouter(&mut layouter)
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::ZERO)
-                // Keeps Tab from moving the focus.
-                .lock_focus(true)
-                .desired_width(field.width())
-                .show(ui);
-            if output.response.has_focus() {
-                focused = true;
-            } else {
-                output.response.request_focus();
-            }
-            output
-        });
-        let output = output.inner;
-
-        let primary = output.cursor_range.map(|range| range.primary);
-        let cursor = primary.map_or(usize::MAX, |cursor| cursor.index.0);
-        let cursor =
-            self.text.char_indices().nth(cursor).map_or(self.text.len(), |(index, _)| index);
-        let now = ui.input(|input| input.time);
-        if self.cursor != cursor || output.response.changed() {
-            self.cursor_moved = now;
-        }
-        self.cursor = cursor;
-
-        // On for as long as off, starting over when it moves.
-        let phase = ((now - self.cursor_moved).max(0.) / CURSOR_BLINK) as u64;
-        if theme.cursor_blinks && focused {
-            let next = self.cursor_moved + (phase + 1) as f64 * CURSOR_BLINK - now;
-            ui.ctx().request_repaint_after(Duration::from_secs_f64(next.max(0.01)));
-        }
-        if !theme.cursor_blinks || phase.is_multiple_of(2) {
-            let at = primary.unwrap_or(CCursor::new(self.text.chars().count()));
-            let at = output.galley.pos_from_cursor(at).translate(output.galley_pos.to_vec2());
-            let under = self.text[cursor..].chars().next().filter(|c| !c.is_whitespace());
-            let under = under
-                .map(|c| painter.layout_no_wrap(c.into(), metrics.query.clone(), theme.background));
-            let plain = metrics.char * QUERY_FONT;
-            let width = under.as_ref().map_or(plain, |galley| galley.size().x.max(plain));
-            let block = Rect::from_min_size(
-                pos2(at.left(), center - metrics.query_line / 2.),
-                vec2(width, metrics.query_line),
-            );
-            painter.rect_filled(block, 0., theme.cursor);
-            if let Some(under) = under {
-                painter.galley(pos2(at.left(), at.top()), under, theme.background);
-            }
-        }
+        let cursor = (&mut self.cursor, &mut self.cursor_moved);
+        text_field(ui, metrics, theme, field, query_id(), &mut self.text, cursor, &mut layouter);
     }
 
     /// The line below the text field: what is wrong with the search, or why results are missing.
@@ -1142,7 +1028,7 @@ impl Palette {
         ui.painter().rect_filled(rect, corner, theme.red().gamma_multiply(0.25));
         ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1., theme.red()));
 
-        let hints = [hint("Del", "Remove", Command::Delete), hint("Esc", "Keep", Command::Keep)];
+        let hints = [("Del", "Remove"), ("Esc", "Keep")];
         let flow = lay_out_hints(ui, metrics, theme, &hints, f32::INFINITY);
         let hints_width = flow.width();
 
@@ -1160,7 +1046,8 @@ impl Palette {
                 min - vec2(0., flow.height / 2.),
                 vec2(hints_width, flow.height),
             );
-            hints_ui(ui, metrics, theme, hints_rect, &hints, &flow, commands);
+            let clicked = hints_ui(ui, metrics, theme, hints_rect, "history-hint", &hints, &flow);
+            commands.extend(clicked.map(|index| [Command::Delete, Command::Keep][index]));
         }
     }
 }
@@ -1213,11 +1100,6 @@ fn scroll_rows(
         scroll.offset = output.state.clamped_offset().y;
         scroll.height = rect.height();
     });
-}
-
-/// Radius of the corners of the panel.
-fn panel_radius(metrics: &Metrics) -> u8 {
-    (metrics.line * 0.45).round() as u8
 }
 
 /// One command in the list.
@@ -1400,109 +1282,6 @@ fn query_job(metrics: &Metrics, theme: &Theme, text: &str, tokens: &[Token]) -> 
     }
     append(end..text.len(), theme.foreground, false);
     job
-}
-
-/// Text on one line, cut to `width`.
-fn elided(ui: &Ui, text: &str, font: &FontId, color: Color32, width: f32) -> Arc<Galley> {
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), font.clone(), color);
-    job.wrap = TextWrapping::truncate_at_width(width.max(1.));
-    ui.painter().layout_job(job)
-}
-
-/// Boxes with text, side by side and wrapped into lines.
-struct Flow {
-    galleys: Vec<Arc<Galley>>,
-    /// Boxes relative to the section.
-    rects: Vec<Rect>,
-    /// Height of the section.
-    height: f32,
-}
-
-impl Flow {
-    fn new(
-        galleys: Vec<Arc<Galley>>,
-        padding: Vec2,
-        metrics: &Metrics,
-        width: f32,
-        gap: f32,
-    ) -> Self {
-        let margin = (metrics.line * 0.45).round();
-        let line_gap = (metrics.small_line * 0.35).round();
-        let line = metrics.small_line + 2. * padding.y;
-        let (mut x, mut y) = (metrics.pad, margin);
-        let mut rects = Vec::with_capacity(galleys.len());
-        for galley in &galleys {
-            let size = vec2(galley.size().x + 2. * padding.x, line);
-            if x > metrics.pad && x + size.x > width - metrics.pad {
-                x = metrics.pad;
-                y += line + line_gap;
-            }
-            rects.push(Rect::from_min_size(pos2(x, y), size));
-            x += size.x + gap;
-        }
-        let height = if galleys.is_empty() { 0. } else { y + line + margin };
-        Self { galleys, rects, height }
-    }
-
-    fn width(&self) -> f32 {
-        self.rects.iter().fold(0., |width: f32, rect| width.max(rect.right()))
-    }
-
-    fn items(&self, section: Rect) -> impl Iterator<Item = (Rect, &Arc<Galley>)> {
-        let offset = section.min.to_vec2();
-        self.rects.iter().map(move |rect| rect.translate(offset)).zip(&self.galleys)
-    }
-}
-
-fn lay_out_hints(ui: &Ui, metrics: &Metrics, theme: &Theme, hints: &[Hint], width: f32) -> Flow {
-    let galleys = hints
-        .iter()
-        .map(|hint| {
-            let mut job = LayoutJob::default();
-            let format = |color| TextFormat::simple(metrics.small.clone(), color);
-            job.append(hint.key, 0., format(mix(theme.dim(), theme.foreground, 0.5)));
-            job.append(hint.label, 2. * metrics.small_char, format(theme.dim()));
-            ui.painter().layout_job(job)
-        })
-        .collect();
-    let padding = vec2(0.8 * metrics.small_char, (metrics.small_line * 0.14).round());
-    Flow::new(galleys, padding, metrics, width, metrics.small_char)
-}
-
-fn hints_ui(
-    ui: &Ui,
-    metrics: &Metrics,
-    theme: &Theme,
-    rect: Rect,
-    hints: &[Hint],
-    flow: &Flow,
-    commands: &mut Vec<Command>,
-) {
-    // Spread over the width if they are on one line.
-    let is_line = flow.rects.iter().all(|other| other.top() == flow.rects[0].top());
-    let spare = rect.width() - flow.width() - metrics.pad;
-    let step =
-        if is_line && hints.len() > 2 { (spare / (hints.len() - 1) as f32).max(0.) } else { 0. };
-    for (index, (hint, (rect, galley))) in hints.iter().zip(flow.items(rect)).enumerate() {
-        let rect = rect.translate(vec2((index as f32 * step).round(), 0.));
-        let response = ui
-            .interact(rect, Id::unique(("history-hint", hint.key)), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        let corner = CornerRadius::same((metrics.line * 0.2).round() as u8);
-        if response.hovered() {
-            ui.painter().rect_filled(rect, corner, theme.surface(0.2));
-        }
-        // A key cap around the key.
-        let key_width = (hint.key.chars().count() as f32 + 1.6) * metrics.small_char;
-        let key = Rect::from_min_size(rect.min, vec2(key_width, rect.height()));
-        let border = Stroke::new(1., theme.surface(0.75));
-        ui.painter().rect(key, corner, theme.surface(0.08), border, StrokeKind::Inside);
-        let pos = rect.min + vec2(0.8 * metrics.small_char, (rect.height() - galley.size().y) / 2.);
-        ui.painter().galley(pos, galley.clone(), theme.dim());
-        if response.clicked() {
-            commands.push(hint.command);
-        }
-    }
 }
 
 #[cfg(test)]
