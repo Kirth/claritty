@@ -71,6 +71,7 @@ use std::time::{Duration, SystemTime};
 
 pub mod completion;
 mod glob;
+pub mod kube;
 pub mod production;
 pub mod scope;
 
