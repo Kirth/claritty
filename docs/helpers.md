@@ -124,14 +124,16 @@ helpers, and have to stay that way:
    that takes a [connection for files](remote-files.md). Without one the underline is dotted, the menu
    says `not verified`, and there are only commands for the shell over there.
 2. **Nothing from the output is executed.** Actions put text at the prompt, where it can be read
-   before pressing Return, with paths in single quotes. There are exactly two commands that also run,
+   before pressing Return, with paths in single quotes. For files there are exactly two commands that also run,
    `cd '<path>'` and `ls -l '<path>'`, for a directory that was found to exist. At a prompt on another
    machine these also run without that, and so does `${EDITOR:-vi} '<path>'`. The
    path is relative if it is in the working directory of the prompt; `cd` may also get `..` or
    `~/'<path>'`. They do so only if the shell integration says that nothing was typed at the prompt: a click never runs
    what the user typed. `links.execute = false` turns this off. One more action hands a file to the
    desktop's default application. For executables and launchers that is never what a double click or
-   a click with *Control* does, it has to be picked from the menu.
+   a click with *Control* does, it has to be picked from the menu. For a [resource of
+   Kubernetes](kubectl.md) only commands that read run: `describe`, `logs` and `get`. Its name has to be valid in
+   Kubernetes, but nobody checked that it exists.
 3. **Paths that could mislead are dropped**, like those with control characters or characters that
    change the direction of text.
 4. **Output of other machines has no local paths.** That is output of blocks from another host, and of
@@ -148,6 +150,7 @@ helpers, and have to stay that way:
 | [`grep`, `rg`, `ag`, `ack`](#grep-rg-ag-and-ack) | the working directory |
 | [`cargo`, `rustc`](#cargo-and-rustc) | the top of the workspace |
 | [`find`, `fd`, `tree`](#find-fd-and-tree) | the working directory |
+| [`kubectl`, `oc`](kubectl.md) `get`, `describe` | no paths, but resources of the cluster |
 
 For all of them settings in configuration files and in the environment of the shell are not known.
 

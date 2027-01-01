@@ -7,7 +7,8 @@
 //! the one to open the menu.
 //!
 //! What the menu does with a shell is put at the prompt. Only `cd` to a directory and `ls -l` of it
-//! also run, and only if nothing else is at the prompt.
+//! also run, and commands that only read a resource of Kubernetes, see [`kube`]. They do so only if
+//! nothing else is at the prompt.
 //!
 //! Only text that is known to be a link reacts. The lookup starts when the pointer gets there. If a
 //! double or right click comes before the answer it is held back for a moment, see

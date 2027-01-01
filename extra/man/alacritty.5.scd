@@ -1335,6 +1335,8 @@ _ll_ stands for them:
   that line.
 - _cargo_, _rustc_: paths are relative to the top of the workspace.
 - _find_, _fd_, _tree_.
+- _kubectl_ (_get_, _describe_): names are links to resources of the cluster, with
+  a menu of their own. What changes something is only put at the prompt.
 
 The right mouse button opens the menu of a link. A double click, or a click with
 _Control_ held, does the first thing in that menu: _cd_ to a directory, open a
@@ -1342,7 +1344,7 @@ file, or edit it at the line given in the output. On any other text the buttons
 do what they always do, and so does a single click. Programs are never opened
 that way, their default is to be edited. Commands are only put at the prompt,
 press _Enter_ to run them. The exceptions are _cd_ and _ls -l_ for a directory,
-see _execute_.
+and commands that only read a resource of _kubectl_, see _execute_.
 
 URLs and other _hints_ take precedence. If an application captures the mouse,
 hold _Shift_ to use links.
@@ -1458,6 +1460,41 @@ hold _Shift_ to use links.
 	Directory for downloads from other machines.
 
 	Default: _"~/Downloads"_
+
+*kubectl_names* = [_"<string>"_, ...]
+
+	Commands that are _kubectl_ as well. Aliases reported by the shell integration
+	do not have to be listed.
+
+	Default: _["k", "ku", "kubecolor", "oc"]_
+
+*kubectl_marks* = _true_ | _false_
+
+	Mark states that need attention in the output of _kubectl_, and count them next
+	to the command.
+
+	Default: _true_
+
+*kubectl_restarts* = _<integer>_
+
+	Restarts of a pod from which on they are marked. _0_ never marks them.
+
+	Default: _5_
+
+*kubectl_live* = _true_ | _false_
+
+	Run _kubectl get_ in the background for the resource the pointer rests on, and
+	show what it says in the card. Secrets are never read. After an error the same
+	context is not asked for a minute. Programs that _kubectl_ uses to log in may
+	open a window.
+
+	Default: _true_
+
+*kubectl_cache* = _<integer>_
+
+	Seconds for which an answer is used before asking again.
+
+	Default: _6_
 
 	Example:
 		*[links]*++

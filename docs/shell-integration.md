@@ -52,7 +52,7 @@ Control characters are removed.
 | `direnv`     | `DIRENV_DIR` without the `-` in front                                     |
 | `kube`       | Current context of the files in `KUBECONFIG`, or of `~/.kube/config`      |
 | `kube_ns`    | Namespace of that context, if it has one                                  |
-| `kubeconfig` | `1` if `KUBECONFIG` is set                                                |
+| `kubeconfig` | `KUBECONFIG` if it is set, `1` if it is longer than 256 characters        |
 | `aws`        | `AWS_PROFILE`                                                             |
 | `aws_vault`  | `AWS_VAULT`                                                               |
 | `os_cloud`   | `OS_CLOUD`                                                                |

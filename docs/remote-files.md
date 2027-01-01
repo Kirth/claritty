@@ -55,6 +55,7 @@ running, and the machine at the end must have the name its shell reported.
   [`agent.sh`](../extra/shell-integration/remote/agent.sh), compressed. It is in audit logs that record
   arguments, and in the list of processes for as long as the connection is there.
 - Then `stat`, `ls`, `readlink`, `sha256sum`, `cat`, `head` and so on, when something is looked at.
+- `kubectl get`, when the pointer rests on a [resource of Kubernetes](kubectl.md#on-other-machines).
 - Nothing is installed. An upload makes a file `.claritty-….new` next to the one it replaces, which is
   gone a moment later. If the connection breaks right then, it is deleted once there is another one.
 
