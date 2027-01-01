@@ -9,6 +9,8 @@ use std::time::Duration;
 use claritty_core::BlockId;
 
 use crate::claritty::overlay::blocks::format_duration;
+use crate::claritty::overlay::icons::Icon;
+use crate::claritty::overlay::parts::spaced;
 
 /// Fewest characters of a shortened command.
 const MIN_COMMAND: usize = 14;
@@ -123,9 +125,10 @@ pub enum Recording {
 pub enum Tone {
     Normal,
     Dim,
-    /// Between directories.
+    /// For what is off.
     Separator,
     Accent,
+    Running,
     Directory,
     Good,
     Bad,
@@ -151,6 +154,7 @@ pub enum Content {
     /// Name of a key.
     Key(String),
     Dot,
+    Icon(Icon),
     /// Progress from 0 to 1.
     Progress(f32),
 }
@@ -374,8 +378,8 @@ fn directory_segment(crumbs: &[Crumb], omitted: &Omitted) -> Segment {
     let last = crumbs.len() - 1;
     // Those in the middle go from left to right.
     let hidden = 1..(1 + omitted.middle_directories).min(last.max(1));
-    let separator = || Piece::text("/", Tone::Separator);
-    let mut pieces = Vec::new();
+    let separator = || Piece::text("/", Tone::Directory);
+    let mut pieces = vec![Piece::new(Content::Icon(Icon::Prompt), Tone::Directory)];
     let mut elided = false;
     for (i, crumb) in crumbs.iter().enumerate() {
         if hidden.contains(&i) || (omitted.first_directory && i < last) {
@@ -448,17 +452,17 @@ impl Badge {
 }
 
 fn finished_segment(block: BlockId, exit_code: Option<i32>, duration: Option<Duration>) -> Segment {
-    let (mut text, tone) = match exit_code {
-        Some(0) => ("ok".to_owned(), Tone::Good),
-        Some(code) => (format!("exit {code}"), Tone::Bad),
-        None => ("done".to_owned(), Tone::Dim),
+    let (icon, mut text, tone) = match exit_code {
+        Some(0) => (Some(Icon::Check), "ok".to_owned(), Tone::Good),
+        Some(code) => (Some(Icon::Cross), format!("exit {code}"), Tone::Bad),
+        None => (None, "done".to_owned(), Tone::Dim),
     };
     if let Some(duration) = duration {
-        text += &format!(" · {}", format_duration(duration));
+        text += &format!("  {}", spaced(format_duration(duration)));
     }
-    let segment =
-        Segment::new(vec![Piece::text(text, tone).on_click(Some(Click::ScrollTo(block)))]);
-    if tone == Tone::Bad { segment.filled(tone) } else { segment }
+    let icon = icon.map(|icon| Piece::new(Content::Icon(icon), tone));
+    let pieces = icon.into_iter().chain([Piece::text(text, tone)]);
+    Segment::new(pieces.map(|piece| piece.on_click(Some(Click::ScrollTo(block)))).collect())
 }
 
 fn running_segment(
@@ -468,8 +472,8 @@ fn running_segment(
     usual: Option<Duration>,
 ) -> Segment {
     let mut pieces = vec![
-        Piece::new(Content::Dot, Tone::Accent),
-        Piece::new(Content::Elastic(command.to_owned(), MIN_COMMAND), Tone::Accent),
+        Piece::new(Content::Dot, Tone::Running),
+        Piece::new(Content::Elastic(command.to_owned(), MIN_COMMAND), Tone::Running),
         Piece::text(" · ", Tone::Dim),
         // On its own, as it is all that changes every second.
         Piece::text(format_timer(elapsed), Tone::Dim),
@@ -482,7 +486,7 @@ fn running_segment(
     if let Some(usual) = usual {
         pieces.push(Piece::text(format!(" · usually ~{} ", format_timer(usual)), Tone::Dim));
         let progress = elapsed.as_secs_f32() / usual.as_secs_f32().max(1.);
-        pieces.push(Piece::new(Content::Progress(progress.min(1.)), Tone::Accent));
+        pieces.push(Piece::new(Content::Progress(progress.min(1.)), Tone::Running));
     }
     Segment::new(pieces)
 }
@@ -508,14 +512,16 @@ impl Notify {
 
 impl Recording {
     fn segment(self) -> Segment {
-        let (text, dot, tone) = match self {
-            Self::On => ("recording", Tone::Accent, Tone::Dim),
-            Self::Off => ("not recording", Tone::Separator, Tone::Dim),
-            Self::Unavailable => ("history unavailable", Tone::Bad, Tone::Bad),
+        let (text, mark, mark_tone, tone) = match self {
+            Self::On => ("recording", Content::Dot, Tone::Bad, Tone::Normal),
+            Self::Off => ("not recording", Content::Dot, Tone::Separator, Tone::Dim),
+            Self::Unavailable => {
+                ("history unavailable", Content::Icon(Icon::Cross), Tone::Bad, Tone::Bad)
+            },
         };
         let click = Some(Click::ToggleHistory);
         Segment::new(vec![
-            Piece::new(Content::Dot, dot).on_click(click.clone()),
+            Piece::new(mark, mark_tone).on_click(click.clone()),
             Piece::text(text, tone).on_click(click),
         ])
     }
@@ -582,6 +588,9 @@ mod tests {
                 Content::Elastic(text, min) => text.chars().take(*min).collect(),
                 Content::Key(key) => format!("[{key}]"),
                 Content::Dot => "* ".into(),
+                Content::Icon(Icon::Prompt) => "> ".into(),
+                Content::Icon(Icon::Check) => "+ ".into(),
+                Content::Icon(_) => "x ".into(),
                 Content::Progress(_) => "=====".into(),
             });
             pieces.collect::<String>()
@@ -628,8 +637,8 @@ mod tests {
     #[test]
     fn segments_drop_in_order() {
         let model = idle();
-        let all = "~/Computer/work/alacritty|claritty ↑2 ↓1 · 3 changed|nix: dev shell||\
-                   ok · 48.3s|* recording|14:32";
+        let all = "> ~/Computer/work/alacritty|claritty ↑2 ↓1 · 3 changed|nix: dev shell||\
+                   + ok  48.3 s|* recording|14:32";
         assert_eq!(fit(&model, 200), all);
         assert_eq!(fit(&model, all.chars().count()), all);
 
@@ -643,17 +652,17 @@ mod tests {
             }
         }
         let left = [
-            "~/Computer/work/alacritty|claritty ↑2 ↓1 · 3 changed|nix: dev shell||ok · 48.3s|* recording",
-            "~/Computer/work/alacritty|claritty ↑2 ↓1 · 3 changed|nix: dev shell||ok · 48.3s",
-            "~/Computer/work/alacritty|claritty ↑2 ↓1|nix: dev shell||ok · 48.3s",
-            "~/Computer/work/alacritty|claritty|nix: dev shell||ok · 48.3s",
-            "~/…/work/alacritty|claritty|nix: dev shell||ok · 48.3s",
-            "~/…/alacritty|claritty|nix: dev shell||ok · 48.3s",
-            "~/…/alacritty|claritty||ok · 48.3s",
-            "~/…/alacritty||ok · 48.3s",
-            "…/alacritty||ok · 48.3s",
-            "…/alacritty||ok",
-            "||ok",
+            "> ~/Computer/work/alacritty|claritty ↑2 ↓1 · 3 changed|nix: dev shell||+ ok  48.3 s|* recording",
+            "> ~/Computer/work/alacritty|claritty ↑2 ↓1 · 3 changed|nix: dev shell||+ ok  48.3 s",
+            "> ~/Computer/work/alacritty|claritty ↑2 ↓1|nix: dev shell||+ ok  48.3 s",
+            "> ~/Computer/work/alacritty|claritty|nix: dev shell||+ ok  48.3 s",
+            "> ~/…/work/alacritty|claritty|nix: dev shell||+ ok  48.3 s",
+            "> ~/…/alacritty|claritty|nix: dev shell||+ ok  48.3 s",
+            "> ~/…/alacritty|claritty||+ ok  48.3 s",
+            "> ~/…/alacritty||+ ok  48.3 s",
+            "> …/alacritty||+ ok  48.3 s",
+            "> …/alacritty||+ ok",
+            "||+ ok",
         ];
         assert_eq!(seen[1..], left);
     }
@@ -682,12 +691,12 @@ mod tests {
         assert_eq!(
             fit(&model, 200),
             format!(
-                "~/Computer/work/alacritty|claritty ↑2 ↓1 · 3 changed|{running}||\
+                "> ~/Computer/work/alacritty|claritty ↑2 ↓1 · 3 changed|{running}||\
                  [N]notify when done|* recording|14:32"
             )
         );
-        assert_eq!(fit(&model, 84), format!("~/…/alacritty|claritty|{running}||"));
-        assert_eq!(fit(&model, 60), "~/…/alacritty|claritty|* cargo test --w · 0:42||");
+        assert_eq!(fit(&model, 86), format!("> ~/…/alacritty|claritty|{running}||"));
+        assert_eq!(fit(&model, 62), "> ~/…/alacritty|claritty|* cargo test --w · 0:42||");
         assert_eq!(fit(&model, 0), "* cargo test --w · 0:42||");
     }
 
@@ -700,11 +709,11 @@ mod tests {
             duration: Some(Duration::from_millis(millis)),
         };
         assert_eq!(state(State::None), "||");
-        assert_eq!(state(finished(Some(101), 6400)), "||exit 101 · 6.4s");
-        assert_eq!(state(finished(None, 100)), "||done · 100ms");
+        assert_eq!(state(finished(Some(101), 6400)), "||x exit 101  6.4 s");
+        assert_eq!(state(finished(None, 100)), "||done  100 ms");
 
         let bar = Model { state: finished(Some(1), 1), ..Default::default() }.fit(|_| true);
-        assert_eq!(bar.right[0].fill, Some(Tone::Bad));
+        assert_eq!(bar.right[0].pieces[1].tone, Tone::Bad);
         assert_eq!(bar.right[0].pieces[0].click, Some(Click::ScrollTo(BlockId(3))));
     }
 
@@ -768,7 +777,7 @@ mod tests {
         assert_eq!(crumbs("/srv/api")[0].path.as_deref(), Some(Path::new("/")));
         assert_eq!(
             fit(&Model { directory: crumbs("/srv/api"), ..Default::default() }, 99),
-            "/srv/api||"
+            "> /srv/api||"
         );
 
         // Not here, or not possible to paste.

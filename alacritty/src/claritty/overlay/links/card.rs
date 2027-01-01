@@ -200,7 +200,7 @@ impl Card {
         }
         if !rows.is_empty() {
             y += SEPARATOR;
-            let stroke = Stroke::new(1., theme.shade(0.2));
+            let stroke = Stroke::new(1., theme.surface(0.35));
             painter.hline(rect.x_range().shrink(6.), y.round(), stroke);
             y += SEPARATOR;
         }

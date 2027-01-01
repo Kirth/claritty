@@ -10,21 +10,21 @@ use skrifa::MetadataProvider;
 use alacritty_config_derive::ConfigDeserialize;
 
 use crate::config::UiConfig;
-use crate::config::font::Font;
-use crate::display::color::Rgb;
+use crate::config::font::{Font, FontDescription};
+use crate::display::color::{CellRgb, Rgb};
 
 /// Name under which the terminal's font is registered with egui.
 const TERMINAL_FONT: &str = "claritty-terminal";
+
+/// The same for its bold variant, and the family this is in.
+const BOLD_FONT: &str = "claritty-terminal-bold";
 
 /// Largest font file to load, it is read in one go when the overlay first opens.
 #[cfg(not(any(target_os = "macos", windows)))]
 const MAX_FONT_SIZE: u64 = 64 * 1024 * 1024;
 
-/// Accent color, unless the background is too similar to it.
-const DEFAULT_ACCENT: Color32 = Color32::from_rgb(0x56, 0xc7, 0xc2);
-
-/// Lowest contrast ratio of the default accent color to the background, what WCAG asks for text.
-const MIN_ACCENT_CONTRAST: f32 = 4.5;
+/// Lowest contrast ratio of text to the background, what WCAG asks for.
+const MIN_CONTRAST: f32 = 4.5;
 
 /// How much of [`Theme::quiet_good`] is not background, and its lowest contrast ratio to it. More is used
 /// where that is not reached.
@@ -34,7 +34,7 @@ const MIN_QUIET_CONTRAST: f32 = 2.;
 /// `[overlay]` config section.
 #[derive(ConfigDeserialize, Serialize, Copy, Clone, Default, Debug, PartialEq, Eq)]
 pub struct OverlayConfig {
-    /// Color of what is selected, active or running.
+    /// Color of what is selected or active, and of what is running.
     pub accent: Option<Rgb>,
 }
 
@@ -52,8 +52,18 @@ pub struct Theme {
     /// The 16 ANSI colors: `0..8` normal (black, red, green, yellow, blue, magenta, cyan,
     /// white), `8..16` their bright variants.
     pub ansi: [Color32; 16],
-    /// Color of what is selected, active or running, and of the borders of menus.
+    /// Color of what is selected or active: the green of the terminal, unless configured.
     pub accent: Color32,
+    /// Color of icons, directories and borders: the magenta of the terminal.
+    pub secondary: Color32,
+    /// Color of the first word of a command, between the red and the yellow of the terminal.
+    pub command: Color32,
+    /// Color of what went wrong: the red of the terminal.
+    pub failure: Color32,
+    /// Color of what is running. Not the accent if that is the one of success too.
+    pub running: Color32,
+    /// Color of the cursor of the terminal, and the one in text fields.
+    pub cursor: Color32,
     /// Font matching the terminal font and size, in points.
     pub monospace: FontId,
     /// Whether the cursor in text fields blinks, like the one of the terminal.
@@ -95,13 +105,24 @@ impl Theme {
         let size = config.font.size().as_px();
 
         let background = color(colors.primary.background);
+        let foreground = color(colors.primary.foreground);
         let accent = config.overlay.accent.map(color);
+        let readable = |color| readable(color, foreground, background);
+        let secondary = readable(ansi[5]);
 
         Self {
-            foreground: color(colors.primary.foreground),
+            foreground,
             background,
             ansi,
-            accent: accent.unwrap_or_else(|| default_accent(background)),
+            accent: accent.unwrap_or_else(|| readable(ansi[2])),
+            secondary,
+            command: readable(mix(ansi[1], ansi[3], 0.5)),
+            failure: readable(ansi[1]),
+            running: accent.unwrap_or(secondary),
+            cursor: match colors.cursor.background {
+                CellRgb::Rgb(rgb) => color(rgb),
+                CellRgb::CellForeground | CellRgb::CellBackground => foreground,
+            },
             monospace: FontId::new(size, FontFamily::Monospace),
             cursor_blinks: config.cursor.style().blinking,
         }
@@ -123,14 +144,6 @@ impl Theme {
         self.ansi[4]
     }
 
-    /// The normal or bright variant of an ANSI color, `0..8`, whichever has more contrast to the
-    /// background.
-    pub fn readable_ansi(&self, index: usize) -> Color32 {
-        let contrast = |color: Color32| (color.intensity() - self.background.intensity()).abs();
-        let (normal, bright) = (self.ansi[index], self.ansi[index + 8]);
-        if contrast(bright) > contrast(normal) { bright } else { normal }
-    }
-
     /// For what went well and needs no attention: a muted mix of blue, grey and green, close to the
     /// background.
     pub fn quiet_good(&self) -> Color32 {
@@ -147,14 +160,38 @@ impl Theme {
             .unwrap_or(self.foreground)
     }
 
-    /// For what is running: the accent, held back.
+    /// For what is running, held back.
     pub fn quiet_running(&self) -> Color32 {
-        mix(self.background, self.accent, 0.55)
+        mix(self.background, self.running, 0.55)
     }
 
     /// Muted text color, for secondary information.
     pub fn dim(&self) -> Color32 {
-        mix(self.background, self.foreground, 0.6)
+        mix(self.shade(0.72), self.secondary, 0.35)
+    }
+
+    /// Background of what is drawn over the terminal, with a bit of the secondary color in it:
+    /// `0.` is the one of the terminal.
+    pub fn surface(&self, amount: f32) -> Color32 {
+        mix(self.background, self.secondary, amount)
+    }
+
+    /// Color of borders and of lines between parts.
+    pub fn border(&self) -> Color32 {
+        self.surface(0.48)
+    }
+
+    /// Background of the selected one of several rows.
+    pub fn selection(&self) -> Color32 {
+        self.accent.gamma_multiply(0.18)
+    }
+
+    /// The bold font of the terminal, or the regular one where `ctx` does not have that.
+    pub fn bold(&self, ctx: &egui::Context) -> FontId {
+        let family = FontFamily::Name(BOLD_FONT.into());
+        let is_loaded = ctx.fonts(|fonts| fonts.definitions().families.contains_key(&family));
+        let family = if is_loaded { family } else { self.monospace.family.clone() };
+        FontId::new(self.monospace.size, family)
     }
 
     /// Mix of background and foreground: `0.` is the background, `1.` the foreground.
@@ -164,10 +201,7 @@ impl Theme {
 
     /// A color made more like the foreground until text in it is readable on the background.
     pub fn readable(&self, color: Color32) -> Color32 {
-        (0..=10)
-            .map(|step| mix(color, self.foreground, step as f32 / 10.))
-            .find(|color| contrast(*color, self.background) >= MIN_ACCENT_CONTRAST)
-            .unwrap_or(self.foreground)
+        readable(color, self.foreground, self.background)
     }
 
     /// Whether the terminal has a dark background.
@@ -185,18 +219,18 @@ impl Theme {
 
         visuals.override_text_color = Some(fg);
         visuals.hyperlink_color = accent;
-        visuals.window_fill = self.shade(0.06);
-        visuals.panel_fill = self.shade(0.06);
-        visuals.window_stroke = Stroke::new(1., self.shade(0.25));
+        visuals.window_fill = self.surface(0.05);
+        visuals.panel_fill = self.surface(0.05);
+        visuals.window_stroke = Stroke::new(1., self.border());
         visuals.extreme_bg_color = self.background;
         visuals.text_edit_bg_color = Some(self.background);
-        visuals.faint_bg_color = self.shade(0.1);
-        visuals.code_bg_color = self.shade(0.1);
+        visuals.faint_bg_color = self.surface(0.1);
+        visuals.code_bg_color = self.surface(0.1);
         visuals.warn_fg_color = self.yellow();
-        visuals.error_fg_color = self.red();
+        visuals.error_fg_color = self.failure;
         visuals.selection.bg_fill = accent.gamma_multiply(0.45);
         visuals.selection.stroke = Stroke::new(1., fg);
-        visuals.text_cursor.stroke = Stroke::new(2., fg);
+        visuals.text_cursor.stroke = Stroke::new(2., self.cursor);
         visuals.text_cursor.blink = self.cursor_blinks;
 
         let widgets = &mut visuals.widgets;
@@ -207,11 +241,11 @@ impl Theme {
             (&mut widgets.active, 0.3),
             (&mut widgets.open, 0.22),
         ] {
-            state.bg_fill = self.shade(amount);
-            state.weak_bg_fill = self.shade(amount);
+            state.bg_fill = self.surface(amount);
+            state.weak_bg_fill = self.surface(amount);
             state.fg_stroke.color = fg;
         }
-        widgets.noninteractive.bg_stroke = Stroke::new(1., self.shade(0.25));
+        widgets.noninteractive.bg_stroke = Stroke::new(1., self.border());
         widgets.hovered.bg_stroke = Stroke::new(1., accent);
         widgets.active.bg_stroke = Stroke::new(1., accent);
 
@@ -226,7 +260,7 @@ impl Theme {
 pub(super) fn font_definitions(font: &Font) -> FontDefinitions {
     let mut definitions = FontDefinitions::default();
 
-    match load_terminal_font(font) {
+    let has_regular = match load_terminal_font(font.normal(), false) {
         Some(data) => {
             definitions.font_data.insert(TERMINAL_FONT.into(), Arc::new(data));
             definitions
@@ -234,19 +268,30 @@ pub(super) fn font_definitions(font: &Font) -> FontDefinitions {
                 .entry(FontFamily::Monospace)
                 .or_default()
                 .insert(0, TERMINAL_FONT.into());
+            true
         },
-        None => info!("Overlay uses egui's bundled monospace font"),
+        None => {
+            info!("Overlay uses egui's bundled monospace font");
+            false
+        },
+    };
+    // Next to another font it would not fit.
+    if let Some(data) = has_regular.then(|| load_terminal_font(&font.bold(), true)).flatten() {
+        let mut bold =
+            definitions.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+        bold.insert(0, BOLD_FONT.into());
+        definitions.font_data.insert(BOLD_FONT.into(), Arc::new(data));
+        definitions.families.insert(FontFamily::Name(BOLD_FONT.into()), bold);
     }
 
     definitions
 }
 
-/// Find the configured regular font's file through fontconfig and read it.
+/// Find the file of a configured font through fontconfig and read it.
 #[cfg(not(any(target_os = "macos", windows)))]
-fn load_terminal_font(font: &Font) -> Option<FontData> {
+fn load_terminal_font(description: &FontDescription, is_bold: bool) -> Option<FontData> {
     use crossfont::ft::fc;
 
-    let description = font.normal();
     let config = fc::Config::get_current();
     let mut pattern = fc::Pattern::new();
     pattern.add_family(&description.family);
@@ -255,7 +300,7 @@ fn load_terminal_font(font: &Font) -> Option<FontData> {
             pattern.add_style(style);
         },
         None => {
-            pattern.set_weight(fc::Weight::Regular);
+            pattern.set_weight(if is_bold { fc::Weight::Bold } else { fc::Weight::Regular });
             pattern.set_slant(fc::Slant::Roman);
         },
     }
@@ -288,7 +333,7 @@ fn read_font(path: &std::path::Path, index: u32) -> Result<FontData, String> {
 
 /// Loading the configured font is only implemented through fontconfig.
 #[cfg(any(target_os = "macos", windows))]
-fn load_terminal_font(_font: &Font) -> Option<FontData> {
+fn load_terminal_font(_description: &FontDescription, _is_bold: bool) -> Option<FontData> {
     None
 }
 
@@ -330,16 +375,12 @@ pub(super) fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
     )
 }
 
-/// The default accent color, made darker or brighter until it is readable on the background.
-fn default_accent(background: Color32) -> Color32 {
-    let towards = [Color32::BLACK, Color32::WHITE]
-        .into_iter()
-        .max_by(|a, b| contrast(*a, background).total_cmp(&contrast(*b, background)))
-        .unwrap_or(Color32::WHITE);
-    (0..=20)
-        .map(|step| mix(DEFAULT_ACCENT, towards, step as f32 / 20.))
-        .find(|color| contrast(*color, background) >= MIN_ACCENT_CONTRAST)
-        .unwrap_or(towards)
+/// A color made more like the foreground until it is readable on the background.
+fn readable(color: Color32, foreground: Color32, background: Color32) -> Color32 {
+    (0..=10)
+        .map(|step| mix(color, foreground, step as f32 / 10.))
+        .find(|color| contrast(*color, background) >= MIN_CONTRAST)
+        .unwrap_or(foreground)
 }
 
 /// Contrast ratio as defined by WCAG, from 1 to 21.
@@ -383,19 +424,65 @@ mod tests {
     }
 
     #[test]
-    fn accent_is_readable() {
-        assert_eq!(Theme::default().accent, DEFAULT_ACCENT);
+    fn default_colors_are_readable() {
         assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.).abs() < 0.01);
 
-        let backgrounds = [(255, 255, 255), (0xfd, 0xf6, 0xe3), (128, 128, 128), (86, 199, 194)];
-        for (r, g, b) in backgrounds {
-            let background = Color32::from_rgb(r, g, b);
-            let accent = default_accent(background);
-            assert!(contrast(accent, background) >= MIN_ACCENT_CONTRAST, "{accent:?}");
+        // All but black are for text.
+        let theme = Theme::default();
+        for (index, color) in theme.ansi.iter().enumerate().skip(1) {
+            let ratio = contrast(*color, theme.background);
+            assert!(ratio >= MIN_CONTRAST, "{index}: {ratio}");
         }
-        // Still teal.
-        let accent = default_accent(Color32::WHITE);
-        assert!(accent.g() > 2 * accent.r() && accent.b() > 2 * accent.r(), "{accent:?}");
+        for (index, color) in theme.ansi.iter().enumerate() {
+            assert!(!theme.ansi[index + 1..].contains(color) && *color != theme.background);
+        }
+        assert!(contrast(theme.dim(), theme.surface(0.1)) >= MIN_CONTRAST);
+    }
+
+    #[test]
+    fn colors_of_the_design() {
+        let theme = Theme::default();
+        assert_eq!(theme.accent, Color32::from_rgb(0x75, 0xf8, 0xc6));
+        assert_eq!(theme.secondary, Color32::from_rgb(0xb3, 0x8d, 0xef));
+        assert_eq!(theme.command, Color32::from_rgb(0xfa, 0xaa, 0x89));
+        assert_eq!(theme.failure, Color32::from_rgb(0xfb, 0x6c, 0x7e));
+        assert_eq!(theme.cursor, Color32::from_rgb(0xfd, 0x9c, 0x82));
+        assert_eq!(theme.running, theme.secondary);
+    }
+
+    #[test]
+    fn roles_follow_the_palette() {
+        let config = "[colors.normal]\ngreen = '#00ff00'\nmagenta = '#ff88ff'\nred = '#ff8080'\n\
+                      yellow = '#ffff00'\n[colors.cursor]\ncursor = '#123456'\ntext = '#000000'";
+        let theme = Theme::from_config(&toml::from_str(config).unwrap());
+        assert_eq!(theme.accent, Color32::from_rgb(0, 0xff, 0));
+        assert_eq!(theme.secondary, Color32::from_rgb(0xff, 0x88, 0xff));
+        assert_eq!(theme.command, Color32::from_rgb(0xff, 0xc0, 0x40));
+        assert_eq!(theme.failure, Color32::from_rgb(0xff, 0x80, 0x80));
+        assert_eq!(theme.cursor, Color32::from_rgb(0x12, 0x34, 0x56));
+
+        // These palettes are made for dark backgrounds.
+        for primary in [
+            "background = '#ffffff'\nforeground = '#000000'",
+            "background = '#fdf6e3'\nforeground = '#30404a'",
+            "background = '#75f8c6'\nforeground = '#000000'",
+        ] {
+            let config = format!("[colors.primary]\n{primary}");
+            let theme = Theme::from_config(&toml::from_str(&config).unwrap());
+            for color in [theme.accent, theme.secondary, theme.command, theme.failure] {
+                assert!(contrast(color, theme.background) >= MIN_CONTRAST, "{primary}: {color:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bold_only_where_it_was_loaded() {
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            assert_eq!(theme.bold(ctx), theme.monospace);
+        });
+        output.textures_delta.clear();
     }
 
     #[test]
@@ -403,6 +490,7 @@ mod tests {
         let config: UiConfig = toml::from_str("overlay.accent = '#fefefe'").unwrap();
         let theme = Theme::from_config(&config);
         assert_eq!(theme.accent, Color32::from_rgb(0xfe, 0xfe, 0xfe));
+        assert_eq!(theme.running, theme.accent);
         assert_eq!(toml::from_str::<UiConfig>("").unwrap().overlay, OverlayConfig::default());
     }
 

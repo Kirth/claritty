@@ -36,10 +36,10 @@ use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use claritty_core::{BlockId, BlockState, RowKind, ScopeKind, ScopeReason};
 
+use crate::claritty::overlay::theme::mix;
 use crate::claritty::overlay::{
     FrameInfo, GridPress, MapMode, OverlayAction, OverlayLayer, PointerState, Theme,
 };
-use crate::claritty::overlay::theme::mix;
 use crate::config::UiConfig;
 use crate::event::EventProxy;
 use crate::input::ActionContext;
@@ -205,7 +205,10 @@ impl Status {
             },
             // Not the scopes of production, which are red.
             StripeMode::Quiet | StripeMode::Command
-                if matches!(self, Self::Running { .. } | Self::Scope { is_production: false, .. }) =>
+                if matches!(
+                    self,
+                    Self::Running { .. } | Self::Scope { is_production: false, .. }
+                ) =>
             {
                 Some((theme.quiet_running(), true))
             },
@@ -215,7 +218,7 @@ impl Status {
 
     fn color(self, theme: &Theme) -> Color32 {
         match self {
-            Self::Running { .. } | Self::Scope { .. } => theme.accent,
+            Self::Running { .. } | Self::Scope { .. } => theme.running,
             Self::Finished { exit_code: Some(0), .. } => theme.green(),
             Self::Finished { exit_code: Some(_), .. } => theme.red(),
             Self::Finished { exit_code: None, .. } => theme.shade(0.3),
@@ -578,10 +581,13 @@ impl BlocksLayer {
     fn draw_header(&self, painter: &Painter, look: &Look, frame: &FrameInfo, header: &Header) {
         let theme = &frame.theme;
         let row = frame.span_rect(0, 0, frame.columns);
-        let bar = frame.screen_rect().with_max_y(row.max.y);
+        // Not behind the status bar, which has no background.
+        let status_bar = frame.status_bar.filter(|status_bar| status_bar.max.y <= row.min.y);
+        let top = status_bar.map_or(0., |status_bar| status_bar.max.y);
+        let bar = frame.screen_rect().with_min_y(top).with_max_y(row.max.y);
         painter.rect_filled(bar, 0., look.raised);
         painter.hline(bar.x_range(), bar.max.y - 0.5, Stroke::new(1., look.border));
-        let stripe = look.stripe(frame, 0).with_min_y(0.).with_max_y(bar.max.y);
+        let stripe = look.stripe(frame, 0).with_min_y(top).with_max_y(bar.max.y);
         self.draw_stripe(painter, frame, header.id, header.status, stripe);
 
         // At least half of the header is for the command.
@@ -650,7 +656,7 @@ impl BlocksLayer {
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if response.hovered() {
                         chip.color = look.running;
-                        chip.border = look.running_border;
+                        chip.border = Some(look.running_border);
                     }
                     chip.draw(ui.painter(), look, rect);
                     if response.clicked() {
@@ -1117,13 +1123,13 @@ impl Look {
             font,
             text: theme.shade(0.85),
             dim: theme.dim(),
-            good: theme.readable_ansi(2),
-            bad: theme.readable_ansi(1),
-            running: theme.accent,
-            raised: theme.shade(0.07),
-            border: theme.shade(0.2),
+            good: theme.readable(theme.green()),
+            bad: theme.failure,
+            running: theme.running,
+            raised: theme.surface(0.09),
+            border: theme.surface(0.35),
             bad_border: theme.red(),
-            running_border: theme.accent,
+            running_border: theme.running,
             tint: theme.red().gamma_multiply(0.07),
         }
     }
@@ -1143,7 +1149,14 @@ impl Look {
     ) -> Chip {
         let galley =
             painter.layout_no_wrap(text.to_owned(), self.font.clone(), Color32::PLACEHOLDER);
-        Chip { galley, padding: self.chip_padding, color, border }
+        Chip { galley, padding: self.chip_padding, color, border: Some(border) }
+    }
+
+    /// Text like the one of the terminal, where a chip could be.
+    pub(super) fn plain(&self, painter: &Painter, text: &str, theme: &Theme) -> Chip {
+        let font = theme.monospace.clone();
+        let galley = painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+        Chip { galley, padding: self.chip_padding, color: theme.secondary, border: None }
     }
 }
 
@@ -1152,7 +1165,8 @@ pub(super) struct Chip {
     galley: Arc<Galley>,
     padding: f32,
     color: Color32,
-    border: Color32,
+    /// `None` for text without a box.
+    border: Option<Color32>,
 }
 
 impl Chip {
@@ -1161,8 +1175,10 @@ impl Chip {
     }
 
     pub(super) fn draw(&self, painter: &Painter, look: &Look, rect: Rect) {
-        let stroke = Stroke::new(1., self.border);
-        painter.rect(rect, 3., look.raised, stroke, egui::StrokeKind::Inside);
+        if let Some(border) = self.border {
+            let stroke = Stroke::new(1., border);
+            painter.rect(rect, 3., look.raised, stroke, egui::StrokeKind::Inside);
+        }
         let pos = rect.center() - self.galley.size() / 2.;
         painter.galley(pos, self.galley.clone(), self.color);
     }
@@ -1594,7 +1610,7 @@ mod tests {
             assert_eq!(stripe(finished(None)), full(theme.shade(0.3)), "{mode:?}");
             let running = match mode {
                 StripeMode::Quiet | StripeMode::Command => Some((theme.quiet_running(), true)),
-                _ => full(theme.accent),
+                _ => full(theme.running),
             };
             assert_eq!(stripe(Status::Running { started_at: None }), running, "{mode:?}");
         }

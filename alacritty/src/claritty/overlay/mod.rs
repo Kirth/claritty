@@ -223,10 +223,12 @@ mod frame;
 mod gl_state;
 mod guides;
 mod history;
+mod icons;
 mod input;
 mod links;
 mod map;
 mod notices;
+mod parts;
 mod production;
 mod status_bar;
 mod theme;
@@ -856,7 +858,8 @@ impl Overlay {
         }
 
         let theme = Theme::from_config(config);
-        let font_changed = config.font.normal() != self.font.normal();
+        let font_changed =
+            config.font.normal() != self.font.normal() || config.font.bold() != self.font.bold();
         if let Some(runtime) = &self.runtime {
             if theme != self.theme {
                 runtime.ctx.all_styles_mut(|style| theme.apply(style));

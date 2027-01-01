@@ -8,10 +8,12 @@ use unicode_width::UnicodeWidthChar;
 
 use claritty_core::ScopeLevel;
 use claritty_store::{
-    CwdFilter, Highlighter, Key, Parsed, Query, Token, TokenKind, parse, set_filter,
+    CwdFilter, Highlighter, Key, Parsed, Query, Token, TokenKind, parse, quoted, same_host,
+    set_filter,
 };
 
 use crate::claritty::history_cli::{local_time_parts, utc_offset};
+use crate::claritty::overlay::history::worker::Seen;
 
 /// Characters of a command line that are shown at most, before eliding it to the width.
 const MAX_COMMAND_CHARS: usize = 400;
@@ -39,7 +41,7 @@ impl Filter {
             Self::Exit => &[Key::Exit],
             Self::Host => &[Key::Host],
             Self::Branch => &[Key::Branch],
-            Self::Time => &[Key::Since, Key::Before],
+            Self::Time => &[Key::Time, Key::Since, Key::Before],
         }
     }
 
@@ -48,18 +50,19 @@ impl Filter {
         match self {
             // Not filtering is what has to be written, see [`Search::cycle`].
             Self::Directory => &[("dir:.", "")],
-            Self::Exit => &[("exit:fail", "exit: failed"), ("exit:ok", "exit: ok")],
+            Self::Exit => &[("exit:fail", "failed"), ("exit:ok", "ok")],
             Self::Host => &[("host:.", "")],
             Self::Branch => &[("branch:.", "")],
             Self::Time => &[
-                ("since:1d", "last 24 h"),
-                ("since:7d", "last 7 days"),
-                ("since:30d", "last 30 days"),
+                ("time:1h", "last hour"),
+                ("time:today", "today"),
+                ("time:7d", "last 7 days"),
+                ("time:30d", "last 30 days"),
             ],
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Directory => "dir",
             Self::Exit => "exit",
@@ -91,6 +94,16 @@ impl Context {
             Filter::Exit | Filter::Time => true,
         }
     }
+}
+
+/// Something in the menu of a chip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    /// What to write into the search, `None` to only take away what is there.
+    pub filter: Option<String>,
+    /// It is what the search has now.
+    pub is_current: bool,
 }
 
 /// What a chip shows.
@@ -152,8 +165,10 @@ impl Search {
         let text = match &self.text[token.span.clone()] {
             "dir:*" => return Setting::Any,
             "exit:failed" => "exit:fail",
-            "since:24h" => "since:1d",
-            "since:1w" => "since:7d",
+            "since:1h" => "time:1h",
+            "since:today" => "time:today",
+            "since:7d" | "since:1w" | "time:1w" => "time:7d",
+            "since:30d" => "time:30d",
             text => text,
         };
         match filter.steps().iter().position(|(step, _)| *step == text) {
@@ -180,6 +195,79 @@ impl Search {
         Some(set_filter(&self.text, cursor, filter.keys(), next))
     }
 
+    /// What the menu of a chip offers.
+    pub fn choices(&self, filter: Filter, seen: &Seen) -> Vec<Choice> {
+        let context = &self.context;
+        let mut choices: Vec<(String, Option<String>)> = Vec::new();
+        let mut add = |label: &str, filter: &str| {
+            choices.push((label.into(), Some(filter.into())));
+        };
+        match filter {
+            Filter::Directory if context.directory.is_none() => (),
+            Filter::Directory => {
+                add("here", "dir:=.");
+                // What is searched when nothing is said about directories.
+                choices.push(("here and below".into(), None));
+                choices.push(("any".into(), Some("dir:*".into())));
+            },
+            Filter::Exit => {
+                add("ok", "exit:ok");
+                add("failed", "exit:fail");
+            },
+            Filter::Host => {
+                if let Some(host) = &context.host {
+                    add(&format!("this host ({host})"), "host:.");
+                }
+                let is_here =
+                    |other: &str| context.host.as_ref().is_some_and(|host| same_host(host, other));
+                for host in seen.hosts.iter().filter(|host| !is_here(host)) {
+                    add(host, &format!("host:{}", quoted(host)));
+                }
+            },
+            Filter::Branch => {
+                if let Some(branch) = &context.branch {
+                    add(&format!("current ({branch})"), "branch:.");
+                }
+                for branch in &seen.branches {
+                    if context.branch.as_ref() != Some(branch) {
+                        add(branch, &format!("branch:{}", quoted(branch)));
+                    }
+                }
+            },
+            Filter::Time => filter.steps().iter().for_each(|(filter, label)| add(label, filter)),
+        }
+        if filter != Filter::Directory || context.directory.is_none() {
+            choices.push(("any".into(), None));
+        }
+
+        let setting = self.setting(filter);
+        let mut tokens = self.tokens(filter).filter(|token| token.used);
+        let token = tokens.next().filter(|_| tokens.next().is_none());
+        let token = token.map(|token| &self.text[token.span.clone()]);
+        let is_current = |choice: Option<&str>| match (setting, choice) {
+            (Setting::Any, None) => filter != Filter::Directory || context.directory.is_none(),
+            (Setting::Any, Some(choice)) => choice == "dir:*",
+            (Setting::Step(_), None) => filter == Filter::Directory,
+            (Setting::Step(step), Some(choice)) => {
+                filter.steps().get(step).is_some_and(|(step, _)| *step == choice)
+            },
+            (Setting::Custom, choice) => choice.is_some() && choice == token,
+        };
+        choices
+            .into_iter()
+            .map(|(label, filter)| Choice {
+                is_current: is_current(filter.as_deref()),
+                label: elide_end(&single_line(&label), 40),
+                filter,
+            })
+            .collect()
+    }
+
+    /// The text with something from the menu of a chip, for a cursor at `cursor` (in bytes).
+    pub fn choose(&self, filter: Filter, choice: &Choice, cursor: usize) -> (String, usize) {
+        set_filter(&self.text, cursor, filter.keys(), choice.filter.as_deref())
+    }
+
     pub fn label(&self, filter: Filter, home: Option<&Path>) -> String {
         let name = filter.name();
         let context = &self.context;
@@ -195,13 +283,18 @@ impl Search {
             (Filter::Branch, Setting::Step(_)) => {
                 format!("{name}: {}", elide_end(context.branch.as_deref().unwrap_or("."), 24))
             },
-            (_, Setting::Step(step)) => filter.steps()[step].1.into(),
+            (_, Setting::Step(step)) => format!("{name}: {}", filter.steps()[step].1),
             (_, Setting::Custom) => {
                 let values: Vec<String> = self
                     .tokens(filter)
                     .filter(|token| token.used)
                     .map(|token| {
                         let not = if token.negated { "not " } else { "" };
+                        if &self.text[token.value.clone()] == "=."
+                            && let Some(directory) = &context.directory
+                        {
+                            return format!("{not}only {}", short_path(directory, home));
+                        }
                         let key = match token.kind {
                             TokenKind::Filter(key @ (Key::Since | Key::Before)) => {
                                 format!("{} ", key.name())
@@ -471,7 +564,7 @@ mod tests {
             (Filter::Exit, &["ls exit:fail", "ls exit:ok", "ls"]),
             (Filter::Host, &["ls host:.", "ls"]),
             (Filter::Branch, &["ls branch:.", "ls"]),
-            (Filter::Time, &["ls since:1d", "ls since:7d", "ls since:30d", "ls"]),
+            (Filter::Time, &["ls time:1h", "ls time:today", "ls time:7d", "ls time:30d", "ls"]),
         ];
         for (filter, round) in rounds {
             let mut text = "ls".to_owned();
@@ -496,7 +589,7 @@ mod tests {
     fn chips_show_what_was_typed() {
         assert_eq!(
             labels("dir:foo*/ exit:failed host:. branch:. since:1w"),
-            ["dir: foo*/", "exit: failed", "host: laptop", "branch: main", "last 7 days"]
+            ["dir: foo*/", "exit: failed", "host: laptop", "branch: main", "time: last 7 days"]
         );
         assert_eq!(
             labels("dir:* exit:1,2 host:a-* -host:a-1 branch:x -since:2d before:1h"),
@@ -508,9 +601,102 @@ mod tests {
                 "time: not since 2d, before 1h"
             ]
         );
+        assert_eq!(
+            labels("dir:=. exit:ok time:2026-12-01..2026-12-24"),
+            [
+                "dir: only ~/proj",
+                "exit: ok",
+                "host: any",
+                "branch: any",
+                "time: 2026-12-01..2026-12-24"
+            ]
+        );
+        assert_eq!(labels("time:today")[4], "time: today");
         assert_eq!(labels("exit:q")[1], "exit: any");
         assert_eq!(search("exit:1").setting(Filter::Exit), Setting::Custom);
         assert_eq!(search("exit:ok").setting(Filter::Exit), Setting::Step(1));
+    }
+
+    #[test]
+    fn menus_of_chips() {
+        let seen = Seen {
+            hosts: vec!["web-1".into(), "laptop".into()],
+            branches: vec!["feat/a b".into(), "main".into(), "fix".into()],
+        };
+        let offers = |text: &str, filter| -> Vec<String> {
+            let search = search(text);
+            let choices = search.choices(filter, &seen);
+            let entry = |choice: &Choice| {
+                let mark = if choice.is_current { "*" } else { "" };
+                let (text, _) = search.choose(filter, choice, text.len());
+                format!("{mark}{}: {text}", choice.label)
+            };
+            choices.iter().map(entry).collect()
+        };
+        assert_eq!(
+            offers("ls", Filter::Directory),
+            ["here: ls dir:=.", "*here and below: ls", "any: ls dir:*"]
+        );
+        assert_eq!(
+            offers("dir:=. ls", Filter::Directory),
+            ["*here: dir:=. ls", "here and below: ls", "any: dir:* ls"]
+        );
+        assert_eq!(offers("dir:*", Filter::Directory)[2], "*any: dir:*");
+        assert_eq!(
+            offers("exit:fail x", Filter::Exit),
+            ["ok: exit:ok x", "*failed: exit:fail x", "any: x"]
+        );
+        assert_eq!(
+            offers("host:web-1", Filter::Host),
+            ["this host (laptop): host:.", "*web-1: host:web-1", "any: "]
+        );
+        assert_eq!(
+            offers("x branch:.", Filter::Branch),
+            [
+                "*current (main): x branch:.",
+                "feat/a b: x branch:\"feat/a b\"",
+                "fix: x branch:fix",
+                "any: x"
+            ]
+        );
+        assert_eq!(
+            offers("since:7d", Filter::Time),
+            [
+                "last hour: time:1h",
+                "today: time:today",
+                "*last 7 days: time:7d",
+                "last 30 days: time:30d",
+                "any: "
+            ]
+        );
+        // Something else that was typed is none of them.
+        for (text, filter) in
+            [("dir:foo", Filter::Directory), ("exit:3", Filter::Exit), ("time:2h", Filter::Time)]
+        {
+            assert!(!offers(text, filter).iter().any(|choice| choice.starts_with('*')), "{text}");
+        }
+
+        // What is written is what the chip shows then.
+        for filter in Filter::ALL {
+            let before = search("ls");
+            for (index, choice) in before.choices(filter, &seen).iter().enumerate() {
+                let (text, _) = before.choose(filter, choice, 0);
+                let after = search(&text);
+                assert_eq!(after.parsed.diagnostics, [], "{text}");
+                let current = after.choices(filter, &seen);
+                let current: Vec<_> = current.iter().map(|choice| choice.is_current).collect();
+                let expected: Vec<_> = (0..current.len()).map(|i| i == index).collect();
+                assert_eq!(current, expected, "{text}");
+            }
+        }
+
+        let nowhere = Search::new("".into(), Context::default(), SystemTime::now());
+        let labels = |filter| -> Vec<String> {
+            let choices = nowhere.choices(filter, &Seen::default());
+            choices.into_iter().map(|choice| choice.label).collect()
+        };
+        assert_eq!(labels(Filter::Directory), ["any"]);
+        assert_eq!(labels(Filter::Host), ["any"]);
     }
 
     #[test]

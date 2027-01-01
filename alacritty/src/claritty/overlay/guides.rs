@@ -49,7 +49,7 @@ impl OverlayLayer for GuidesLayer {
         for guide in &self.guides {
             let strength = if guide.is_current { CURRENT_STRENGTH } else { STRENGTH };
             let theme = &frame.theme;
-            let color = if guide.is_production { theme.red() } else { theme.accent };
+            let color = if guide.is_production { theme.red() } else { theme.secondary };
             let color = color.gamma_multiply(strength);
             painter.rect_filled(guide_rect(frame, guide), 0., color);
         }

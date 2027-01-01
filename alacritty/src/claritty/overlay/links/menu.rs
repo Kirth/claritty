@@ -1,16 +1,13 @@
 //! Context menu of a link.
 
-use egui::epaint::Shadow;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{
-    Align2, Color32, CornerRadius, Id, Key, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
-    pos2, vec2,
-};
+use egui::{Align2, Color32, Id, Key, Painter, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use crate::claritty::overlay::links::command::{Editor, Place, edit_there, quote, unrecorded};
 use crate::claritty::overlay::links::entity::Position;
 use crate::claritty::overlay::links::remote::{Origin, RemotePrompt};
 use crate::claritty::overlay::links::resolve::{EntryCount, Kind, Target};
+use crate::claritty::overlay::parts::{paint_panel, paint_selected_row};
 use crate::claritty::overlay::{FrameInfo, OverlayAction, Theme};
 
 /// Program opening files and directories with whatever the desktop has set up for them.
@@ -370,7 +367,7 @@ pub fn show(
             painter.hline(
                 rect.x_range().shrink(PADDING),
                 y - 5.,
-                Stroke::new(1., theme.shade(0.2)),
+                Stroke::new(1., theme.surface(0.35)),
             );
 
             // Items.
@@ -389,7 +386,7 @@ pub fn show(
                 }
 
                 let (text_color, key_color) = if *selected == i {
-                    painter.rect_filled(row, CornerRadius::same(4), accent.gamma_multiply(0.2));
+                    paint_selected_row(&painter, row, theme.selection(), theme);
                     (accent, accent)
                 } else {
                     (theme.foreground, theme.dim())
@@ -416,12 +413,7 @@ pub fn show(
 
 /// Background, border and shadow of what belongs to a link.
 pub fn paint_frame(painter: &Painter, rect: Rect, theme: &Theme) {
-    let radius = CornerRadius::same(6);
-    let shadow =
-        Shadow { offset: [0, 5], blur: 14, spread: 0, color: Color32::from_black_alpha(110) };
-    painter.add(shadow.as_shape(rect, radius));
-    let border = Stroke::new(1., theme.accent);
-    painter.rect(rect, radius, theme.shade(0.06), border, StrokeKind::Inside);
+    paint_panel(painter, rect, theme, theme.border());
 }
 
 /// Move the selection with the keyboard, returns the item chosen with it.

@@ -15,6 +15,9 @@ const DEBOUNCE: Duration = Duration::from_millis(30);
 /// ...or this long after the first key press.
 const MAX_DEBOUNCE: Duration = Duration::from_millis(120);
 
+/// Hosts and branches to choose from at most.
+const MAX_SEEN: usize = 8;
+
 /// Work for the thread. A request replaces an earlier one of the same kind that was not started.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
@@ -34,6 +37,8 @@ pub enum Request {
     Output { id: i64 },
     /// Count all commands again.
     Count,
+    /// Find hosts, and branches in a directory, to choose from.
+    Seen { directory: PathBuf },
     /// Remove a command from the history.
     Delete { id: i64 },
     /// The palette was closed.
@@ -61,11 +66,22 @@ pub enum Response {
         id: i64,
         output: Result<Option<String>, String>,
     },
+    Seen {
+        path: PathBuf,
+        seen: Seen,
+    },
     Deleted {
         id: i64,
         result: Result<(), String>,
         total: Option<u64>,
     },
+}
+
+/// Names in the history, those used last first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub hosts: Vec<String>,
+    pub branches: Vec<String>,
 }
 
 /// Why there are no results.
@@ -123,6 +139,7 @@ struct Pending {
     search: Option<(u64, Box<Query>, bool)>,
     output: Option<i64>,
     count: bool,
+    seen: Option<PathBuf>,
 }
 
 impl Pending {
@@ -134,6 +151,7 @@ impl Pending {
                 self.search = None;
                 self.output = None;
                 self.count = false;
+                self.seen = None;
                 self.session = Some(request);
             },
             Request::Search { generation, query, typing } => {
@@ -141,6 +159,7 @@ impl Pending {
             },
             Request::Output { id } => self.output = Some(id),
             Request::Count => self.count = true,
+            Request::Seen { directory } => self.seen = Some(directory),
             Request::Delete { id } => self.deletes.push(id),
         }
     }
@@ -151,6 +170,7 @@ impl Pending {
             && self.search.is_none()
             && self.output.is_none()
             && !self.count
+            && self.seen.is_none()
     }
 }
 
@@ -222,6 +242,15 @@ impl<F: Fn(Response)> Thread<F> {
         } else if std::mem::take(&mut self.pending.count) {
             let total = self.total();
             (self.respond)(Response::Count { path: self.path.clone(), total });
+        } else if let Some(directory) = self.pending.seen.take() {
+            let start = Instant::now();
+            let Ok(store) = self.store() else { return };
+            let seen = Seen {
+                hosts: store.hosts(MAX_SEEN).unwrap_or_default(),
+                branches: store.branches(&directory, MAX_SEEN).unwrap_or_default(),
+            };
+            debug!("History search: names to choose from in {:?}", start.elapsed());
+            (self.respond)(Response::Seen { path: self.path.clone(), seen });
         }
     }
 

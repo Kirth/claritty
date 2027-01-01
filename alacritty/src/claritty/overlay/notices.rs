@@ -161,7 +161,7 @@ impl NoticesLayer {
             | NoticeKind::Conflict { .. }
             | NoticeKind::InPlace { .. }
             | NoticeKind::Failed { .. }
-            | NoticeKind::Error { .. } => theme.red(),
+            | NoticeKind::Error { .. } => theme.failure,
             NoticeKind::Pending { .. } => theme.yellow(),
             _ => theme.quiet_good(),
         };
@@ -264,8 +264,8 @@ impl NoticesLayer {
             let (background, _) = ui.allocate_exact_size(rect.size(), Sense::click());
             let painter = ui.painter();
             painter.rect_filled(background, 3., theme.background);
-            let stroke = Stroke::new(1., theme.shade(0.3));
-            painter.rect(background, 3., theme.shade(0.04), stroke, StrokeKind::Inside);
+            let stroke = Stroke::new(1., theme.border());
+            painter.rect(background, 3., theme.surface(0.04), stroke, StrokeKind::Inside);
             let inner = background.shrink2(PADDING);
             let builder = egui::UiBuilder::new().max_rect(inner);
             let mut inner = ui.new_child(builder);

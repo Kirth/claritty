@@ -10,7 +10,7 @@
 //! chips.
 //!
 //! Like the decorations of [blocks](super::blocks), chips are painted in egui's background order.
-//! The one for the directory is a [link](super::links): this layer only says where it is, with
+//! The one for the directory has no box and is a [link](super::links): this layer only says where it is, with
 //! [`OverlayLayer::directory_at`].
 
 use std::ops::Range;
@@ -30,6 +30,7 @@ use claritty_store::local_hostname;
 
 use crate::claritty::overlay::blocks::{CHIP_GAP, Look, text_end};
 use crate::claritty::overlay::history::{elide_end, elide_start};
+use crate::claritty::overlay::icons::Icon;
 use crate::claritty::overlay::links::{abbreviate_home, is_local};
 use crate::claritty::overlay::{
     ChipDirectory, FrameInfo, GridPress, OverlayAction, OverlayLayer, Theme,
@@ -269,6 +270,18 @@ impl ContextLayer {
         space.min.x = space.min.x.max(look.stripe(frame, row.line).max.x + 2.);
         space.max.x = space.max.x.min(look.right);
 
+        // The mark of Claritty is in front.
+        let theme = &frame.theme;
+        let mark = Icon::Triangle.size(look.chip_height);
+        let min = pos2(space.min.x + CHIP_GAP, space.center().y - mark.y / 2.);
+        let mark = Rect::from_min_size(min, mark);
+        if mark.max.x < space.max.x {
+            let width = (mark.height() * 0.08).max(1.);
+            Icon::Triangle.paint_with(painter, mark, theme.secondary, theme.command, width);
+            // A directory has padding of its own, the box of a host starts right there.
+            space.min.x = mark.max.x + if row.host.is_some() { CHIP_GAP } else { 0. };
+        }
+
         // The home directory of another host is not known.
         let home = self.home.as_deref().filter(|_| row.host.is_none());
         let directory = row.directory.as_deref().map(|directory| abbreviate_home(directory, home));
@@ -280,17 +293,17 @@ impl ContextLayer {
         let index = usize::from(row.host.is_some());
         if let Some(directory) = directory {
             let others: f32 = chips.iter().map(|chip| chip.width() + CHIP_GAP).sum();
-            let label = Label { text: directory, color: look.dim, border: look.border };
-            let mut directory = chip(&label, &label.text);
-            let chars = label.text.chars().count();
+            let plain = |text: &str| look.plain(painter, text, &frame.theme);
+            let mut chip = plain(&directory);
+            let chars = directory.chars().count();
             let padding = 2. * look.chip_padding;
-            let char_width = (directory.width() - padding) / chars.max(1) as f32;
+            let char_width = (chip.width() - padding) / chars.max(1) as f32;
             let available = ((space.width() - others - padding) / char_width).floor().max(0.);
             let max = (available as usize).max(MIN_DIRECTORY_CHARS);
             if max < chars {
-                directory = chip(&label, &elide_start(&label.text, max));
+                chip = plain(&elide_start(&directory, max));
             }
-            chips.insert(index, directory);
+            chips.insert(index, chip);
         }
 
         let mut x = space.min.x;
@@ -362,7 +375,7 @@ fn labels(row: &ContextRow, look: &Look, theme: &Theme, warn_contexts: &[String]
     }
     for badge in badges(&row.environment, warn_contexts) {
         let (color, border) = if row.is_production && row.host.is_none() && badge.label == "k8s" {
-            (theme.readable_ansi(1), theme.red())
+            (theme.failure, theme.red())
         } else if badge.warn {
             (theme.yellow(), theme.yellow())
         } else {

@@ -26,9 +26,11 @@ use claritty_core::completion::{Base, Entry, Insertion, Word, rank};
 use claritty_core::{BlockId, ScopeKind};
 
 use crate::claritty::overlay::history::elide_end;
+use crate::claritty::overlay::icons::Icon;
 use crate::claritty::overlay::links::{
     MARGIN, SMALL, format_age, format_size, is_local, paint_frame, place_below, remote_part,
 };
+use crate::claritty::overlay::parts::paint_selected_row;
 use crate::claritty::overlay::{FrameInfo, KeyPress, OverlayAction, OverlayLayer, OverlayWaker};
 use crate::claritty::remote::files::Files;
 use crate::claritty::remote::route::Route;
@@ -51,15 +53,11 @@ const SETTLED: Duration = Duration::from_millis(300);
 /// The line may be gone for this long while the shell draws it again.
 const REDRAW: Duration = Duration::from_millis(100);
 
-/// Space between the border and the rows, and at the sides of a row.
-const PADDING: f32 = 4.;
-const ROW_PADDING: f32 = 6.;
-
 /// Longest name shown, in characters.
 const MAX_NAME_CHARS: usize = 48;
 
 /// Characters between the columns.
-const GAP: usize = 2;
+const GAP: usize = 3;
 
 /// Where a directory is, and what that host is called in the history.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -575,13 +573,23 @@ fn describe(entry: &Entry, now: SystemTime) -> (String, String) {
     (kind, age.unwrap_or_default())
 }
 
+fn icon(entry: &Entry) -> Icon {
+    match entry {
+        Entry { is_link: true, .. } => Icon::Link,
+        Entry { is_directory: true, .. } => Icon::Folder,
+        _ => Icon::File,
+    }
+}
+
 fn paint(ctx: &egui::Context, frame: &FrameInfo, anchor: Rect, rows: &Rows, max_rows: usize) {
     let theme = &frame.theme;
     let font = theme.monospace.clone();
     let mut small = font.clone();
     small.size *= SMALL;
     let cell = frame.cell_size();
-    let row_height = (cell.y * 1.15).round();
+    let row_height = (cell.y * 1.3).round();
+    let padding = (cell.y * 0.22).round().max(3.);
+    let row_padding = (cell.y * 0.55).round();
     let screen = frame.screen_rect();
 
     let now = SystemTime::now();
@@ -594,7 +602,7 @@ fn paint(ctx: &egui::Context, frame: &FrameInfo, anchor: Rect, rows: &Rows, max_
                 name.push('/');
             }
             let (kind, age) = describe(entry, now);
-            (name, kind, age)
+            (icon(entry), name, kind, age)
         })
         .collect();
     let note = if rows.entries.is_empty() {
@@ -607,23 +615,23 @@ fn paint(ctx: &egui::Context, frame: &FrameInfo, anchor: Rect, rows: &Rows, max_
     let chars = |text: &str| text.chars().map(|c| c.width().unwrap_or_default()).sum::<usize>();
     let longest = rows.entries.iter().map(|entry| chars(&entry.name) + 1).max().unwrap_or_default();
     let name_width = longest.min(MAX_NAME_CHARS + 1) as f32 * cell.x;
-    let widest = |column: fn(&(String, String, String)) -> &str| {
-        lines.iter().map(|line| chars(column(line))).max().unwrap_or_default().max(9)
-    };
-    let (kind_chars, age_chars) = (widest(|line| &line.1), widest(|line| &line.2).max(13));
+    let kind_chars = lines.iter().map(|line| chars(&line.2)).max().unwrap_or_default().max(9);
+    let age_chars = lines.iter().map(|line| chars(&line.3)).max().unwrap_or_default().max(13);
     let details = |count: usize| count as f32 * cell.x * SMALL;
+    let icon_size = Icon::Folder.size(cell.y);
+    let icon_width = icon_size.x + (cell.y * 0.6).round();
     let wanted = if lines.is_empty() {
         details(note.map_or(0, chars))
     } else {
-        name_width + details(kind_chars + age_chars + 2 * GAP)
+        icon_width + name_width + details(kind_chars + age_chars + 2 * GAP)
     };
-    let edges = 2. * (PADDING + ROW_PADDING);
+    let edges = 2. * (padding + row_padding);
     let width = (wanted + edges).min(screen.width() - 2. * MARGIN);
     let note_rows = usize::from(note.is_some());
-    let size = vec2(width, (lines.len() + note_rows) as f32 * row_height + 2. * PADDING);
+    let size = vec2(width, (lines.len() + note_rows) as f32 * row_height + 2. * padding);
 
-    // Names are right below what was typed.
-    let anchor = anchor.translate(vec2(-(PADDING + ROW_PADDING), 0.));
+    // The bar at the selected row is right below where the word starts.
+    let anchor = anchor.translate(vec2(-padding, 0.));
     let position: Pos2 = place_below(anchor, anchor, size, screen);
     let rect = Rect::from_min_size(position, size);
 
@@ -636,35 +644,46 @@ fn paint(ctx: &egui::Context, frame: &FrameInfo, anchor: Rect, rows: &Rows, max_
         painter.text(at, align, text, font.clone(), color);
     };
 
-    for (index, (name, kind, age)) in lines.iter().enumerate() {
+    for (index, (icon, name, kind, age)) in lines.iter().enumerate() {
         let row = Rect::from_min_size(
-            pos2(rect.left() + PADDING, rect.top() + PADDING + index as f32 * row_height),
-            vec2(width - 2. * PADDING, row_height),
+            pos2(rect.left() + padding, rect.top() + padding + index as f32 * row_height),
+            vec2(width - 2. * padding, row_height),
         );
         let is_selected = rows.top + index == rows.selected;
+        let tint = theme.accent.gamma_multiply(if rows.is_chosen { 0.24 } else { 0.15 });
         if is_selected {
-            let color = theme.accent.gamma_multiply(if rows.is_chosen { 0.3 } else { 0.18 });
-            painter.rect_filled(row, CornerRadius::same(4), color);
+            paint_selected_row(&painter, row, tint, theme);
         }
-        let color = if is_selected { theme.accent } else { theme.foreground };
-        let right = row.right_center() - vec2(ROW_PADDING, 0.);
+        let (icon_color, color) = if is_selected {
+            (theme.accent, theme.accent)
+        } else {
+            (theme.secondary, theme.foreground)
+        };
+        let right = row.right_center() - vec2(row_padding, 0.);
         text(right, Align2::RIGHT_CENTER, age, &small, theme.dim());
         let kind_right = right - vec2(details(age_chars + GAP), 0.);
-        text(kind_right, Align2::RIGHT_CENTER, kind, &small, theme.dim());
+        let kind_left = kind_right - vec2(details(kind_chars), 0.);
+        text(kind_left, Align2::LEFT_CENTER, kind, &small, theme.dim());
         // In a narrow window the name matters more.
-        let left = row.left_center() + vec2(ROW_PADDING, 0.);
+        let left = row.left_center() + vec2(row_padding + icon_width, 0.);
         let galley = painter.layout_no_wrap(name.clone(), font.clone(), color);
         let at = pos2(left.x, left.y - galley.size().y / 2.);
-        if at.x + galley.size().x > kind_right.x - details(kind_chars) {
-            let covered = Rect::from_min_max(row.min, pos2(at.x + galley.size().x, row.max.y));
-            painter.rect_filled(covered, CornerRadius::ZERO, theme.shade(0.06));
+        if at.x + galley.size().x > kind_left.x {
+            let end = (at.x + galley.size().x + cell.x / 2.).min(row.max.x);
+            let covered = Rect::from_min_max(pos2(at.x, row.min.y), pos2(end, row.max.y));
+            painter.rect_filled(covered, CornerRadius::ZERO, theme.surface(0.05));
+            if is_selected {
+                painter.rect_filled(covered, CornerRadius::ZERO, tint);
+            }
         }
         painter.galley(at, galley, color);
+        let corner = pos2(row.left() + row_padding, row.center().y - icon_size.y / 2.);
+        icon.paint(&painter, Rect::from_min_size(corner, icon_size), icon_color);
     }
 
     if let Some(note) = note {
-        let y = rect.bottom() - PADDING - row_height / 2.;
-        let left = pos2(rect.left() + PADDING + ROW_PADDING, y);
+        let y = rect.bottom() - padding - row_height / 2.;
+        let left = pos2(rect.left() + padding + row_padding, y);
         text(left, Align2::LEFT_CENTER, note, &small, theme.dim());
     }
 
@@ -672,11 +691,11 @@ fn paint(ctx: &egui::Context, frame: &FrameInfo, anchor: Rect, rows: &Rows, max_
     let count = rows.entries.len();
     if count > max_rows {
         let height = max_rows as f32 * row_height;
-        let top = rect.top() + PADDING + height * rows.top as f32 / count as f32;
+        let top = rect.top() + padding + height * rows.top as f32 / count as f32;
         let bar = Rect::from_min_size(
-            pos2(rect.right() - PADDING + 0.5, top),
+            pos2(rect.right() - 3.5, top),
             vec2(2., height * max_rows as f32 / count as f32),
         );
-        painter.rect_filled(bar, CornerRadius::same(1), theme.dim());
+        painter.rect_filled(bar, CornerRadius::same(1), theme.border());
     }
 }

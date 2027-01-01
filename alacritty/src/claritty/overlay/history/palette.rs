@@ -13,8 +13,8 @@ use claritty_store::{
 };
 
 use crate::claritty::overlay::OverlayAction;
-use crate::claritty::overlay::history::model::{self, Filter, Search};
-use crate::claritty::overlay::history::worker::{Request, Response, Unavailable};
+use crate::claritty::overlay::history::model::{self, Choice, Filter, Search};
+use crate::claritty::overlay::history::worker::{Request, Response, Seen, Unavailable};
 use crate::event::EventProxy;
 
 /// Results loaded at once.
@@ -90,7 +90,15 @@ pub enum Command {
     /// Do not delete after all.
     Keep,
     Cycle(Filter),
-    /// Show or hide the explanation of the search syntax.
+    /// Open the menu of a chip, or close it.
+    ToggleMenu(Filter),
+    /// The same for the last one that was open.
+    ToggleLastMenu,
+    /// Open the menu of the next or previous chip.
+    NextMenu(isize),
+    /// Take something from the open menu.
+    Choose(usize),
+    /// Show or hide the cheat sheet.
     ToggleHelp,
     Close,
 }
@@ -165,6 +173,13 @@ pub struct Scroll {
     pub height: f32,
 }
 
+/// The open menu of a chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Menu {
+    pub filter: Filter,
+    pub selected: usize,
+}
+
 /// Feedback on the last command, shown until the next one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -203,7 +218,8 @@ pub struct Palette {
     paging: bool,
     /// Rows received, including ones left out because they were already there.
     fetched: usize,
-    exhausted: bool,
+    /// There are no more than these.
+    pub exhausted: bool,
     /// The same search was made again because the history changed. Until the answer is there the
     /// list is still good to use.
     refreshing: bool,
@@ -218,9 +234,16 @@ pub struct Palette {
     requested_output: Option<i64>,
     /// Show the output in place of the list.
     pub full_output: bool,
-    /// Explain the search syntax in place of the list.
+    /// Show the cheat sheet in place of the list.
     pub help: bool,
     pub help_scroll: Scroll,
+
+    pub menu: Option<Menu>,
+    last_menu: Filter,
+    /// Names for the menus.
+    pub seen: Seen,
+    /// When the cursor in the text field last moved, in seconds since the start of egui.
+    pub cursor_moved: f64,
 
     /// Paste as soon as the results are there.
     paste_when_ready: bool,
@@ -265,6 +288,10 @@ impl Palette {
             full_output: false,
             help: false,
             help_scroll: Scroll::default(),
+            menu: None,
+            last_menu: Filter::Directory,
+            seen: Seen::default(),
+            cursor_moved: 0.,
             paste_when_ready: false,
             confirm_delete: None,
             notice: None,
@@ -311,6 +338,8 @@ impl Palette {
         self.requested_output = None;
         self.confirm_delete = None;
         self.full_output = false;
+        self.menu = None;
+        self.seen = Seen::default();
         self.results = if enabled { Results::Loading } else { Results::Disabled };
         // Drop results from the old database that are still on their way.
         self.generation += 1;
@@ -327,6 +356,9 @@ impl Palette {
         let directory = self.search.context.directory.clone().filter(|_| local);
         self.requests.push(Request::Open { path: self.path.clone(), directory });
         self.start_search(false);
+        // Without a directory it is about all of them.
+        let directory = self.search.context.directory.clone().unwrap_or_else(|| "/".into());
+        self.requests.push(Request::Seen { directory });
     }
 
     /// Start a search for the current text.
@@ -387,6 +419,7 @@ impl Palette {
             self.notice = None;
             self.full_output = false;
             self.help = false;
+            self.menu = None;
             self.start_search(true);
         }
     }
@@ -440,6 +473,16 @@ impl Palette {
                 let limit = query.limit.unwrap_or(usize::MAX);
                 self.receive_rows(query.offset, limit, result);
             },
+            Response::Seen { path, seen } if path == self.path => {
+                let selected = self.choices().into_iter().nth(self.menu.map_or(0, |m| m.selected));
+                self.seen = seen;
+                // The selection stays where it was.
+                let choices = self.choices();
+                if let (Some(menu), Some(selected)) = (&mut self.menu, selected) {
+                    let same = |choice: &Choice| choice.filter == selected.filter;
+                    menu.selected = choices.iter().position(same).unwrap_or_default();
+                }
+            },
             Response::Output { id, output } if self.requested_output == Some(id) => {
                 let (text, error) = match output {
                     Ok(text) => (text.unwrap_or_default(), None),
@@ -475,6 +518,7 @@ impl Palette {
             Response::Context { .. }
             | Response::Count { .. }
             | Response::Rows { .. }
+            | Response::Seen { .. }
             | Response::Output { .. } => (),
         }
     }
@@ -576,7 +620,33 @@ impl Palette {
 
     /// Close what is shown on top of the results. Returns whether there was something.
     pub fn step_back(&mut self) -> bool {
-        self.confirm_delete.take().is_some() || mem::take(&mut self.help)
+        self.confirm_delete.take().is_some()
+            || self.menu.take().is_some()
+            || mem::take(&mut self.help)
+    }
+
+    /// What the open menu offers.
+    pub fn choices(&self) -> Vec<Choice> {
+        self.menu.map(|menu| self.search.choices(menu.filter, &self.seen)).unwrap_or_default()
+    }
+
+    fn open_menu(&mut self, filter: Filter) {
+        // The text may have changed since the last search.
+        self.text_edited();
+        self.help = false;
+        self.last_menu = filter;
+        self.menu = Some(Menu { filter, selected: 0 });
+        let current = self.choices().iter().position(|choice| choice.is_current);
+        self.menu = Some(Menu { filter, selected: current.unwrap_or_default() });
+    }
+
+    /// Write another filter into the text field.
+    fn replace_text(&mut self, (text, cursor): (String, usize)) {
+        (self.text, self.cursor) = (text, cursor);
+        self.move_cursor = true;
+        self.full_output = false;
+        self.help = false;
+        self.start_search(false);
     }
 
     fn inform(&mut self, text: &str) {
@@ -590,6 +660,38 @@ impl Palette {
         let command = match command {
             Command::Paste | Command::Rerun if self.confirm_delete.is_some() => Command::Delete,
             command => command,
+        };
+        let menu = self.menu.take();
+        let command = match (menu, command) {
+            (Some(menu), Command::Move(motion)) => {
+                let last = self.search.choices(menu.filter, &self.seen).len().saturating_sub(1);
+                let selected = match motion {
+                    Motion::Up => menu.selected.checked_sub(1).unwrap_or(last),
+                    Motion::Down if menu.selected >= last => 0,
+                    Motion::Down => menu.selected + 1,
+                    Motion::PageUp | Motion::Start => 0,
+                    Motion::PageDown | Motion::End => last,
+                };
+                self.menu = Some(Menu { selected, ..menu });
+                return;
+            },
+            (Some(menu), Command::Paste | Command::Rerun) => {
+                self.menu = Some(menu);
+                Command::Choose(menu.selected)
+            },
+            (Some(menu), Command::ToggleOutput) => {
+                self.menu = Some(menu);
+                Command::NextMenu(1)
+            },
+            (Some(menu), Command::Choose(_) | Command::NextMenu(_)) => {
+                self.menu = Some(menu);
+                command
+            },
+            // The same once more closes it.
+            (Some(menu), Command::ToggleMenu(filter)) if menu.filter == filter => return,
+            (Some(_), Command::ToggleLastMenu) => return,
+            (Some(_), command) if acts_on_selection(command) => return,
+            (_, command) => command,
         };
         if command != Command::Delete {
             self.confirm_delete = None;
@@ -653,12 +755,24 @@ impl Palette {
                 // The text may have changed since the last search.
                 self.text_edited();
                 if let Some((text, cursor)) = self.search.cycle(filter, self.cursor) {
-                    (self.text, self.cursor) = (text, cursor);
-                    self.move_cursor = true;
-                    self.full_output = false;
-                    self.help = false;
-                    self.start_search(false);
+                    self.replace_text((text, cursor));
                 }
+            },
+            Command::ToggleMenu(filter) => self.open_menu(filter),
+            Command::ToggleLastMenu => self.open_menu(self.last_menu),
+            Command::NextMenu(step) => {
+                let Some(menu) = self.menu else { return };
+                let index = Filter::ALL.iter().position(|filter| *filter == menu.filter);
+                let index = index.unwrap_or_default() as isize + step;
+                self.open_menu(Filter::ALL[index.rem_euclid(Filter::ALL.len() as isize) as usize]);
+            },
+            Command::Choose(index) => {
+                let Some(menu) = self.menu else { return };
+                if let Some(choice) = self.choices().get(index) {
+                    let text = self.search.choose(menu.filter, choice, self.cursor);
+                    self.replace_text(text);
+                }
+                self.menu = None;
             },
         }
     }
@@ -705,6 +819,10 @@ fn acts_on_selection(command: Command) -> bool {
         | Command::ToggleHelp
         | Command::Keep
         | Command::Cycle(_)
+        | Command::ToggleMenu(_)
+        | Command::ToggleLastMenu
+        | Command::NextMenu(_)
+        | Command::Choose(_)
         | Command::Close => false,
     }
 }

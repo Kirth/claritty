@@ -123,7 +123,7 @@ impl Kind {
         match self {
             Self::Unknown => theme.shade(0.45).gamma_multiply(0.6),
             Self::Good => theme.green().gamma_multiply(0.65),
-            Self::Running => theme.accent.gamma_multiply(0.95),
+            Self::Running => theme.running.gamma_multiply(0.95),
             Self::Failed => theme.red().gamma_multiply(0.95),
         }
     }
@@ -551,8 +551,8 @@ impl MapLayer {
         };
 
         let mut shapes = vec![
-            fill(x, y, width, height, theme.shade(0.08).gamma_multiply(0.6)),
-            fill(x, y, line, height, theme.shade(0.25).gamma_multiply(0.8)),
+            fill(x, y, width, height, theme.surface(0.1).gamma_multiply(0.6)),
+            fill(x, y, line, height, theme.surface(0.35).gamma_multiply(0.8)),
         ];
 
         // Towards the edge of the window, to leave most of the text free.
@@ -602,9 +602,9 @@ impl MapLayer {
         let color = if known { theme.foreground } else { theme.dim() };
         let command = layout(LayoutJob::single_section(command, format(color)), MAX_COMMAND_ROWS);
         let status_color = match (details.state, details.exit_code) {
-            (BlockState::Running | BlockState::Scope, _) => theme.accent,
-            (_, Some(0)) => theme.readable_ansi(2),
-            (_, Some(_)) => theme.readable_ansi(1),
+            (BlockState::Running | BlockState::Scope, _) => theme.running,
+            (_, Some(0)) => theme.readable(theme.green()),
+            (_, Some(_)) => theme.failure,
             _ => theme.dim(),
         };
         let mut job = LayoutJob::default();

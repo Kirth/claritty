@@ -8,6 +8,7 @@ use egui::{
     Ui, pos2, vec2,
 };
 
+use crate::claritty::overlay::icons::Icon;
 use crate::claritty::overlay::status_bar::model::{Bar, Click, Content, Model, Segment, Tone};
 use crate::claritty::overlay::{FrameInfo, Theme};
 
@@ -24,6 +25,8 @@ struct Look<'a> {
     /// Space beside the content of a segment.
     padding: f32,
     dot: f32,
+    /// Height of the line an icon is in.
+    icon: f32,
     dot_gap: f32,
     progress: egui::Vec2,
     key_padding: f32,
@@ -34,6 +37,7 @@ enum Item {
     Text(Arc<Galley>),
     Key(Arc<Galley>),
     Dot,
+    Icon(Icon),
     Progress(f32),
 }
 
@@ -50,7 +54,8 @@ impl<'a> Look<'a> {
             key_font,
             host: host.unwrap_or(theme.red()),
             padding: (size * 0.8).round(),
-            dot: size * 0.5,
+            dot: size * 0.55,
+            icon: (size * 1.2).round(),
             dot_gap: size * 0.45,
             progress: vec2(size * 5., (size * 0.4).round()),
             key_padding: size * 0.35,
@@ -62,11 +67,12 @@ impl<'a> Look<'a> {
         match tone {
             Tone::Normal => theme.foreground,
             Tone::Dim => theme.dim(),
-            Tone::Separator => theme.shade(0.35),
+            Tone::Separator => theme.surface(0.6),
             Tone::Accent => theme.accent,
-            Tone::Directory => theme.readable(theme.ansi[12]),
+            Tone::Running => theme.readable(theme.running),
+            Tone::Directory => theme.secondary,
             Tone::Good => theme.readable(theme.green()),
-            Tone::Bad => theme.readable(theme.red()),
+            Tone::Bad => theme.failure,
             Tone::Warning => theme.readable(theme.yellow()),
             Tone::Host => theme.readable(self.host),
         }
@@ -104,6 +110,7 @@ impl<'a> Look<'a> {
                 (text(key, &self.key_font) + 2. * self.key_padding + self.dot_gap, 0.)
             },
             Content::Dot => (self.dot + self.dot_gap, 0.),
+            Content::Icon(icon) => (icon.size(self.icon).x + self.dot_gap, 0.),
             Content::Progress(_) => (self.progress.x, 0.),
         }
     }
@@ -126,7 +133,7 @@ impl<'a> Look<'a> {
             Item::Key(galley) => {
                 let size = galley.size() + 2. * vec2(self.key_padding, 1.);
                 let key = Rect::from_min_size(pos2(rect.min.x, y - size.y / 2.), size);
-                let border = Stroke::new(1., self.theme.shade(0.25));
+                let border = Stroke::new(1., self.theme.border());
                 painter.rect(key, 3., self.theme.background, border, StrokeKind::Inside);
                 painter.galley(key.min + vec2(self.key_padding, 1.), galley, color);
             },
@@ -134,9 +141,14 @@ impl<'a> Look<'a> {
                 let radius = self.dot / 2.;
                 painter.circle_filled(pos2(rect.min.x + radius, y), radius, color);
             },
+            Item::Icon(icon) => {
+                let size = icon.size(self.icon);
+                let corner = pos2(rect.min.x, y - size.y / 2.);
+                icon.paint(painter, Rect::from_min_size(corner, size), color);
+            },
             Item::Progress(progress) => {
                 let track = Rect::from_center_size(rect.center(), self.progress);
-                painter.rect_filled(track, track.height() / 2., self.theme.shade(0.2));
+                painter.rect_filled(track, track.height() / 2., self.theme.surface(0.3));
                 let done = track.with_max_x(track.min.x + track.width() * progress);
                 painter.rect_filled(done, track.height() / 2., color);
             },
@@ -165,7 +177,6 @@ pub fn show(
             ui.allocate_rect(area, Sense::empty());
             let painter = ui.painter().with_clip_rect(area);
 
-            painter.rect_filled(area, 0., frame.theme.shade(0.07));
             let is_production = model.production.is_some();
             if is_production {
                 painter.rect_filled(area, 0., frame.theme.red().gamma_multiply(0.22));
@@ -175,22 +186,24 @@ pub fn show(
             // Negative if even the narrowest one is too wide.
             let mut spare = area.width() - look.bar_width(&painter, &bar);
 
-            let border = Stroke::new(1., frame.theme.shade(0.2));
+            let border = Stroke::new(1., frame.theme.border());
+            let separator = area.y_range().shrink((area.height() * 0.25).round());
             let widths = bar.right.iter().map(|segment| look.segment_width(&painter, segment));
             let right_start = area.max.x - widths.sum::<f32>();
             let mut x = area.min.x;
-            for segment in &bar.left {
+            for (index, segment) in bar.left.iter().enumerate() {
+                if index > 0 {
+                    painter.vline(x - 0.5, separator, border);
+                }
                 let right = show_segment(ui, &painter, &look, area, segment, x, &mut spare);
                 used = used.take().or(right.1);
                 x = right.0;
-                // The groups are next to each other if there is no room to spare, one line will do.
-                if x < right_start - look.padding {
-                    painter.vline(x - 0.5, area.y_range(), border);
-                }
             }
             let mut x = right_start.max(x);
-            for segment in &bar.right {
-                painter.vline(x + 0.5, area.y_range(), border);
+            for (index, segment) in bar.right.iter().enumerate() {
+                if index > 0 {
+                    painter.vline(x + 0.5, separator, border);
+                }
                 let right = show_segment(ui, &painter, &look, area, segment, x, &mut 0.);
                 used = used.take().or(right.1);
                 x = right.0;
@@ -278,6 +291,7 @@ fn show_segment(
                     Item::Key(look.text(painter, key, &look.key_font, f32::INFINITY))
                 },
                 Content::Dot => Item::Dot,
+                Content::Icon(icon) => Item::Icon(*icon),
                 Content::Progress(progress) => Item::Progress(*progress),
             };
             if hovered && let Item::Text(galley) = &item {

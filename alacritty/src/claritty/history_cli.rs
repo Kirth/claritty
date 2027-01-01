@@ -25,7 +25,8 @@ pub struct HistoryOptions {
     ///
     /// Words must all occur in the command line. Quote phrases for the shell as well: '"cargo
     /// test"'. Exclude words with '!word', or with -word behind `--`. Filters are exit:, dir:,
-    /// host:, branch:, in:, via:, as:, since:, before:, took: and out:, see SEARCH SYNTAX in alacritty(5).
+    /// host:, branch:, in:, via:, as:, is:, time:, since:, before:, took: and out:, see SEARCH
+    /// SYNTAX in alacritty(5).
     pub text: Vec<String>,
 
     /// Only commands that failed (non-zero exit status).
