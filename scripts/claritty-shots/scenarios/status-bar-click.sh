@@ -7,18 +7,18 @@ bar_setup
 
 run_in_term "cd ~/Computer/it\\'s\\ here/alacritty"
 wait_for_input
-bar_move 135
+bar_move 155
 sleep_ms 400
 shot hover                             # 01
 
 # A parent directory, right away.
 PROMPTS_SEEN=$(prompt_count)
-bar_click 135
+bar_click 155
 ran 'cd ..'
 cwd_is "$HOME_DIR/Computer/it's here"
 wait_for_input
 PROMPTS_SEEN=$(prompt_count)
-bar_click 15
+bar_click 35
 ran 'cd ../..'
 cwd_is "$HOME_DIR"
 
@@ -28,7 +28,7 @@ run_in_term clear
 wait_for_input
 type_text 'echo '
 PROMPTS_SEEN=$(prompt_count)
-bar_click 48
+bar_click 68
 pasted 'echo cd ..'
 sleep_ms 300
 nothing_ran
@@ -40,13 +40,13 @@ cwd_is "$HOME_DIR/demo/src"
 # And not while something runs.
 start_in_term 'sleep 2'
 sleep_ms 700
-bar_click 48
+bar_click 68
 wait_for_prompt
 cwd_is "$HOME_DIR/demo/src"
 
 # Menu of a directory.
 wait_for_input
-bar_click 48 3
+bar_click 68 3
 sleep_ms 400
 shot menu                              # 03
 PROMPTS_SEEN=$(prompt_count)

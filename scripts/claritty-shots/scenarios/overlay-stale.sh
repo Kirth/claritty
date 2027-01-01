@@ -41,6 +41,18 @@ key BackSpace BackSpace BackSpace
 sleep_ms 300
 key Down
 complete palette-selection
+key ctrl+f
+complete palette-menu
+key Right Down
+complete palette-menu-next
+key Return
+sleep_ms 300
+complete palette-filtered
+key alt+e
+sleep_ms 300
+key F1
+complete palette-cheat-sheet
+key Escape
 key Tab
 complete palette-output
 key Escape

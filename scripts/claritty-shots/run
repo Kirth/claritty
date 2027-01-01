@@ -161,6 +161,12 @@ EOF
       [ "$shell_variant" != rprompt ] || echo "RPROMPT='%F{yellow}right %?%f'" >> "$HOME_DIR/.zshrc" ;;
     *) fail "unknown shell $shell" ;;
   esac
+  # `#@colors default` for the colors Claritty has without a configuration.
+  default_colors=
+  if grep -q '^#@colors *default' "$HERE/scenarios/$SCENARIO.sh"; then
+    default_colors=$STATE/alacritty.toml
+    awk '/^\[/ { skip = /^\[colors[].]/ } !skip' "$HERE/alacritty.toml" > "$default_colors"
+  fi
   opts=(
     -o "window.dimensions.columns=$GRID_COLS" -o "window.dimensions.lines=$GRID_LINES"
     -o "terminal.shell=$shell_config"
@@ -192,7 +198,7 @@ EOF
         GBM_BACKENDS_PATH="$GBM_BACKENDS_PATH" LIBGL_ALWAYS_SOFTWARE=1 \
         CLARITTY_SHOTS_STATE="$STATE" RUST_BACKTRACE=1 \
         $(be_env) \
-        "$bin" --ref-test --config-file "$HERE/alacritty.toml" \
+        "$bin" --ref-test --config-file "${default_colors:-$HERE/alacritty.toml}" \
         --working-directory "$demo" -v "${opts[@]}"
     ) >>"$STATE/alacritty.log" 2>&1 &
     ALACRITTY_PID=$!

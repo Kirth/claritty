@@ -158,7 +158,10 @@ key ctrl+a BackSpace
 type_text 'dir:foo1'
 shot chip-custom                       # 23
 key ctrl+a BackSpace
-click_cell 19 4
+click_cell 19 5
+sleep_ms 200
+# From `any` up to `failed`.
+key Up Return
 failed=$(cd "$demo" && claritty_history --json --here exit:fail | jq -r .id | xargs)
 wait_until "the failed commands after a click" _palette_shows "$failed"
 shot chip-clicked                      # 24

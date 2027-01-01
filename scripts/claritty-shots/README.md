@@ -68,6 +68,7 @@ Optional header lines, read before Alacritty starts:
 
     #@size 120x40                       grid size (default 100x30)
     #@option window.opacity=0.9         any `alacritty -o` option, repeatable
+    #@colors default                    Claritty's own colors, not those of `alacritty.toml`
     #@shell zsh                         zsh instead of bash, with the shell integration that Claritty
                                         loads by itself; `#@shell zsh rprompt` has a right prompt too
     #@scale 2                           whole-number scale factor (X11 only, skipped on Wayland;

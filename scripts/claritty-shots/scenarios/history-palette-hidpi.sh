@@ -10,7 +10,10 @@ key ctrl+shift+r
 shot open                              # 01
 type_text line
 shot query                             # 02
-click_cell 14 3
+click_cell 19 4
+sleep_ms 200
 shot chip-clicked                      # 03
+"$HERE/compare" "$OUT_DIR/02-query.png" "$OUT_DIR/03-chip-clicked.png" >/dev/null && fail 'no menu opened'
+key Escape
 key Escape
 close_terminal
