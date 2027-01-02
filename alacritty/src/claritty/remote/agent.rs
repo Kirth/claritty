@@ -52,10 +52,20 @@ pub fn command_line() -> &'static str {
     LINE.get_or_init(|| command_line_of(AGENT))
 }
 
-pub fn command_line_of(agent: &str) -> String {
+/// The agent without comments and indentation.
+pub fn source() -> &'static str {
+    static SOURCE: OnceLock<String> = OnceLock::new();
+    SOURCE.get_or_init(|| condensed(AGENT))
+}
+
+fn condensed(agent: &str) -> String {
     let lines = agent.lines().enumerate();
     let lines = lines.filter(|(i, line)| *i == 0 || !line.trim_start().starts_with('#'));
-    let agent: String = lines.flat_map(|(_, line)| [line.trim_start_matches(' '), "\n"]).collect();
+    lines.flat_map(|(_, line)| [line.trim_start_matches(' '), "\n"]).collect()
+}
+
+pub fn command_line_of(agent: &str) -> String {
+    let agent = condensed(agent);
     let mut encoder = GzBuilder::new().write(Vec::new(), Compression::best());
     let packed = encoder.write_all(agent.as_bytes()).and_then(|()| encoder.finish());
     // Writing to memory does not fail.
@@ -328,7 +338,8 @@ impl Agent {
     /// What `kubectl` prints.
     pub fn kubectl(&mut self, query: &KubeQuery) -> Result<Vec<u8>> {
         let config = query.config.as_deref().unwrap_or("-");
-        let mut request = format!("kubectl {} {} {}", query.max, query.program, word(config.as_bytes()));
+        let mut request =
+            format!("kubectl {} {} {}", query.max, query.program, word(config.as_bytes()));
         for argument in &query.arguments {
             // An empty one would not be a word.
             if argument.is_empty() || argument.contains('\0') {

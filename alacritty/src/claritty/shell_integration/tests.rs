@@ -26,6 +26,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use super::*;
 
 mod completion;
+mod containers;
 mod production;
 mod prompt;
 mod remote;

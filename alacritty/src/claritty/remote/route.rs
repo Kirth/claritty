@@ -9,7 +9,12 @@
 //!   agent of ssh is never forwarded to those.
 //! - Once connected, the machine has to have the name that the shell reported.
 //!
+//! The last step can be into a [container](super::container) instead.
+//!
 //! Nothing is ever asked: `BatchMode` makes ssh give up if it would.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
 
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::blocks::Block;
@@ -17,6 +22,7 @@ use alacritty_terminal::term::scopes::Scope;
 use claritty_core::ScopeKind;
 
 use super::agent;
+use super::container::Container;
 use super::transport::Program;
 
 /// Most machines on the way.
@@ -90,6 +96,7 @@ struct Hop {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Route {
     hops: Vec<Hop>,
+    container: Option<Container>,
     /// What the destination calls itself.
     pub host: String,
 }
@@ -100,15 +107,18 @@ impl Route {
         let host = block.host.clone().filter(|host| !host.is_empty());
         let host = host.ok_or("the host did not say its name")?;
         let scope = terminal.scope(block.scope).ok_or("it is not known where the shell is")?;
-        Ok(Self { hops: Self::hops(terminal, scope)?, host })
+        let (hops, container) = Self::way(terminal, scope)?;
+        Ok(Self { hops, container, host })
     }
 
     /// Whether the shell this leads to is still running in the terminal.
     pub fn is_open<T>(&self, terminal: &Term<T>) -> bool {
         let mut scope = Some(terminal.current_scope());
         while let Some(current) = scope {
-            let is_it = current.kind == ScopeKind::Ssh
-                && Self::hops(terminal, current).is_ok_and(|hops| hops == self.hops);
+            let is_it = current.is_remote()
+                && Self::way(terminal, current).is_ok_and(|(hops, container)| {
+                    hops == self.hops && container == self.container
+                });
             if is_it {
                 return true;
             }
@@ -117,8 +127,11 @@ impl Route {
         false
     }
 
-    /// Machines on the way to a shell.
-    fn hops<T>(terminal: &Term<T>, scope: &Scope) -> Result<Vec<Hop>, String> {
+    /// Machines on the way to a shell, and the container it is in.
+    fn way<T>(
+        terminal: &Term<T>,
+        scope: &Scope,
+    ) -> Result<(Vec<Hop>, Option<Container>), String> {
         let mut scopes = Vec::new();
         let mut scope = Some(scope);
         while let Some(current) = scope {
@@ -128,14 +141,16 @@ impl Route {
                 return Err("too many shells within each other".into());
             }
         }
-        let is_ssh = |scope: &&Scope| scope.kind == ScopeKind::Ssh;
-        let last = scopes.iter().position(is_ssh).ok_or("not reached with ssh")?;
-        if scopes[..last].iter().any(|scope| scope.is_remote()) {
-            return Err("only possible with ssh".into());
+        let last = scopes.iter().position(|scope| scope.is_remote());
+        let last = last.ok_or("not reached with ssh")?;
+        let container = matches!(scopes[last].kind, ScopeKind::Kube | ScopeKind::Docker);
+        // Others in there cannot be told from the one who opened it.
+        if container && scopes[..last].iter().any(|scope| matches!(scope.kind, ScopeKind::Sudo | ScopeKind::Su)) {
+            return Err("only possible for the user it was opened with".into());
         }
 
         let mut hops = Vec::new();
-        for scope in scopes[last..].iter().rev() {
+        for scope in scopes[last + usize::from(container)..].iter().rev() {
             match scope.kind {
                 ScopeKind::Ssh if scope.is_inferred || scope.is_uncertain => {
                     return Err("it is not known where the shell is".into());
@@ -149,12 +164,24 @@ impl Route {
         if hops.len() > MAX_HOPS {
             return Err("too many hosts on the way".into());
         }
-        Ok(hops)
+        let container = match container {
+            true => Some(Container::of(terminal, scopes[last], hops.is_empty())?),
+            false => None,
+        };
+        Ok((hops, container))
     }
 
-    /// The program that starts an agent there. `ssh` is the command line of the running process.
-    pub fn program(&self, ssh: &[String]) -> Result<Program, String> {
-        self.program_for(ssh, agent::command_line())
+    /// The program that starts an agent there. `running` is the process in the terminal.
+    pub fn program(&self, running: &Running) -> Result<Program, String> {
+        match &self.container {
+            None => self.program_for(&running.words, agent::command_line()),
+            Some(container) if self.hops.is_empty() => container.program(running, &self.host),
+            Some(container) => {
+                let program =
+                    self.program_for(&running.words, &container.command_line(&self.host)?)?;
+                Ok(Program { input: Container::input(), ..program })
+            },
+        }
     }
 
     fn program_for(&self, ssh: &[String], agent: &str) -> Result<Program, String> {
@@ -176,7 +203,7 @@ impl Route {
         words.extend(OPTIONS.map(Into::into));
         words.extend(first.options);
         words.extend(["--".into(), first.destination, command]);
-        Ok(Program { command: words })
+        Ok(Program { command: words, ..Default::default() })
     }
 }
 
@@ -184,7 +211,7 @@ impl Route {
 impl Route {
     /// One that leads to a machine with some name, for transports that do not use it.
     pub fn to(host: &str) -> Self {
-        Self { hops: vec![Hop { host: host.into(), user: None, port: None }], host: host.into() }
+        Self { hops: vec![Hop { host: host.into(), user: None, port: None }], container: None, host: host.into() }
     }
 
     /// Runs something else there.
@@ -200,7 +227,7 @@ impl Route {
         };
         let hops: Vec<_> = hops.iter().map(hop).collect();
         let host = hops.last().unwrap().host.clone();
-        Self { hops, host }
+        Self { hops, container: None, host }
     }
 }
 
@@ -225,7 +252,7 @@ fn is_name(name: &str, special: &str) -> bool {
 }
 
 /// Quote a word for any shell. Unlike for a prompt, it is always the same.
-fn quote(word: &str) -> String {
+pub fn quote(word: &str) -> String {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_=./:".contains(c);
     if !word.is_empty() && word.chars().all(is_plain) {
         return word.into();
@@ -297,9 +324,20 @@ impl Ssh {
     }
 }
 
-/// Command line of the process in the foreground of the terminal that a shell runs in.
+/// A process.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Running {
+    /// Its command line.
+    pub words: Vec<String>,
+    pub environment: Vec<(OsString, OsString)>,
+    pub directory: Option<PathBuf>,
+}
+
+/// The process in the foreground of the terminal that a shell runs in.
 #[cfg(target_os = "linux")]
-pub fn foreground_command(shell: u32) -> Option<Vec<String>> {
+pub fn foreground_command(shell: u32) -> Option<Running> {
+    use std::os::unix::ffi::OsStringExt;
+
     let stat = std::fs::read_to_string(format!("/proc/{shell}/stat")).ok()?;
     // The name of the program can have anything in it.
     let group: i32 = stat.rsplit_once(')')?.1.split_whitespace().nth(5)?.parse().ok()?;
@@ -308,17 +346,31 @@ pub fn foreground_command(shell: u32) -> Option<Vec<String>> {
     let mut words: Vec<String> = words.collect();
     // Each of them ends with a zero.
     words.pop();
-    Some(words)
+    let environment = std::fs::read(format!("/proc/{group}/environ")).unwrap_or_default();
+    let environment = environment.split(|byte| *byte == 0).filter_map(|variable| {
+        let separator = variable.iter().position(|byte| *byte == b'=').filter(|at| *at > 0)?;
+        let (name, value) = (&variable[..separator], &variable[separator + 1..]);
+        Some((OsString::from_vec(name.to_vec()), OsString::from_vec(value.to_vec())))
+    });
+    let environment = environment.collect();
+    let directory = std::fs::read_link(format!("/proc/{group}/cwd")).ok();
+    Some(Running { words, environment, directory })
 }
 
 /// Without a way to look at other processes there are no connections.
 #[cfg(not(target_os = "linux"))]
-pub fn foreground_command(_: u32) -> Option<Vec<String>> {
+pub fn foreground_command(_: u32) -> Option<Running> {
     None
 }
 
 #[cfg(test)]
 mod tests {
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::term::Config;
+    use alacritty_terminal::term::test::TermSize;
+    use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+    use claritty_core::production::Rules;
+
     use super::*;
 
     fn words(line: &str) -> Vec<String> {
@@ -355,9 +407,13 @@ mod tests {
 
     #[test]
     fn programs() {
-        let mut route = Route { hops: vec![hop("jump-1", Some("me"), Some(22))], host: "a".into() };
+        let mut route = Route {
+            hops: vec![hop("jump-1", Some("me"), Some(22))],
+            container: None,
+            host: "a".into(),
+        };
         let ssh = words("ssh -A jump-1 exec sh");
-        let Program { command } = route.program_for(&ssh, "it's $x").unwrap();
+        let Program { command, .. } = route.program_for(&ssh, "it's $x").unwrap();
         assert_eq!(command[0], "ssh");
         assert_eq!(command[1..=OPTIONS.len()], OPTIONS);
         assert_eq!(command[OPTIONS.len() + 1..], ["-A", "--", "jump-1", "it's $x"]);
@@ -365,15 +421,79 @@ mod tests {
         assert!(route.program_for(&words("cat file"), "x").is_err());
 
         route.hops.push(hop("host2", Some("you"), Some(2222)));
-        let Program { command } = route.program_for(&ssh, "it's $x").unwrap();
+        let Program { command, .. } = route.program_for(&ssh, "it's $x").unwrap();
         let last = command.last().unwrap();
         let expected =
             format!(r"exec ssh {} -l you -p 2222 -- host2 'it'\''s $x'", OPTIONS.join(" "));
         assert_eq!(*last, expected);
         // Two hops still fit into what servers take.
-        let Program { command } = route.program(&ssh).unwrap();
+        let running = Running { words: ssh.clone(), ..Default::default() };
+        let Program { command, .. } = route.program(&running).unwrap();
         println!("{} bytes", command.last().unwrap().len());
         assert!(command.last().unwrap().len() < 8000);
+
+        // A container on the last one.
+        route.container = Some(Container::docker_named("app"));
+        let Program { command, input, .. } = route.program(&running).unwrap();
+        let last = command.last().unwrap();
+        assert!(last.contains(" -- host2 'exec docker exec -i app sh -c '"), "{last}");
+        assert_eq!(input, agent::source().as_bytes());
+    }
+
+    /// What there is for the last prompt after these sequences, each one `OSC 133 ; P ; k=scope ; …`.
+    fn route_to(scopes: &[&str], production: Rules) -> Result<Route, String> {
+        let config = Config { production: production.into(), ..Default::default() };
+        let mut term = Term::new(config, &TermSize::new(80, 20), VoidListener);
+        let mut parser = Processor::<StdSyncHandler>::new();
+        let prompt = "\x1b]133;A\x07$ \x1b]133;B\x07";
+        let mut text = format!("\x1b]133;P;k=scope;here=id=root&shell=zsh\x07{prompt}");
+        for (id, facts) in scopes.iter().enumerate() {
+            text += &format!("command\r\n\x1b]133;C;cmdline_url=command\x07\x1b]133;P;k=scope;enter=id={id}&{facts}\x07");
+            text += &format!("\x1b]133;P;k=scope;up=id={id}\x07\x1b]133;P;k=scope;here=id={id}&shell=sh\x07");
+            text += &format!("\x1b]7;file://inside/\x07{prompt}");
+        }
+        parser.advance(&mut term, text.as_bytes());
+        let block = term.blocks().active().unwrap();
+        let route = Route::of(&term, block)?;
+        assert!(route.is_open(&term));
+        Ok(route)
+    }
+
+    #[test]
+    fn to_containers() {
+        let rules = || Rules {
+            hosts: vec!["prod-*".into()],
+            kube_contexts: vec!["prod-*".into()],
+            ..Default::default()
+        };
+        let pod = "kind=kube&pod=web-0&ns=shop&context=dev";
+        let route = route_to(&[pod], rules()).unwrap();
+        assert!(route.hops.is_empty());
+        assert_eq!(route.container, Some(Container::pod_named("web-0", "dev", Some("shop"), None)));
+        let app = "kind=docker&name=docker&container=app";
+        assert!(route_to(&[app], rules()).is_ok());
+        let ssh = "kind=ssh&host=jump-1";
+        let route = route_to(&[ssh, "kind=kube&pod=web-0&context=dev"], rules()).unwrap();
+        assert_eq!((route.hops.len(), route.container.is_some()), (1, true));
+
+        let refused = |scopes: &[&str]| route_to(scopes, rules()).unwrap_err();
+        let production = "kind=kube&pod=web-0&ns=shop&context=prod-eu";
+        assert_eq!(refused(&[production]), "this is production");
+        assert_eq!(refused(&["kind=ssh&host=prod-1", app]), "this is production");
+        assert!(route_to(&[production], Rules::default()).is_ok());
+        // Another user, another container, and things that are not known.
+        for scopes in [
+            &[pod, "kind=su&user=me"][..],
+            &["kind=sudo", pod],
+            &[pod, app],
+            &[pod, ssh],
+            &["kind=kube&pod=web-0"],
+            &["kind=kube&pod=-web&context=dev"],
+            &["kind=docker&name=docker&container=-app"],
+            &["kind=docker&name=evil&container=app"],
+        ] {
+            refused(scopes);
+        }
     }
 
     #[test]

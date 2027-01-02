@@ -16,7 +16,7 @@ use super::transport::Program;
 mod agent;
 mod files;
 mod session;
-mod ssh;
+pub mod ssh;
 
 /// What the agent may use, besides a shell.
 const TOOLS: [&str; 30] = [
@@ -160,7 +160,7 @@ impl Host {
             format!("echo hello from {}; {}", self.name, command_line_of(&source)),
         ];
         assert!(words[8].contains(NONCE));
-        Program { command: words.into() }
+        Program { command: words.into(), ..Default::default() }
     }
 
     pub fn connect(&self) -> Agent {

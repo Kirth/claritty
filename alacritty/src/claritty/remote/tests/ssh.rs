@@ -7,27 +7,44 @@ use tempfile::TempDir;
 
 use super::super::agent::Agent;
 use super::super::channel::is_final;
-use super::super::route::Route;
+use super::super::route::{Route, Running};
 use super::super::session::{News, Phase, Session};
 
-struct There {
-    route: Route,
-    ssh: Vec<String>,
+pub struct There {
+    pub route: Route,
+    pub running: Running,
+    /// What runs a program in a container from here, instead of ssh.
+    pub outside: Option<Vec<String>>,
 }
 
 impl There {
     /// Run a command, as somebody else over there.
     fn run(&self, command: &str) -> String {
-        // The login shell can be any.
-        let words = self.route.command(&self.ssh, &format!("exec sh -c '{command}'")).command;
+        let words = match &self.outside {
+            Some(outside) => {
+                let mut words = outside.clone();
+                words.extend(["sh", "-c", command].map(Into::into));
+                words
+            },
+            // The login shell can be any.
+            None => {
+                let command = format!("exec sh -c '{command}'");
+                self.route.command(&self.running.words, &command).command
+            },
+        };
         let output = Command::new(&words[0]).args(&words[1..]).output().unwrap();
         assert!(output.status.success(), "{command}: {output:?}");
         String::from_utf8(output.stdout).unwrap()
     }
 
     fn connect(&self) -> Result<Agent, String> {
-        Agent::connect(&self.route.program(&self.ssh)?, &mut |_| ()).map_err(|err| err.to_string())
+        Agent::connect(&self.route.program(&self.running)?, &mut |_| ()).map_err(|err| err.to_string())
     }
+}
+
+fn over_ssh(hops: &[&str], ssh: Vec<String>) -> There {
+    let running = Running { words: ssh, ..Default::default() };
+    There { route: Route::through(hops), running, outside: None }
 }
 
 /// Save something and do what follows from it.
@@ -46,7 +63,7 @@ fn go_on(agent: &mut Agent, session: &mut Session) -> Vec<News> {
     news
 }
 
-fn edit(there: &There) {
+pub fn edit(there: &There) {
     let mut agent = there.connect().unwrap();
     println!("      {:?}", agent.hello);
     assert_eq!(agent.hello.host.split('.').next(), Some(there.route.host.as_str()));
@@ -148,7 +165,7 @@ fn real_ssh() {
             ssh.extend(["-p".into(), "2222".into()]);
         }
         ssh.push(hops[0].into());
-        let there = There { route: Route::through(hops), ssh };
+        let there = over_ssh(hops, ssh);
         let start = Instant::now();
         let result = std::panic::catch_unwind(|| match kind {
             "ok" => edit(&there),
@@ -173,7 +190,7 @@ fn real_ssh() {
     let hop = routes.lines().find_map(|line| line.strip_prefix("ok ")).unwrap();
     let hop = hop.split(' ').next().unwrap();
     let ssh = ["ssh", "-o", "StrictHostKeyChecking=yes", hop].map(Into::into).to_vec();
-    let reason = There { route: Route::through(&[hop]), ssh }.connect().unwrap_err();
+    let reason = over_ssh(&[hop], ssh).connect().unwrap_err();
     assert!(is_final(&reason), "{reason}");
     println!("ok    unknown key: {reason}");
 }

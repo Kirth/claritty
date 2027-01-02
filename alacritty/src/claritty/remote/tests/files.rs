@@ -362,7 +362,7 @@ fn connections_that_fail() {
         fn open(&self, nonce: &str) -> io::Result<Pipe> {
             self.0.fetch_add(1, Ordering::Relaxed);
             let command = ["sh", "-c", self.1].map(Into::into).into();
-            Program { command }.open(nonce)
+            Program { command, ..Default::default() }.open(nonce)
         }
     }
 
@@ -427,7 +427,7 @@ fn hostile_answers() {
             "printf 'claritty-agent 1 @NONCE@ sha256 stat 0 x\\n'; while read -r l; do printf '{answer}\\n'; done"
         );
         let command = ["sh", "-c", &script].map(Into::into).into();
-        let transport = Box::new(Program { command });
+        let transport = Box::new(Program { command, ..Default::default() });
         let channel = window.files.add_channel(Route::to("x"), transport, Duration::from_secs(9));
         window.files.get(&channel, Window::place(), "/x".into(), Purpose::Open(None));
         channel.wait();

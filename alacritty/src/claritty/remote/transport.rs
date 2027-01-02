@@ -3,10 +3,12 @@
 //! Everything here blocks, but never for longer than [`IDLE`] without any progress, and only on the
 //! thread of a [channel](super::channel).
 
+use std::ffi::OsString;
 use std::fmt::Debug;
 use std::io;
 #[cfg(unix)]
 use std::io::{ErrorKind, Read, Write};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,10 +29,15 @@ pub trait Transport: Send + Debug {
 }
 
 /// Runs a program that has the agent on its input and output, like `ssh`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Program {
     /// Program and arguments. What [`NONCE`](super::agent::NONCE) stands for is replaced.
     pub command: Vec<String>,
+    /// What it gets first.
+    pub input: Vec<u8>,
+    /// All of its environment, `None` for that of this process.
+    pub environment: Option<Vec<(OsString, OsString)>>,
+    pub directory: Option<PathBuf>,
 }
 
 /// Ends the connection from any thread.
@@ -78,6 +85,12 @@ impl Transport for Program {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // Not reached by signals for what runs in the terminal Claritty was started from.
         command.process_group(0);
+        if let Some(environment) = &self.environment {
+            command.env_clear().envs(environment.iter().cloned());
+        }
+        if let Some(directory) = &self.directory {
+            command.current_dir(directory);
+        }
         // No window that asks for a password either.
         command.env("SSH_ASKPASS_REQUIRE", "never");
         let mut child = command.spawn()?;
@@ -105,7 +118,11 @@ impl Transport for Program {
         })?;
         let (buffer, position) = (Vec::new(), 0);
         let input = Some(input);
-        Ok(Pipe { input, output, errors, buffer, position, stopper, idle: IDLE })
+        let mut pipe =
+            Pipe { input, output, errors, buffer, position, stopper, idle: IDLE };
+        // If it is gone already, it said why.
+        let _ = pipe.write(&self.input);
+        Ok(pipe)
     }
 }
 

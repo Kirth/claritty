@@ -301,8 +301,8 @@ impl Files {
             let settings = state.settings.as_ref().filter(|settings| settings.is_enabled);
             (state.shell, settings.ok_or("")?.idle)
         };
-        let ssh = shell.and_then(foreground_command);
-        let transport = route.program(&ssh.ok_or("there is no ssh running in the terminal")?)?;
+        let running = shell.and_then(foreground_command);
+        let transport = route.program(&running.unwrap_or_default())?;
         Ok(self.add_channel(route.clone(), Box::new(transport), idle))
     }
 

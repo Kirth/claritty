@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 pub mod agent;
 pub mod channel;
+pub mod container;
 pub mod diff;
 pub mod files;
 pub mod look;
