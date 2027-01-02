@@ -88,6 +88,7 @@ use crate::term::scopes::{Integration, MAX_OPEN_SCOPES, Name, Scope, Scopes, Sur
 use crate::term::{Term, TermMode};
 use crate::vte::ansi::Handler;
 
+mod plain;
 mod typed;
 
 pub use typed::TypedLine;
@@ -375,6 +376,12 @@ pub(super) struct Active {
     /// When the command started (`C`).
     started: Option<Instant>,
 
+    /// Where the input started, if it is only a guess that the command did.
+    guessed_from: Option<Option<(usize, Column)>>,
+
+    /// The command has several lines, and the shell does not say what it is.
+    is_continued: bool,
+
     /// Whether the command line was read back from the screen, as the shell did not report it.
     read_back: bool,
 
@@ -465,6 +472,9 @@ pub struct Blocks {
     text_bytes: usize,
 
     burst: Burst,
+
+    /// For shells that do not say when a command starts.
+    enters: plain::Enters,
 }
 
 impl Blocks {
@@ -487,6 +497,7 @@ impl Blocks {
             prune_threshold: MIN_PRUNE_THRESHOLD,
             text_bytes: 0,
             burst: Burst::default(),
+            enters: Default::default(),
         }
     }
 
@@ -582,6 +593,8 @@ impl Blocks {
             has_context: false,
             started: None,
             read_back: false,
+            guessed_from: None,
+            is_continued: false,
             has_inner_blocks: false,
             continuation: None,
             output_end: None,
@@ -1431,6 +1444,7 @@ impl<T: EventListener> Term<T> {
             ShellMark::PromptStart => self.prompt_start(),
             ShellMark::InputStart => self.input_start(),
             ShellMark::ContextRow => self.context_row(),
+            ShellMark::Continuation => self.continuation(),
             ShellMark::Environment(environment) => self.set_environment(environment),
             ShellMark::RightPromptStart => self.right_prompt_start(),
             ShellMark::RightPromptEnd => self.right_prompt_end(),
@@ -1593,6 +1607,8 @@ impl<T: EventListener> Term<T> {
         let screen_lines = self.screen_lines();
         let Some(active) = &mut self.blocks.active else { return };
         active.behind_input = text_behind(&self.grid, cursor);
+        active.is_continued = false;
+        self.blocks.enters.prompt();
         active.input_start = if active.prompt_erased {
             None
         } else {
@@ -1638,8 +1654,14 @@ impl<T: EventListener> Term<T> {
 
         let Some(id) = self.blocks.active.as_ref().map(|active| active.id) else { return };
 
+        let is_continued = self.blocks.active.as_ref().is_some_and(|active| active.is_continued);
         let read_back = command.is_none();
-        let command = command.or_else(|| self.read_back_command(id));
+        let command = match command {
+            // The prompts of the other lines are in there.
+            None if is_continued => None,
+            None => self.read_back_command(id),
+            command => command,
+        };
         // Leading spaces stay: they are how a command is kept out of the history.
         let command = command.map(|command| {
             let command = command.trim_start_matches(['\n', '\r']).trim_end();
@@ -1676,6 +1698,8 @@ impl<T: EventListener> Term<T> {
             active.read_back = read_back;
             active.input_start = None;
             active.output_end = None;
+            active.guessed_from = None;
+            active.is_continued = false;
         }
 
         let capture_limit = self.blocks.capture_limit;
@@ -1739,9 +1763,10 @@ impl<T: EventListener> Term<T> {
                     self.continue_header();
                 }
             },
-            ScopeMark::Here { id, shell, guards } => {
+            ScopeMark::Here { id, shell, guards, starts } => {
                 self.shell_reported(id.clone(), shell, alt_screen);
                 self.blocks.scopes.top_mut().scope.set_guards(&id, guards);
+                self.blocks.scopes.top_mut().scope.is_plain = !starts;
             },
             ScopeMark::Ready { id, will_report, shell } => {
                 let index = self.blocks.scopes.position(&id).filter(|index| *index > 0);

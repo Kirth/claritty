@@ -299,6 +299,14 @@ impl<T> Term<T> {
     ///
     /// Shells with the integration ask on their own. For others all there is to go by are the keys.
     pub fn guard_key(&mut self, key: GuardKey<'_>) -> bool {
+        let is_held = self.holds_key(key);
+        if !is_held {
+            self.plain_key(key);
+        }
+        is_held
+    }
+
+    fn holds_key(&mut self, key: GuardKey<'_>) -> bool {
         if !self.config.production.is_active() {
             return false;
         }
@@ -349,12 +357,20 @@ impl<T> Term<T> {
 
     /// Text is pasted. Returns whether it must not get to the shell, which would run it at once.
     pub fn guard_paste(&mut self, text: &str) -> bool {
+        let is_held = self.holds_paste(text);
+        if !is_held {
+            self.plain_paste(text);
+        }
+        is_held
+    }
+
+    fn holds_paste(&mut self, text: &str) -> bool {
         if !self.config.production.is_active() {
             return false;
         }
         // Bound to a key, or to run what was put at the prompt.
         if matches!(text, "\r" | "\n") {
-            return self.guard_key(GuardKey::Enter);
+            return self.holds_key(GuardKey::Enter);
         }
         self.forget_confirmed_rest();
         let is_run = text.contains(['\n', '\r']) && !self.mode.contains(TermMode::BRACKETED_PASTE);

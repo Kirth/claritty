@@ -94,6 +94,9 @@ pub struct Scope {
     /// The same, and there is no reason to doubt it.
     pub(super) guards: bool,
 
+    /// The shell does not say when a command starts.
+    pub(super) is_plain: bool,
+
     /// Enter was pressed in it before the shell said that it asks. Whoever says so later may be a file
     /// that is printed.
     pub(super) is_opaque: bool,
@@ -160,6 +163,7 @@ impl Scope {
             entered_at: SystemTime::now(),
             asks: false,
             guards: false,
+            is_plain: false,
             is_opaque: false,
             commands: 0,
             failures: 0,

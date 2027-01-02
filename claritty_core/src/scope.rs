@@ -17,6 +17,7 @@
 //! - `here`: the shell of the scope `id` is about to show a prompt. Scopes started from it are left
 //!   at that point, no matter what. `shell` is its name, and `guard=1` says that it asks before it
 //!   runs anything, see [`production`](crate::production).
+//!   With `starts=0` it does not say when a command starts (`C`), which is then up to the terminal.
 //! - `ready`: the integration that was sent along with a connection arrived on the other side, for the
 //!   scope `id`. `si` is `0` if the shell there does not load it, `shell` is its name.
 //! - `ask`: how far did the scope `id` get? The only mark with an answer, which goes to the program
@@ -266,7 +267,8 @@ pub enum ScopeMark {
     Enter(Box<ScopeEnter>),
     Up { id: String },
     Exit { id: String, status: Option<i32>, reason: ScopeReason },
-    Here { id: String, shell: Option<String>, guards: bool },
+    /// `starts` is whether the shell says when a command starts.
+    Here { id: String, shell: Option<String>, guards: bool, starts: bool },
     Ready { id: String, will_report: bool, shell: Option<String> },
     Ask { id: String, nonce: u16 },
 }
@@ -286,6 +288,7 @@ impl ScopeMark {
         let mut nonce = None;
         let (mut status, mut reason) = (None, ScopeReason::Unknown);
         let (mut may_report, mut is_pending, mut guards) = (true, false, false);
+        let mut starts = true;
         for (key, value) in facts(encoded) {
             match key {
                 b"id" => id = Some(value).filter(|id| is_id(id)),
@@ -301,6 +304,7 @@ impl ScopeMark {
                 b"n" => nonce = value.parse().ok(),
                 b"shell" => shell = Some(value),
                 b"guard" => guards = value == "1",
+                b"starts" => starts = value != "0",
                 b"label" => target.label = Some(value),
                 b"user" => target.user = Some(value),
                 b"host" => target.host = Some(value),
@@ -333,7 +337,7 @@ impl ScopeMark {
             b"exit" => Self::Exit { id, status, reason },
             b"ready" => Self::Ready { id, will_report: may_report, shell },
             b"ask" => Self::Ask { id, nonce: nonce? },
-            _ => Self::Here { id, shell, guards },
+            _ => Self::Here { id, shell, guards, starts },
         })
     }
 }
@@ -532,10 +536,12 @@ mod tests {
     fn other_marks() {
         let id = || "a".to_owned();
         assert_eq!(parse("up=id=a"), Some(ScopeMark::Up { id: id() }));
-        let here = ScopeMark::Here { id: id(), shell: Some("zsh".into()), guards: false };
+        let here = ScopeMark::Here { id: id(), shell: Some("zsh".into()), guards: false, starts: true };
         assert_eq!(parse("here=id=a&shell=zsh"), Some(here));
-        let here = ScopeMark::Here { id: id(), shell: None, guards: true };
+        let here = ScopeMark::Here { id: id(), shell: None, guards: true, starts: true };
         assert_eq!(parse("here=id=a&guard=1"), Some(here));
+        let here = ScopeMark::Here { id: id(), shell: None, guards: false, starts: false };
+        assert_eq!(parse("here=id=a&starts=0"), Some(here));
         for (si, will_report) in [("0", false), ("1", true)] {
             let ready = ScopeMark::Ready { id: id(), will_report, shell: Some("bash".into()) };
             assert_eq!(parse(&format!("ready=id=a&si={si}&shell=bash")), Some(ready));

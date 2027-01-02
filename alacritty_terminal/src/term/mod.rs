@@ -1618,6 +1618,8 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Linefeed");
         if self.blocks.capture.is_some() {
             self.linefeed_captured();
+        } else if self.is_at_plain_prompt() {
+            self.plain_linefeed();
         } else {
             self.move_to_next_line();
         }

@@ -22,6 +22,7 @@
 //! | `OSC 133 ; P ; k=r ST`                     | A right prompt starts.                          |
 //! | `OSC 133 ; P ; k=r ; end ST`               | A right prompt ends.                            |
 //! | `OSC 133 ; P ; k=c ST`                     | The line of the cursor is a context row.        |
+//! | `OSC 133 ; P ; k=s ST`                     | The command goes on, another line is asked for. |
 //! | `OSC 133 ; P ; k=e ; env=FACTS ST`         | What the shell knows about its environment.     |
 //! | `OSC 133 ; P ; k=scope ; WHAT=FACTS ST`    | A shell inside of another, see [`scope`].       |
 //! | `OSC 133 ; P ; k=line [; line=LINE] ST`   | The command line up to the cursor, as typed.    |
@@ -122,6 +123,9 @@ pub enum ShellMark {
 
     /// `P ; k=c`: the line of the cursor is a context row, the prompt follows below.
     ContextRow,
+
+    /// `P ; k=s`: a prompt for another line of the same command.
+    Continuation,
 
     /// `P ; k=e`: what the shell knows about its environment.
     Environment(ShellEnvironment),
@@ -480,6 +484,7 @@ pub fn parse_shell_mark(params: &[&[u8]]) -> Option<ShellMark> {
         },
         b"E" => decode(b"alias_url=").map(|alias| ShellMark::Alias { alias }),
         b"P" if options.contains(&&b"k=c"[..]) => Some(ShellMark::ContextRow),
+        b"P" if options.contains(&&b"k=s"[..]) => Some(ShellMark::Continuation),
         b"P" if options.contains(&&b"k=e"[..]) => {
             let facts = options.iter().find_map(|option| option.strip_prefix(b"env="));
             let environment = ShellEnvironment::parse(facts.unwrap_or_default());
@@ -525,7 +530,7 @@ pub fn parse_shell_mark(params: &[&[u8]]) -> Option<ShellMark> {
 
 /// Parse the parameters of an `OSC 7` sequence, including the leading `7`.
 ///
-/// Only `file://` URIs with an absolute path are accepted.
+/// Only `file://` and `kitty-shell-cwd://` URIs with an absolute path are accepted.
 pub fn parse_working_directory(params: &[&[u8]]) -> Option<WorkingDirectory> {
     if params.first().copied() != Some(OSC_WORKING_DIRECTORY) {
         return None;
@@ -533,13 +538,18 @@ pub fn parse_working_directory(params: &[&[u8]]) -> Option<WorkingDirectory> {
 
     // A `;` in the path is not percent-encoded by every shell, so join what the parser split.
     let uri = params.get(1..)?.join(&b';');
-    let rest = uri.strip_prefix(b"file://")?;
+    // That of kitty is not encoded at all, for shells that cannot do that.
+    let (rest, is_encoded) = match uri.strip_prefix(b"kitty-shell-cwd://") {
+        Some(rest) => (rest, false),
+        None => (uri.strip_prefix(b"file://")?, true),
+    };
     let path_start = rest.iter().position(|&byte| byte == b'/')?;
     let (host, path) = rest.split_at(path_start);
 
     let host =
         (!host.is_empty()).then(|| String::from_utf8_lossy(&percent_decode(host)).into_owned());
-    let path = String::from_utf8(percent_decode(path)).ok()?;
+    let path = if is_encoded { percent_decode(path) } else { path.to_vec() };
+    let path = String::from_utf8(path).ok()?;
 
     Some(WorkingDirectory { host, path: PathBuf::from(path) })
 }
@@ -599,6 +609,7 @@ mod tests {
     #[test]
     fn right_prompt_marks() {
         assert_eq!(parse_shell_mark(&[b"133", b"P", b"k=r"]), Some(ShellMark::RightPromptStart));
+        assert_eq!(parse_shell_mark(&[b"133", b"P", b"k=s"]), Some(ShellMark::Continuation));
         let end = parse_shell_mark(&[b"133", b"P", b"k=r", b"x=1", b"end"]);
         assert_eq!(end, Some(ShellMark::RightPromptEnd));
         assert_eq!(parse_shell_mark(&[b"133", b"P", b"k=i"]), None);
@@ -779,6 +790,17 @@ mod tests {
         assert_eq!(
             parse_working_directory(&[b"7", b"file://h/tmp/a", b"b"]),
             Some(WorkingDirectory { host: Some("h".into()), path: PathBuf::from("/tmp/a;b") })
+        );
+    }
+
+    #[test]
+    fn working_directory_as_it_is() {
+        assert_eq!(
+            parse_working_directory(&[b"7", b"kitty-shell-cwd://h/tmp/%41 b", b"c"]),
+            Some(WorkingDirectory {
+                host: Some("h".into()),
+                path: PathBuf::from("/tmp/%41 b;c")
+            })
         );
     }
 
