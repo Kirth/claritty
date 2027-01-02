@@ -827,6 +827,21 @@ Changes apply to shells started afterwards, except for *indent* and
 
 	Default: _[]_
 
+*container_integration* = _true_ | _false_
+
+	Have shells that are opened with _exec_ of _kubectl_, _docker_ or _podman_ report
+	their prompts, if they are _sh_, _ash_, _dash_ or _bash_. They are started with a script
+	as an argument, which changes the prompt and writes no files.
+
+	Default: _true_
+
+*container_exclude* = [_"<pattern>"_,]
+
+	Contexts of Kubernetes, and containers of _docker_ and _podman_, for which that is not
+	done. Patterns can contain _\*_ and _?_.
+
+	Default: _[]_
+
 *remote_remember_failures* = _true_ | _false_
 
 	Remember hosts that did not accept it for 30 days, in

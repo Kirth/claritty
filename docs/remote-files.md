@@ -17,8 +17,8 @@ production they are asked about like any other command. If the prompt is on anot
 command is running, there is only `Copy absolute path` and `Copy as user@host:path`, and the menu says
 why. In a shell of which Claritty cannot be certain where it is there are no links at all.
 
-This is also what you get for `kubectl exec` and `docker exec` if the shell in there reports its
-directory. There is no connection for those.
+It is the same for `kubectl exec` and `docker exec`. What is different about the connection there is in
+[containers](containers.md#files).
 
 ## The connection for files
 

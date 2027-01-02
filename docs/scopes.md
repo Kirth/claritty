@@ -59,8 +59,8 @@ would have had without them.
 | `ssh` | `ssh` to a host without a command | with a command, `-N`, `-T`, `-W`, `-f`, `-G`, `-O`, `-s`, `RequestTTY no`, hosts in `ssh_exclude` | if the shell there has the integration |
 | `ssh` | `mosh` to a host without a command | with a command, hosts in `ssh_exclude` | no, mosh drops the marks |
 | `nix` | `nix-shell`, `nix develop`, `nix shell`, also with `-c`/`--command` and only the name of a shell | `--run` or `-c` with other commands, `nix build` and all the rest | yes |
-| `kube` | `kubectl exec`, `debug` and `attach` with `-i` and `-t` | without both, or with a command that is no shell | no |
-| `docker` | `docker` and `podman`: `exec` and `run` with `-i` and `-t` | without both, detached, with a command that is no shell, `docker compose` | no |
+| `kube` | `kubectl exec`, `debug` and `attach` with `-i` and `-t` | without both, or with a command that is no shell | [for `exec`](containers.md) |
+| `docker` | `docker` and `podman`: `exec` and `run` with `-i` and `-t` | without both, detached, with a command that is no shell, `docker compose` | [for `exec`](containers.md) |
 | `sudo` | `sudo -i`, `sudo -s`, `sudo su`, `sudo bash` | with any other command, `-l`, `-e`, `-v`, `-b` | usually not, see below |
 | `su` | `su`, `su - me` | `-c` | usually not, see below |
 | `shell` | `bash`, `zsh`, `fish` without a script or command | everything else | yes |
@@ -82,8 +82,10 @@ What the functions change:
 - `nix-shell` gets a `--command` that loads the integration, and plain `bash` an `--rcfile` that does
   the same after `~/.bashrc`. The others get it through environment variables, which are gone at the
   first prompt.
-- `mosh`, `kubectl`, `docker`, `podman`, `sudo` and `su` get exactly what you typed, and an unchanged
-  environment.
+- `kubectl exec`, `docker exec` and `podman exec` get a script for the shell, see
+  [containers](containers.md).
+- `mosh`, `sudo`, `su` and everything else of `kubectl`, `docker` and `podman` get exactly what you typed, and
+  an unchanged environment.
 
 For `kubectl` the scope has the pod, container, namespace and context: from the arguments, or else the
 current ones of the configuration (which is read, `kubectl` is not run for that).
@@ -122,6 +124,8 @@ keepalive = true        # Have ssh notice lost connections.
 ssh_exclude = []        # Hosts for which ssh and mosh are left alone, like "router-*".
 remote_integration = true
 remote_exclude = []
+container_integration = true   # See containers.md.
+container_exclude = []
 indent = 0.75           # Columns to move the rows of every level by, up to 4. 0 turns it off.
 indent_levels = 4       # Levels after which rows are not moved any further.
 ```
@@ -143,7 +147,7 @@ the [environment](shell-integration.md#environment).
 | `enter` | before a shell is started, by the one that starts it | `id`, `kind`, and optionally the ones below |
 | `up`    | when the connection is made | `id` |
 | `exit`  | after the shell is gone, by the one that started it | `id`, `status`, `reason` |
-| `here`  | before every prompt, by the shell that shows it | `id`, `shell` (its name) |
+| `here`  | before every prompt, by the shell that shows it | `id`, `shell` (its name), `starts=0` if it does not report when commands start |
 | `ready` | when the integration arrived on another host | `id`, `si`, `shell` |
 | `ask`   | to learn how far a scope got, see [answers](#answers) | `id`, `n` |
 

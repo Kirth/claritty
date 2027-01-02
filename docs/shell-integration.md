@@ -7,6 +7,7 @@ every prompt and command:
 | Sequence                                | Meaning                                          |
 |-----------------------------------------|--------------------------------------------------|
 | `OSC 7 ; file://HOST/PATH`              | Working directory, percent-encoded               |
+| `OSC 7 ; kitty-shell-cwd://HOST/PATH`   | The same, not encoded                            |
 | `OSC 133 ; A`                           | A prompt starts                                  |
 | `OSC 133 ; B`                           | The prompt ends, the user's input starts         |
 | `OSC 133 ; C ; cmdline_url=COMMAND`     | A command starts, with its percent-encoded text  |
@@ -15,6 +16,7 @@ every prompt and command:
 | `OSC 133 ; E ; alias_url=EXPANSION`     | Follows a `C` that could not tell about an alias |
 | `OSC 133 ; P ; k=r`                     | A right prompt starts                            |
 | `OSC 133 ; P ; k=r ; end`               | A right prompt ends                              |
+| `OSC 133 ; P ; k=s`                     | The prompt for another line of the same command  |
 | `OSC 133 ; P ; k=e ; env=FACTS`         | What is active in the environment                |
 | `OSC 133 ; P ; k=c`                     | The cursor is on an empty row for the context    |
 | `OSC 133 ; P ; k=scope ; ...`           | A shell inside of this one, see [scopes](scopes.md) |
@@ -111,8 +113,8 @@ with arguments that skip the startup files (`zsh -f`, `fish --no-config`) or run
 than an interactive session (`bash -c`) are left alone.
 
 It is also loaded into the shells you start from that one with `bash`, `zsh`, `fish`, `nix-shell`,
-`nix develop` and `nix shell`. For shells on other hosts, in containers and of other users load the
-script yourself as described below. [Scopes](scopes.md) has the details.
+`nix develop` and `nix shell`, and on [other hosts](remote-integration.md). In [containers](containers.md) the
+prompt does the same. For shells of other users load the script yourself as described below. [Scopes](scopes.md) has the details.
 
 ## Turning it off
 
@@ -183,8 +185,8 @@ if `TERM` starts with `tmux` or `screen`.
 - `CLARITTY_CONTEXT_ROWS`: `1` if there are to be context rows.
 - `CLARITTY_SCOPES`: `0` if shells inside of this one are not to be announced. The commands to do it for are
   in `CLARITTY_SCOPES_WRAP`, out of `ssh nix kubectl docker sudo shell`. Both are read at the first
-  prompt. `CLARITTY_SCOPES_KEEPALIVE`, `CLARITTY_SCOPES_SSH_EXCLUDE`, `CLARITTY_SCOPES_REMOTE` and
-  `CLARITTY_SCOPES_REMOTE_EXCLUDE` are the other options of the `[scopes]` section.
+  prompt. `CLARITTY_SCOPES_KEEPALIVE`, `CLARITTY_SCOPES_SSH_EXCLUDE`, `CLARITTY_SCOPES_REMOTE`,
+  `CLARITTY_SCOPES_REMOTE_EXCLUDE`, `CLARITTY_SCOPES_CONTAINERS` and `CLARITTY_SCOPES_CONTAINER_EXCLUDE` are the other options of the `[scopes]` section.
 - `CLARITTY_PRODUCTION`: when to ask before a command runs, `0` never, `1` always, `2` for commands about other
   places, `3` until an answer told. `CLARITTY_PRODUCTION_HOSTS` and `CLARITTY_PRODUCTION_CONTEXTS` are the
   patterns of the `[production]` section.
