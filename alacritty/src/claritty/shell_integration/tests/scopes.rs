@@ -666,7 +666,8 @@ fn scopes_environment() {
         "[scopes]\nwrap_ssh = false\nwrap_docker = false\nkeepalive = false\n\
          ssh_exclude = ['a*', 'b c', '']\n\
          remote_exclude = ['x', 'y?']\nremote_integration = false\n\
-         remote_remember_failures = false\nremote_motd = false",
+         remote_remember_failures = false\nremote_motd = false\n\
+         container_integration = false\ncontainer_exclude = ['prod-*']",
     )
     .unwrap();
     let env = scopes_env(&config.scopes);
@@ -675,7 +676,8 @@ fn scopes_environment() {
     assert_eq!(env[ENV_SCOPES_SSH_EXCLUDE], "a*");
     assert_eq!(env[ENV_SCOPES_REMOTE], "0");
     assert_eq!(env[ENV_SCOPES_REMOTE_EXCLUDE], "x y?");
-    for name in [ENV_SCOPES_REMOTE_REMEMBER, ENV_SCOPES_REMOTE_MOTD] {
+    assert_eq!(env[ENV_SCOPES_CONTAINER_EXCLUDE], "prod-*");
+    for name in [ENV_SCOPES_REMOTE_REMEMBER, ENV_SCOPES_REMOTE_MOTD, ENV_SCOPES_CONTAINERS] {
         assert_eq!((&*defaults[name], &*env[name]), ("1", "0"));
     }
 }

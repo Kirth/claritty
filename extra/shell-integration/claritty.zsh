@@ -443,6 +443,7 @@ _claritty_passed_on=(
     CLARITTY_PROMPT_SYMBOL_ROOT CLARITTY_PROMPT_ACCENT CLARITTY_PROMPT_ERROR CLARITTY_SCOPES
     CLARITTY_SCOPES_WRAP CLARITTY_SCOPES_KEEPALIVE CLARITTY_SCOPES_SSH_EXCLUDE CLARITTY_SCOPES_REMOTE
     CLARITTY_SCOPES_REMOTE_EXCLUDE CLARITTY_SCOPES_REMOTE_REMEMBER CLARITTY_SCOPES_REMOTE_MOTD
+    CLARITTY_SCOPES_CONTAINERS CLARITTY_SCOPES_CONTAINER_EXCLUDE
     CLARITTY_PRODUCTION CLARITTY_PRODUCTION_HOSTS CLARITTY_PRODUCTION_CONTEXTS
 )
 
@@ -1060,16 +1061,63 @@ function _claritty_is_shell {
     done
 }
 
-# Find where kubectl opens a shell. Sets `pod`, `container`, `context`, `namespace` and `config`. Fails
-# if it does something else.
+# What a shell in a container is started with, in the shell itself: $0 is its name, $1 the identifier of
+# the scope, $2 what to call it in the prompt, or `/NAME` to go behind that of the host, and the
+# rest are its options. Nothing is written there. The prompt does all of the reporting, as that is the only thing sh has (docs/containers.md).
+# Without a single quote in it.
+_claritty_contained_script='i=$1 n=$2; shift 2
+e=$(printf "\033") b=$(printf "\007") h=$(uname -n 2>/dev/null) u="#" o= c= t="&starts=0"
+h=${h:-$HOSTNAME}
+case $n in *[!A-Za-z0-9/._-]* | "" | /*) n=$h${n%%[!A-Za-z0-9/._-]*} ;; esac
+[ "$(id -u 2>/dev/null)" = 0 ] || u="$"
+p="$e]133;P;k=scope;here=id=$i&shell=${0##*/}"
+case $HOME in *[!A-Za-z0-9/._-]*) d= ;; *) d="$e]133;P;k=e;env=home=$HOME$b" ;; esac
+case ${BASH_VERSION:+bash}$(readlink /proc/$$/exe 2>/dev/null) in
+bash*) o="\\[" c="\\]"
+case $BASH_VERSION in [1-3].* | 4.[0-3].*) ;; *) t=; export PS0="$e]133;C$b" ;; esac ;;
+*busybox*) o="\\[" c="\\]" ;;
+*) [ -z "$BB_ASH_VERSION" ] || o="\\[" c="\\]" ;;
+esac
+[ -z "$KSH_VERSION$ZSH_VERSION" ] || exec "$0" "$@"
+PS2="$o$e]133;P;k=s$b$c> "
+p="$o$p$t$b$e]133;D;\$?$b$e]7;kitty-shell-cwd://$h\$PWD$b$d$e]133;A$b$e[1m$c$n$o$e[m$c:\$PWD $u $o$e]133;B$b$c"
+if [ -n "$BASH_VERSION" ]; then
+export CLARITTY_PS1="$p" CLARITTY_PS2="$PS2" PROMPT_COMMAND="PS1=\$CLARITTY_PS1 PS2=\$CLARITTY_PS2"
+else
+for a; do case $a in -*l* | --login)
+set --; [ ! -r /etc/profile ] || . /etc/profile; [ ! -r "$HOME/.profile" ] || . "$HOME/.profile" ;; esac; done
+fi
+PS1=$p; export PS1 PS2; exec "$0" "$@"'
+
+# Have the shell in a container report its prompts. $1 is the scope, $2 how many of the last arguments are
+# the shell and its options, $3 the name patterns are for, $4 is for $2 of that script. Sets
+# `contained` to the rest of the arguments, with that.
+function _claritty_contain {
+    builtin emulate -L zsh
+    builtin local id=$1 name=$3 more=$4
+    builtin local -i count=$2
+    builtin shift 4
+    contained=("$@")
+    [[ ${CLARITTY_SCOPES_CONTAINERS-} == 1 ]] && (( count > 0 )) || return 0
+    ! _claritty_matches "$name" "${CLARITTY_SCOPES_CONTAINER_EXCLUDE-}" || return 0
+    count=$(( $# - count + 1 ))
+    builtin local shell=${@:$count:1}
+    case ${shell##*/} in sh|ash|bash|dash) ;; *) return 0 ;; esac
+    contained=("${@:1:$count}" -c "$_claritty_contained_script" "$shell" "$id" "$more")
+    (( count == $# )) || contained+=("${@:$(( count + 1 ))}")
+}
+
+# Find where kubectl opens a shell. Sets `pod`, `container`, `context`, `namespace`, `config`,
+# and `count` to the number of arguments for the shell if it is known to be one. Fails if it does
+# something else.
 function _claritty_kubectl_parse {
     builtin emulate -L zsh
     builtin local mode= flag flags value stdin=0 tty=0
-    pod= container= context= namespace= config=
+    pod= container= context= namespace= config= count=0
     while (( $# )); do
         flags= flag= value=
         case $1 in
-            --) builtin shift; break ;;
+            --) builtin shift; count=$#; break ;;
             --*=*) flag=${1%%=*} value=${1#*=} ;;
             --help) return 1 ;;
             --stdin|--tty) flag=$1 value=true ;;
@@ -1124,6 +1172,7 @@ function _claritty_kubectl_parse {
     [[ -n $pod ]] && (( stdin && tty )) || return 1
     pod=${pod#pod/}
     pod=${pod#pods/}
+    [[ $mode == exec ]] || count=0
     case $mode in
         exec) _claritty_is_shell "$@" ;;
         *) (( ! $# )) || _claritty_is_shell "$@" ;;
@@ -1139,7 +1188,8 @@ function _claritty_kube_read {
 
 function _claritty_wrap_kubectl {
     builtin emulate -L zsh
-    builtin local pod container context namespace config id ret
+    builtin local pod container context namespace config count id ret
+    builtin local -a contained
     if [[ ! -t 0 || ! -t 1 ]] || ! _claritty_kubectl_parse "$@"; then
         command kubectl "$@"
         return
@@ -1150,18 +1200,19 @@ function _claritty_wrap_kubectl {
     [[ $context != "$_claritty_kube_context" ]] || namespace=${namespace:-$_claritty_kube_namespace}
     _claritty_new_id
     _claritty_scope_enter "$id" kube pod "$pod" container "$container" ns "$namespace" context "$context"
-    command kubectl "$@"
+    _claritty_contain "$id" "$count" "$context" "${container:+/$container}" "$@"
+    command kubectl "${contained[@]}"
     ret=$?
     _claritty_scope_exit "$id" $ret
     return $ret
 }
 
-# Find the container docker or podman opens a shell in. Sets `container` and `user`. Fails if they do
-# something else.
+# Find the container docker or podman opens a shell in. Sets `container` and `user`, and
+# `count` like for kubectl. Fails if they do something else.
 function _claritty_docker_parse {
     builtin emulate -L zsh
     builtin local mode= flag flags value entry= name= stdin=0 tty=0
-    container= user=
+    container= user= count=0
     while (( $# )); do
         flags= flag= value=
         case $1 in
@@ -1220,6 +1271,8 @@ function _claritty_docker_parse {
     done
     [[ -n $container ]] && (( stdin && tty )) || return 1
     container=${name:-$container}
+    # The command line of `run` stays with the container.
+    [[ $mode != exec ]] || count=$#
     if [[ -n $entry ]]; then
         _claritty_is_shell "$entry" "$@"
     elif [[ $mode == exec ]] || (( $# )); then
@@ -1230,7 +1283,8 @@ function _claritty_docker_parse {
 # $1 is `docker` or `podman`.
 function _claritty_wrap_docker {
     builtin emulate -L zsh
-    builtin local program=$1 container user id ret
+    builtin local program=$1 container user count id ret
+    builtin local -a contained
     builtin shift
     if [[ ! -t 0 || ! -t 1 ]] || ! _claritty_docker_parse "$@"; then
         command "$program" "$@"
@@ -1239,7 +1293,8 @@ function _claritty_wrap_docker {
 
     _claritty_new_id
     _claritty_scope_enter "$id" docker name "$program" container "$container" user "$user"
-    command "$program" "$@"
+    _claritty_contain "$id" "$count" "$container" "$container" "$@"
+    command "$program" "${contained[@]}"
     ret=$?
     _claritty_scope_exit "$id" $ret
     return $ret

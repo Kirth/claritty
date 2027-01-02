@@ -517,7 +517,7 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         and set vars "$vars&PRODUCTION="(__claritty_guard_level $argv[2] $argv[3] "$argv[4]")
         for name in CONTEXT_ROWS PROMPT PROMPT_SYMBOL PROMPT_SYMBOL_ROOT PROMPT_ACCENT PROMPT_ERROR \
             SCOPES SCOPES_WRAP SCOPES_KEEPALIVE SCOPES_SSH_EXCLUDE SCOPES_REMOTE SCOPES_REMOTE_EXCLUDE \
-            SCOPES_REMOTE_REMEMBER SCOPES_REMOTE_MOTD
+            SCOPES_REMOTE_REMEMBER SCOPES_REMOTE_MOTD SCOPES_CONTAINERS SCOPES_CONTAINER_EXCLUDE
             set -l variable CLARITTY_$name
             test -n "$$variable"
             and set vars "$vars&$name="(string escape --style=url -- "$$variable")
@@ -827,6 +827,7 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
                 CLARITTY_PROMPT_ERROR CLARITTY_SCOPES CLARITTY_SCOPES_WRAP CLARITTY_SCOPES_KEEPALIVE \
                 CLARITTY_SCOPES_SSH_EXCLUDE CLARITTY_SCOPES_REMOTE CLARITTY_SCOPES_REMOTE_EXCLUDE \
                 CLARITTY_SCOPES_REMOTE_REMEMBER CLARITTY_SCOPES_REMOTE_MOTD \
+                CLARITTY_SCOPES_CONTAINERS CLARITTY_SCOPES_CONTAINER_EXCLUDE \
                 CLARITTY_PRODUCTION CLARITTY_PRODUCTION_HOSTS CLARITTY_PRODUCTION_CONTEXTS
                 test -n "$$key"; and set line "$line"export" $key="(__claritty_quote "$$key")'; '
             end
@@ -931,8 +932,51 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         not string match -rvq '^(?:-i|-l|-il|-li|--interactive|--login)$' -- $argv[2..-1]
     end
 
-    # Print pod, container, context, namespace and configuration if kubectl opens a shell there. Fails
-    # if it does something else.
+    # What a shell in a container is started with, in the shell itself: $0 is its name, $1 the identifier of
+    # the scope, $2 what to call it in the prompt, or `/NAME` to go behind that of the host, and the rest are
+    # its options. Nothing is written there. The prompt does all of the reporting, as that is the only thing
+    # sh has (docs/containers.md). The other scripts have the same, but for the backslashes.
+    set -g __claritty_contained_script 'i=$1 n=$2; shift 2
+e=$(printf "\033") b=$(printf "\007") h=$(uname -n 2>/dev/null) u="#" o= c= t="&starts=0"
+h=${h:-$HOSTNAME}
+case $n in *[!A-Za-z0-9/._-]* | "" | /*) n=$h${n%%[!A-Za-z0-9/._-]*} ;; esac
+[ "$(id -u 2>/dev/null)" = 0 ] || u="$"
+p="$e]133;P;k=scope;here=id=$i&shell=${0##*/}"
+case $HOME in *[!A-Za-z0-9/._-]*) d= ;; *) d="$e]133;P;k=e;env=home=$HOME$b" ;; esac
+case ${BASH_VERSION:+bash}$(readlink /proc/$$/exe 2>/dev/null) in
+bash*) o="\\\\[" c="\\\\]"
+case $BASH_VERSION in [1-3].* | 4.[0-3].*) ;; *) t=; export PS0="$e]133;C$b" ;; esac ;;
+*busybox*) o="\\\\[" c="\\\\]" ;;
+*) [ -z "$BB_ASH_VERSION" ] || o="\\\\[" c="\\\\]" ;;
+esac
+[ -z "$KSH_VERSION$ZSH_VERSION" ] || exec "$0" "$@"
+PS2="$o$e]133;P;k=s$b$c> "
+p="$o$p$t$b$e]133;D;\$?$b$e]7;kitty-shell-cwd://$h\$PWD$b$d$e]133;A$b$e[1m$c$n$o$e[m$c:\$PWD $u $o$e]133;B$b$c"
+if [ -n "$BASH_VERSION" ]; then
+export CLARITTY_PS1="$p" CLARITTY_PS2="$PS2" PROMPT_COMMAND="PS1=\$CLARITTY_PS1 PS2=\$CLARITTY_PS2"
+else
+for a; do case $a in -*l* | --login)
+set --; [ ! -r /etc/profile ] || . /etc/profile; [ ! -r "$HOME/.profile" ] || . "$HOME/.profile" ;; esac; done
+fi
+PS1=$p; export PS1 PS2; exec "$0" "$@"'
+
+    # Print the arguments $argv[5..] with that in it. $argv[1] is the scope, $argv[2] how many of the last
+    # ones are the shell and its options, $argv[3] the name patterns are for, $argv[4] is for $2 of the script.
+    function __claritty_contain
+        set -l rest $argv[5..-1]
+        set -l at (math (count $rest) - $argv[2] + 1)
+        if test "$CLARITTY_SCOPES_CONTAINERS" = 1; and test "$argv[2]" -gt 0
+            and not __claritty_matches "$argv[3]" "$CLARITTY_SCOPES_CONTAINER_EXCLUDE"
+            and string match -rq '^(?:.*/)?(?:sh|ash|bash|dash)$' -- $rest[$at]
+            set -l options
+            test $argv[2] -gt 1; and set options $rest[(math $at + 1)..-1]
+            set rest $rest[1..$at] -c $__claritty_contained_script $rest[$at] $argv[1] "$argv[4]" $options
+        end
+        string join0 -- $rest
+    end
+
+    # Print pod, container, context, namespace, configuration, and the number of arguments for the shell if
+    # it is known to be one, if kubectl opens a shell there. Fails if it does something else.
     function __claritty_kubectl_parse
         set -l mode
         set -l pod
@@ -940,6 +984,7 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         set -l context
         set -l namespace
         set -l config
+        set -l count 0
         set -l stdin 0
         set -l tty 0
         while set -q argv[1]
@@ -948,6 +993,7 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
             switch "$argv[1]"
                 case --
                     set -e argv[1]
+                    set count (count $argv)
                     break
                 case '--*=*'
                     set flag (string replace -r '=.*$' '' -- $argv[1])
@@ -1010,7 +1056,9 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         if test $mode = exec; or set -q argv[1]
             __claritty_is_shell $argv; or return 1
         end
-        printf '%s\n' (string replace -r '^pods?/' '' -- $pod) "$container" "$context" "$namespace" "$config"
+        test $mode = exec; or set count 0
+        printf '%s\n' (string replace -r '^pods?/' '' -- $pod) "$container" "$context" "$namespace" "$config" \
+            $count
     end
 
     # Read the current context from the configuration $argv[1] of kubectl, or the usual one.
@@ -1036,14 +1084,16 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         set -l id (__claritty_new_id)
         __claritty_scope_enter $id kube pod "$parsed[1]" container "$parsed[2]" ns "$namespace" \
             context "$context"
-        command kubectl $argv
+        set -l more
+        test -z "$parsed[2]"; or set more /$parsed[2]
+        command kubectl (__claritty_contain $id $parsed[6] "$context" "$more" $argv | string split0)
         set -l ret $status
         __claritty_scope_exit $id $ret
         return $ret
     end
 
-    # Print the container docker or podman opens a shell in, and the user. Fails if they do something
-    # else.
+    # Print the container docker or podman opens a shell in, the user, and the number of arguments like for
+    # kubectl. Fails if they do something else.
     function __claritty_docker_parse
         set -l mode
         set -l container
@@ -1122,7 +1172,10 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
         else if test $mode = exec; or set -q argv[1]
             __claritty_is_shell $argv; or return 1
         end
-        printf '%s\n' "$container" "$user"
+        # The command line of `run` stays with the container.
+        set -l count 0
+        test $mode != exec; or set count (count $argv)
+        printf '%s\n' "$container" "$user" $count
     end
 
     # $argv[1] is `docker` or `podman`.
@@ -1137,7 +1190,7 @@ if status is-interactive; and test "$TERM" != dumb; and test "$CLARITTY_SHELL_IN
 
         set -l id (__claritty_new_id)
         __claritty_scope_enter $id docker name $program container "$parsed[1]" user "$parsed[2]"
-        command $program $argv
+        command $program (__claritty_contain $id $parsed[3] "$parsed[1]" "$parsed[1]" $argv | string split0)
         set -l ret $status
         __claritty_scope_exit $id $ret
         return $ret

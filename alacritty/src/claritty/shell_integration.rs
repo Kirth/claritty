@@ -94,6 +94,8 @@ const ENV_SCOPES_SSH_EXCLUDE: &str = "CLARITTY_SCOPES_SSH_EXCLUDE";
 /// Whether to load the integration on other hosts, and the hosts for which that is not done.
 const ENV_SCOPES_REMOTE: &str = "CLARITTY_SCOPES_REMOTE";
 const ENV_SCOPES_REMOTE_EXCLUDE: &str = "CLARITTY_SCOPES_REMOTE_EXCLUDE";
+const ENV_SCOPES_CONTAINERS: &str = "CLARITTY_SCOPES_CONTAINERS";
+const ENV_SCOPES_CONTAINER_EXCLUDE: &str = "CLARITTY_SCOPES_CONTAINER_EXCLUDE";
 
 /// Whether hosts that do not take it are remembered in a file, and whether the message of the day is
 /// shown, which the server leaves out.
@@ -221,6 +223,13 @@ pub struct ScopesConfig {
     /// Print the message of the day of other hosts, which servers do not with the integration.
     pub remote_motd: bool,
 
+    /// Have shells in containers report their prompts, if opened with `exec` of `kubectl`, `docker`
+    /// or `podman`.
+    pub container_integration: bool,
+
+    /// Patterns of Kubernetes contexts, and of containers of docker, for which that is not done.
+    pub container_exclude: Vec<String>,
+
     /// Columns to move the rows of a shell to the right, compared to those of the one around it.
     indent: f32,
 
@@ -261,6 +270,8 @@ impl Default for ScopesConfig {
             remote_exclude: Vec::new(),
             remote_remember_failures: true,
             remote_motd: true,
+            container_integration: true,
+            container_exclude: Vec::new(),
             indent: 0.75,
             indent_levels: 4,
         }
@@ -421,6 +432,8 @@ fn scopes_env(config: &ScopesConfig) -> HashMap<String, String> {
         (ENV_SCOPES_REMOTE_EXCLUDE.into(), patterns(&config.remote_exclude)),
         (ENV_SCOPES_REMOTE_REMEMBER.into(), flag(config.remote_remember_failures)),
         (ENV_SCOPES_REMOTE_MOTD.into(), flag(config.remote_motd)),
+        (ENV_SCOPES_CONTAINERS.into(), flag(config.container_integration)),
+        (ENV_SCOPES_CONTAINER_EXCLUDE.into(), patterns(&config.container_exclude)),
     ])
 }
 
