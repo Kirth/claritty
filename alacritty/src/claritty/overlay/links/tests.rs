@@ -1388,6 +1388,8 @@ fn resources_on_other_machines() {
     assert_eq!(subject.origin.unwrap().label(), "me@jump-1");
     let actions = fixture.double_click(line, 3, ModifiersState::empty()).unwrap();
     assert!(is_command(&actions, "kubectl describe pod 'web-7d9f'", true), "{actions:?}");
+}
+
 /// What the panel for tables asks about a row of the last command, counted from its output.
 fn request(fixture: &Fixture, row: usize, columns: &[usize], is_menu: bool) -> RowRequest {
     let block = fixture.terminal.last_finished_block().unwrap();
