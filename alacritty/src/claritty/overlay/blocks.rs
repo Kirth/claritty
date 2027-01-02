@@ -37,8 +37,8 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use claritty_core::kube::Level;
 use claritty_core::{BlockId, BlockState, RowKind, ScopeKind, ScopeReason};
 
-use crate::claritty::overlay::links::kube::marks::{Count, Counts};
 use crate::claritty::overlay::icons::Icon;
+use crate::claritty::overlay::links::kube::marks::{Count, Counts};
 use crate::claritty::overlay::table::source::{sample, sample_key};
 use crate::claritty::overlay::theme::mix;
 use crate::claritty::overlay::{
